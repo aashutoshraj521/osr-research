@@ -43,7 +43,7 @@ def _measure_smoke_v12(smoke_root: Path) -> dict[str, Any] | None:
     bbox_dir = smoke_root / "ImageNet-BBox"
     fg_dir = smoke_root / "ImageNet-Instance-Foreground"
     meta_pq = fg_dir / "annotations" / "metadata.parquet"
-    final_pq = fg_dir / "annotations" / "final_image_manifest.parquet"
+    final_pq = meta_pq
     if not (bbox_dir.is_dir() and fg_dir.is_dir() and meta_pq.is_file() and final_pq.is_file()):
         return None
     try:
@@ -52,7 +52,7 @@ def _measure_smoke_v12(smoke_root: Path) -> dict[str, Any] | None:
         with pq.ParquetFile(meta_pq) as pf:
             meta_table = pf.read(columns=["source_image_id", "expanded_mask_area_px"])
         with pq.ParquetFile(final_pq) as pf:
-            final_table = pf.read(columns=["centred_mask_packed"])
+            final_table = pf.read(columns=["mask_packed"])
     except Exception:
         return None
 
@@ -61,13 +61,15 @@ def _measure_smoke_v12(smoke_root: Path) -> dict[str, Any] | None:
     if n_sources <= 0 or n_instances <= 0:
         return None
 
-    packed_blobs = [b for b in final_table.column("centred_mask_packed").to_pylist() if b is not None]
+    packed_blobs = [b for b in final_table.column("mask_packed").to_pylist() if b is not None]
     avg_mask_blob = (sum(len(b) for b in packed_blobs) / len(packed_blobs)) if packed_blobs else 900.0
 
     jpeg_bytes = sum(p.stat().st_size for p in (bbox_dir / "images").rglob("*") if p.is_file())
     xml_bytes = sum(p.stat().st_size for p in (bbox_dir / "annotations").rglob("*.xml") if p.is_file())
     png_bytes = sum(p.stat().st_size for p in (fg_dir / "images").rglob("*.png") if p.is_file())
-    final_pq_bytes = final_pq.stat().st_size
+    with pq.ParquetFile(meta_pq) as pf:
+        i = pf.schema.names.index("mask_packed")
+        final_pq_bytes = sum(pf.metadata.row_group(j).column(i).total_compressed_size for j in range(pf.num_row_groups))
     meta_pq_bytes = meta_pq.stat().st_size
 
     fixed_paths = [
@@ -168,6 +170,10 @@ def estimate_storage(
     )
     devkit_path = _find_existing_file([d / "ILSVRC2012_devkit_t12.tar.gz" for d in candidate_data_dirs])
 
+    if cfg.get("train_archive") and Path(cfg["train_archive"]).is_file():
+        train_tar_path = Path(cfg["train_archive"])
+    if cfg.get("train_xml") and Path(cfg["train_xml"]).is_file():
+        train_bbox_path = Path(cfg["train_xml"])
     val_xml_dir = Path(cfg["validation_xml"]).resolve() if cfg.get("validation_xml") else (default_data_dir / "val")
     val_img_dir = Path(cfg["smoke_images"]).resolve() if cfg.get("smoke_images") else (default_data_dir / "imagenet_val_imgs")
     val_xml_bytes, val_xml_count = _dir_size_and_count(val_xml_dir)
@@ -211,7 +217,7 @@ def estimate_storage(
     if not (train_tar_path and train_tar_path.is_file()) and train_img_count < 1_281_167:
         missing_downloads["ILSVRC2012_img_train.tar"] = 147_897_477_120
     if not (train_bbox_path and train_bbox_path.is_file()) and train_xml_count < 544_546:
-        missing_downloads["ILSVRC2012_bbox_train_v2.tar.gz"] = 18_000_000
+        missing_downloads["ILSVRC2012_bbox_train_v2.tar.gz"] = 21_000_000
     if not (devkit_path and devkit_path.is_file()) and not (devkit_dir and (devkit_dir / "meta.mat").is_file()):
         missing_downloads["ILSVRC2012_devkit_t12.tar.gz"] = 2_568_145
     if not (val_tar_path and val_tar_path.is_file()) and extracted_val_count < 50_000:
@@ -227,6 +233,12 @@ def estimate_storage(
     measured_v12 = _measure_smoke_v12(smoke_v12_dir)
     measured_v11 = _measure_smoke_v11(smoke_v11_dir)
 
+    profile = Path(cfg.get("capacity_profile", "docs/storage/sample.json"))
+    if not smoke and sample_rates is None and profile.is_file():
+        profile_data = __import__("json").loads(profile.read_text(encoding="utf8"))
+        sample_rates = profile_data["rates"]
+        if annotation_counts is None:
+            annotation_counts = profile_data["annotation_proxy"]
     if sample_rates is not None:
         measurement_source = "stratified_validation_sample"
         bytes_per_jpeg = float(sample_rates["bytes_per_jpeg"])
@@ -239,7 +251,7 @@ def estimate_storage(
         fixed_per_run_bytes = int(sample_rates.get("fixed_per_run_bytes", measured_v12["fixed_per_run_bytes"] if measured_v12 else 880_000))
         linear_qc_per_source = float(sample_rates.get("linear_qc_per_source", 650.0))
         linear_qc_per_instance = float(sample_rates.get("linear_qc_per_instance", 1_200.0))
-    elif measured_v12 is not None:
+    elif measured_v12 is not None and smoke:
         measurement_source = "measured_smoke_v1.2"
         bytes_per_jpeg = measured_v12["bytes_per_jpeg"]
         bytes_per_xml = measured_v12["bytes_per_xml"]
@@ -249,7 +261,7 @@ def estimate_storage(
         fixed_per_run_bytes = int(measured_v12["fixed_per_run_bytes"])
         linear_qc_per_source = measured_v12["linear_qc_per_source"]
         linear_qc_per_instance = measured_v12["linear_qc_per_instance"]
-    elif measured_v11 is not None:
+    elif measured_v11 is not None and smoke:
         measurement_source = "measured_smoke_v1.1_plus_baseline"
         bytes_per_jpeg = measured_v11["bytes_per_jpeg"]
         bytes_per_xml = measured_v11["bytes_per_xml"]
@@ -313,8 +325,7 @@ def estimate_storage(
         safety_allowance_bytes = round(0.15 * steady_state_permanent_bytes)
         sqlite_transient_peak_bytes = transient_mask_blob_delta_bytes + sqlite_vacuum_transient_extra_bytes
         peak_destination_disk_bytes = (
-            existing_source_data_on_dest_bytes
-            + downloads_bytes
+            downloads_bytes
             + temp_extraction_bytes
             + steady_state_permanent_bytes
             + sqlite_transient_peak_bytes
@@ -375,7 +386,7 @@ def estimate_storage(
         low_instances = val_boxes + round(train_annotated * val_boxes_per_source)
     low_instances_smoke_density = round(low_sources * 1.40)
 
-    high_sources = 1_281_167 + 50_000
+    high_sources = 1_281_167 + 50_000  # sensitivity case only
     high_instances = round(high_sources * max(val_boxes_per_source, 1.40))
     high_instances_smoke_density = round(high_sources * 1.40)
 
@@ -397,7 +408,7 @@ def estimate_storage(
         "high_upper_bound": {
             "description": (
                 f"1,281,167 train + 50,000 val sources ({high_sources:,} total); "
-                f"upper-bound enumeration ({max(val_boxes_per_source, 1.40):.5f} boxes/source)"
+                f"stress case only ({max(val_boxes_per_source, 1.40):.5f} boxes/source)"
             ),
             "smoke_density_instances": high_instances_smoke_density,
             "streaming_classwise": high_streaming,
@@ -411,11 +422,11 @@ def estimate_storage(
 
     primary = scenarios["smoke"] if smoke else low_streaming
 
-    v1_1_removed_per_instance = V1_1_SMOKE_REMOVED_INTERMEDIATES_BYTES / V1_1_SMOKE_INSTANCES
-    v1_1_true_itemized_low_bytes = round(
+    v1_1_removed_per_instance = (sample_rates or {}).get("legacy_extra", V1_1_SMOKE_REMOVED_INTERMEDIATES_BYTES / V1_1_SMOKE_INSTANCES)
+    v1_1_projected_low_bytes = round(
         low_streaming["steady_state_permanent_bytes"] + low_instances * v1_1_removed_per_instance
     )
-    v1_1_true_itemized_high_bytes = round(
+    v1_1_projected_high_bytes = round(
         high_streaming["steady_state_permanent_bytes"] + high_instances * v1_1_removed_per_instance
     )
     low_steady = low_streaming["steady_state_permanent_bytes"]
@@ -468,8 +479,8 @@ def estimate_storage(
             "high_upper_bound_instances": high_instances,
             "sample_confidence_intervals": (sample_rates or {}).get("confidence_intervals"),
             "notes": (
-                "Train XMLs/images and official devkit are absent locally; low bound uses 544,546 annotated train "
-                "images + measured validation box density, while high bound uses full 1,331,167 ILSVRC2012 images."
+                "Planning proxy only, pending verified inventory. Reference scenario uses 544,546 train "
+                "images + measured validation box density, while stress case uses full 1,331,167 ILSVRC2012 images."
             ),
         },
         "scenarios": scenarios,
@@ -502,18 +513,18 @@ def estimate_storage(
         },
         "reduction_vs_v1_1": {
             "v1_1_naive_projection_bytes": V1_1_NAIVE_PROJECTION_BYTES,
-            "v1_1_true_itemized_low_bytes": v1_1_true_itemized_low_bytes,
-            "v1_1_true_itemized_high_bytes": v1_1_true_itemized_high_bytes,
+            "v1_1_projected_low_bytes": v1_1_projected_low_bytes,
+            "v1_1_projected_high_bytes": v1_1_projected_high_bytes,
             "v1_2_low_localized_steady_state_bytes": low_steady,
             "v1_2_high_upper_bound_steady_state_bytes": high_steady,
             "savings_low_vs_v1_1_naive_bytes": V1_1_NAIVE_PROJECTION_BYTES - low_steady,
             "savings_low_vs_v1_1_naive_pct": round((V1_1_NAIVE_PROJECTION_BYTES - low_steady) / V1_1_NAIVE_PROJECTION_BYTES * 100.0, 2),
             "savings_high_vs_v1_1_naive_bytes": V1_1_NAIVE_PROJECTION_BYTES - high_steady,
             "savings_high_vs_v1_1_naive_pct": round((V1_1_NAIVE_PROJECTION_BYTES - high_steady) / V1_1_NAIVE_PROJECTION_BYTES * 100.0, 2),
-            "savings_low_vs_v1_1_true_itemized_bytes": v1_1_true_itemized_low_bytes - low_steady,
-            "savings_low_vs_v1_1_true_itemized_pct": round((v1_1_true_itemized_low_bytes - low_steady) / v1_1_true_itemized_low_bytes * 100.0, 2),
-            "savings_high_vs_v1_1_true_itemized_bytes": v1_1_true_itemized_high_bytes - high_steady,
-            "savings_high_vs_v1_1_true_itemized_pct": round((v1_1_true_itemized_high_bytes - high_steady) / v1_1_true_itemized_high_bytes * 100.0, 2),
+            "savings_low_vs_v1_1_projected_bytes": v1_1_projected_low_bytes - low_steady,
+            "savings_low_vs_v1_1_projected_pct": round((v1_1_projected_low_bytes - low_steady) / v1_1_projected_low_bytes * 100.0, 2),
+            "savings_high_vs_v1_1_projected_bytes": v1_1_projected_high_bytes - high_steady,
+            "savings_high_vs_v1_1_projected_pct": round((v1_1_projected_high_bytes - high_steady) / v1_1_projected_high_bytes * 100.0, 2),
             "smoke_measured_comparison": smoke_cmp,
         },
     }

@@ -1,5 +1,5 @@
 """Streaming materialization, v1.2 verification, compact Parquet emission, and compaction."""
-from instance import DEFAULT_SCHEMA_PATH, META, review, verify  # Imports vision/torch before pyarrow
+from instance import DEFAULT_SCHEMA_PATH, TABLES, META, review, verify  # Imports vision/torch before pyarrow
 from vision import crop
 from storage import (
     atomic,
@@ -120,6 +120,8 @@ def check_pixels(root, rgb, rec, mask_packed=None):
     )
     if not np.array_equal(im[centred_mask], rgb[native_e]):
         raise ValueError(f"Foreground RGB mismatch for {m['instance_id']}")
+    if rgb.shape[:2] != native_e.shape or crop(rgb, native_e)[0] != m["crop_bbox_xyxy"]:
+        raise ValueError("Native dimensions or tight bounds mismatch")
     if im[~centred_mask].any():
         raise ValueError(f"Non-zero background RGB pixels for {m['instance_id']}")
 
@@ -154,6 +156,11 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
     if not schema_src.is_absolute():
         schema_src = Path(__file__).resolve().parents[1] / schema_src
 
+    if sha(schema_src) != sha(DEFAULT_SCHEMA_PATH) or compression != "zstd":
+        raise ValueError("Schema or codec mismatch")
+    contracts = {ann / "metadata.parquet": META,
+                 a / "metadata/source_manifest.parquet": TABLES["bbox_source_manifest"],
+                 a / "metadata/bounding_box_manifest.parquet": TABLES["bbox_bounding_box_manifest"]}
     counts = Counter()
     dist = defaultdict(Counter)
     near, quarantine = set(), set()
@@ -190,11 +197,14 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                     return
                 if path in writers:
                     schema = writers[path].schema
+                schema = contracts[path]
                 data = pa.Table.from_pylist(buf, schema=schema)
+                if any(data.column(field.name).null_count for field in schema if not field.nullable):
+                    raise ValueError(f"Null in required column of {path}")
                 if schema is META:
                     data.validate(full=True)
                 if path not in writers:
-                    comp = compression if path == ann / "metadata.parquet" else "snappy"
+                    comp = compression
                     writers[path] = stack.enter_context(
                         pq.ParquetWriter(stack.enter_context(atomic(path)), data.schema, compression=comp)
                     )
@@ -288,6 +298,10 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                         sid,
                     ):
                         raise ValueError("Identity mismatch")
+                    if (m["source_image_sha256"], m["source_xml_sha256"], m["xml_ordinal"],
+                        m["bbox_image_path"], m["bbox_annotation_path"], m["corrected_bbox_xyxy"]) != (
+                        r["sha"], r["xml_sha"], box["ordinal"], r["image"], r["xml"], box["xy"]):
+                        raise ValueError("Source provenance mismatch")
                     rows.append((rec, mask_packed))
 
                 for line in review(rows, sid in near, sid in quarantine):
@@ -395,8 +409,19 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
             try:
                 if pf_check.metadata.num_rows != expected:
                     raise ValueError(f"Row count mismatch in {path}: {pf_check.metadata.num_rows} != {expected}")
-                if path == ann / "metadata.parquet" and pf_check.schema_arrow.names != META.names:
+                if not pf_check.schema_arrow.equals(contracts[path]):
                     raise ValueError(f"Schema mismatch in {path}")
+                if contracts[path] is META:
+                    for batch in pf_check.iter_batches(batch_size=512):
+                        for row in batch.to_pylist():
+                            item = db.execute("SELECT data FROM instances WHERE id=?", (row["instance_id"],)).fetchone()
+                            original = json.loads(item[0])
+                            payload = row.pop("mask_packed")
+                            verify(b, original, payload)
+                            expected_row = pa.Table.from_pylist([original["meta"]], schema=META).to_pylist()[0]
+                            expected_row.pop("mask_packed")
+                            if row != expected_row:
+                                raise ValueError("Parquet round trip mismatch")
             finally:
                 if hasattr(pf_check, "close"):
                     pf_check.close()

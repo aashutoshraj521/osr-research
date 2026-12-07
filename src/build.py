@@ -2,8 +2,8 @@
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 from vision import HASH, Models, initialize, sha, torch  # Import before pyarrow on Windows.
-from storage import decode, estimate_storage, ingest, inventory, parse, write
-from instance import diagnose_instance, extract, review, verify
+from storage import source_sha, decode, estimate_storage, ingest, inventory, parse, write
+from instance import DEFAULT_SCHEMA_PATH, diagnose_instance, extract, review, verify
 from reports import MaskRehydrator, audit
 import argparse
 import hashlib
@@ -93,7 +93,7 @@ def run(cfg, smoke, root, a, b, db, provenance):
             row = json.loads(old[0])
             if not row["error"]:
                 for path, key, digest in [(item[3], "image", "sha"), (item[4], "xml", "xml_sha")]:
-                    if sha(path) != row[digest]:
+                    if source_sha(path) != row[digest]:
                         raise ValueError(f"Input changed {path}")
                     if not (a / row[key]).exists() or sha(a / row[key]) != row[digest]:
                         write(a / row[key], path.read_bytes())
@@ -269,6 +269,9 @@ def _run_diagnose_instance(cfg, args) -> None:
             source_row = json.loads(row[0])
             if source_row.get("error"):
                 raise ValueError(f"Source {sid} has recorded error: {source_row['error']}")
+            for key, digest in (("image", "sha"), ("xml", "xml_sha")):
+                if sha(bbox_dir / source_row[key]) != source_row[digest]:
+                    raise ValueError("Changed diagnostic source")
             rgb = decode((bbox_dir / source_row["image"]).read_bytes())[0]
 
     if source_row is None:
@@ -319,6 +322,11 @@ def main():
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf8"))
 
+    if (cfg["schema_version"], cfg["preprocessing_version"], cfg["parquet_compression"],
+        cfg["smoke_dir"], cfg["source_link_mode"]) != ("1.2.0", "1.2", "zstd", "smoke-v1.2", "copy"):
+        raise ValueError("Unsupported storage configuration")
+    if sha(cfg["schema_path"]) != sha(DEFAULT_SCHEMA_PATH):
+        raise ValueError("Invalid schema path")
     if args.estimate_storage:
         est = estimate_storage(cfg, smoke=bool(args.smoke))
         print(json.dumps(est, indent=2))
@@ -356,6 +364,8 @@ def main():
         schema_version=schema_version,
         preprocessing_version=preprocessing_version,
         parquet_compression=parquet_compression,
+        inventory_sha256=sha(cfg["verified_inventory"]) if cfg.get("verified_inventory") else None,
+        schema_sha256=sha(DEFAULT_SCHEMA_PATH),
         config_sha256=sha(args.config),
         git=git(".", "rev-parse", "HEAD"),
         source={str(p): sha(p) for p in sorted(Path("src").glob("*.py"))},
@@ -385,9 +395,24 @@ def main():
         if not proof_path.is_file():
             raise FileNotFoundError(f"Smoke verification required before production: missing {proof_path}")
         proof = json.loads(proof_path.read_text(encoding="utf8"))
-        if any(proof.get(k) != provenance.get(k) for k in ("source", "config_sha256", "weights", "packages", "hq_revision")):
+        if any(proof.get(k) != provenance.get(k) for k in ("source", "schema_sha256", "config_sha256", "weights", "packages", "hq_revision")):
             raise ValueError("Repeat smoke with current configuration")
-        est = estimate_storage(cfg, smoke=False, destination=root)
+        regression = json.loads((smoke_root / "regression.json").read_text())
+        if regression["matched"] != 7 or regression["run_id"] != proof["run_id"]:
+            raise ValueError("Smoke regression required")
+        if not cfg.get("verified_inventory"):
+            raise ValueError("Production requires verified annotation counts and input fingerprints")
+        verified = json.loads(Path(cfg["verified_inventory"]).read_text(encoding="utf8"))
+        for key in ("train", "validation"):
+            if verified[key+"_xml_count"] != cfg[key+"_expected_xml"]:
+                raise ValueError("Unexpected XML inventory")
+        for key in ("train_archive","validation_archive","train_xml","validation_xml"):
+            if sha(cfg[key]) != verified["sha256"][key]:
+                raise ValueError(f"Input mismatch: {key}")
+        for name in ("meta.mat","ILSVRC2012_validation_ground_truth.txt"):
+            if sha(Path(cfg["devkit"])/name) != verified["sha256"][name]:
+                raise ValueError("Devkit mismatch")
+        est = estimate_storage(cfg, smoke=False, destination=root, annotation_counts=verified)
         print(json.dumps(est, indent=2))
         if not (root / "state.sqlite").exists() and not est["fits_on_destination"]:
             raise OSError(
@@ -397,8 +422,6 @@ def main():
             )
     if not (root / "state.sqlite").exists() and (a.exists() or b.exists()):
         raise FileExistsError("Unmanaged dataset at destination")
-    if args.smoke:
-        (root / "passed.json").unlink(missing_ok=True)
     db = sqlite3.connect(root / "state.sqlite")
     _ensure_db_schema(db)
     if not db.execute("SELECT * FROM signature").fetchone():
@@ -406,6 +429,8 @@ def main():
         db.commit()
     if db.execute("SELECT value FROM signature").fetchone()[0] != signature:
         raise ValueError("Run signature changed; use a fresh destination")
+    if args.smoke:
+        (root / "passed.json").unlink(missing_ok=True)
     write(b / "config.yaml", args.config.read_bytes())
     run(cfg, args.smoke, root, a, b, db, provenance)
 

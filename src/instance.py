@@ -30,20 +30,10 @@ from typing import Any
 
 import pyarrow as pa
 
-DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs" / "metadata_v1.2.schema.json"
+from storage import DEFAULT_SCHEMA_PATH, load_schema
 
-_ARROW_TYPES: dict[str, pa.DataType] = {
-    "string": pa.string(),
-    "int32": pa.int32(),
-    "int64": pa.int64(),
-    "float32": pa.float32(),
-    "bool": pa.bool_(),
-    "binary": pa.binary(),
-    "list<int32>": pa.list_(pa.int32()),
-    "list<string>": pa.list_(pa.string()),
-    "map<string, float32>": pa.map_(pa.string(), pa.float32()),
-    "map<string, string>": pa.map_(pa.string(), pa.string()),
-}
+TABLES, SCHEMA_SPEC = load_schema()
+META = TABLES["metadata"]
 
 _FINAL_NONEMPTY_FIELDS = (
     "crop_bbox_xyxy",
@@ -64,29 +54,6 @@ _FINAL_NONEMPTY_FIELDS = (
     "mask_width",
     "mask_packed_sha256",
 )
-
-
-def load_schema(path: Path | str | None = None) -> tuple[pa.Schema, dict[str, Any]]:
-    """Load metadata schema v1.2 JSON and construct the canonical PyArrow schema."""
-    schema_path = Path(path) if path is not None else DEFAULT_SCHEMA_PATH
-    raw = json.loads(schema_path.read_text(encoding="utf8"))
-    if raw.get("schema_version") != "1.2.0":
-        raise ValueError(f"Unexpected schema_version: {raw.get('schema_version')!r}")
-    props = raw.get("properties")
-    if not isinstance(props, dict) or raw.get("field_count") != 76 or len(props) != 76:
-        raise ValueError(f"Schema drift in {schema_path}: expected 76 fields")
-    fields = []
-    for name, spec in props.items():
-        ptype = spec.get("parquet_type")
-        if ptype not in _ARROW_TYPES:
-            raise ValueError(f"Unsupported parquet_type {ptype!r} for field {name!r}")
-        fields.append(pa.field(name, _ARROW_TYPES[ptype], nullable=bool(spec.get("nullable", False))))
-    if len(fields) != 76:
-        raise ValueError(f"Schema drift: built {len(fields)} fields, expected 76")
-    return pa.schema(fields), raw
-
-
-META, SCHEMA_SPEC = load_schema()
 
 
 def schema() -> pa.Schema:
@@ -157,6 +124,8 @@ def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = No
             raise ValueError("Empty mask must have qc_status == REJECTED and disposition == REJECTED")
 
     row = {**m, "mask_packed": mask_packed}
+    if set(row) != set(META.names):
+        raise ValueError("Metadata field mismatch")
     if any(row.get(f.name) is None and not f.nullable for f in META):
         missing = [f.name for f in META if row.get(f.name) is None and not f.nullable]
         raise ValueError(f"Missing required field(s): {missing}")
@@ -365,6 +334,12 @@ def extract(
         "schema_version": "1.2.0",
         "preprocessing_version": "1.2",
         "run_id": str(run_id),
+        "bbox_image_path": source.get("image", ""),
+        "bbox_annotation_path": source.get("xml", ""),
+        "source_xml_sha256": source.get("xml_sha", ""),
+        "xml_ordinal": b.get("ordinal", b["idx"]),
+        "active_membership": bool(e.any()),
+        "extraction_failure_reason": None if e.any() else "EMPTY_MASK",
     }
 
     before_geom = tuple(int(v) for v in geometry(f))
@@ -487,6 +462,7 @@ def review(
         else:
             m["qc_status"] = "REJECTED"
             m["disposition"] = "REJECTED"
+        m["active_membership"] = m["disposition"] in ("PASS", "FLAGGED_FOR_REVIEW")
     return pairs
 
 

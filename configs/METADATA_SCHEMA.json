@@ -1,8 +1,7 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/aashutoshraj521/osr-research/configs/METADATA_SCHEMA.json",
   "title": "OSR Research Minimal-Storage Dataset Metadata Schema",
-  "description": "Authoritative machine-readable schema v1.2.0 for ImageNet-Instance-Foreground (metadata.parquet, final_image_manifest.parquet) and ImageNet-BBox (source_manifest.parquet, bounding_box_manifest.parquet).",
+  "description": "Arrow table contract. All coordinates are half-open. packbits_v1 uses C order, big bit order and zero padding.",
   "schema_version": "1.2.0",
   "preprocessing_version": "1.2",
   "parquet_compression": "zstd",
@@ -23,526 +22,418 @@
       "path": "annotations/metadata.parquet",
       "primary_key": "instance_id",
       "parquet_compression": "zstd",
-      "field_count": 56,
-      "description": "Per-instance source identity, extraction statistics, QC flags/status, integrity disposition, and run_id FK. Excludes packed mask bytes, obsolete intermediate paths, and constant run-level fields.",
+      "field_count": 82,
+      "description": "One row per completed prompt including rejected empty masks. Binary mask_packed occurs only here. Paths to originals resolve under ImageNet-BBox.",
       "fields": [
         {
           "name": "instance_id",
           "parquet_type": "string",
-          "nullable": false,
-          "primary_key": true,
-          "description": "Deterministic unique sample identifier (<source_image_id>__box_<zero_padded_index>)."
-        },
-        {
-          "name": "run_id",
-          "parquet_type": "string",
-          "nullable": false,
-          "foreign_key": "reports/REPRODUCIBILITY_MANIFEST.json#run_id",
-          "description": "Deterministic run identifier referencing reports/REPRODUCIBILITY_MANIFEST.json."
+          "nullable": false
         },
         {
           "name": "source_image_id",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Source image stem (e.g., n01440764_10026 or ILSVRC2012_val_00018088)."
-        },
-        {
-          "name": "bbox_image_path",
-          "parquet_type": "string",
-          "nullable": false,
-          "description": "Relative path inside ImageNet-BBox to unmodified source JPEG."
-        },
-        {
-          "name": "bbox_annotation_path",
-          "parquet_type": "string",
-          "nullable": false,
-          "description": "Relative path inside ImageNet-BBox to unmodified source XML annotation."
+          "nullable": false
         },
         {
           "name": "source_split",
           "parquet_type": "string",
-          "nullable": false,
-          "enum": ["train", "validation"],
-          "description": "Official ImageNet-1K partition preserved strictly per source_image_id."
+          "nullable": false
         },
         {
           "name": "source_image_sha256",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Lowercase 64-hex SHA-256 digest of original source JPEG file bytes."
-        },
-        {
-          "name": "source_xml_sha256",
-          "parquet_type": "string",
-          "nullable": false,
-          "description": "Lowercase 64-hex SHA-256 digest of original source XML file bytes."
+          "nullable": false
         },
         {
           "name": "source_image_dhash",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Lowercase 16-hex 64-bit difference perceptual hash (dHash) for near-duplicate source detection."
+          "nullable": false
         },
         {
           "name": "wnid",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "WordNet synset ID assigned from the bounding-box XML <name> tag."
+          "nullable": false
         },
         {
           "name": "class_id",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Integer class index mapped via annotations/class_mapping.json."
+          "nullable": false
         },
         {
           "name": "class_name",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Human-readable ImageNet WordNet class label."
-        },
-        {
-          "name": "xml_ordinal",
-          "parquet_type": "int32",
-          "nullable": false,
-          "description": "Original <object> ordinal in the source XML annotation."
+          "nullable": false
         },
         {
           "name": "box_idx",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Zero-based valid target bounding-box index within the source XML annotation."
+          "nullable": false
         },
         {
           "name": "num_target_boxes_in_image",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Total valid target-class bounding boxes in the source image."
+          "nullable": false
         },
         {
           "name": "original_bbox_xyxy",
           "parquet_type": "list<int32>",
-          "nullable": false,
-          "length": 4,
-          "description": "Raw PASCAL VOC XML bounding box [xmin, ymin, xmax, ymax] prior to dimension scaling/clamping."
+          "nullable": false
         },
         {
           "name": "corrected_bbox_xyxy",
           "parquet_type": "list<int32>",
-          "nullable": false,
-          "length": 4,
-          "description": "Validated and dimension-rescaled bounding box [x1, y1, x2, y2] in native image pixel coordinates."
+          "nullable": false
         },
         {
           "name": "bbox_dim_corrected",
           "parquet_type": "bool",
-          "nullable": false,
-          "description": "True if XML size metadata differed from decoded image dimensions and required proportional rescaling."
+          "nullable": false
         },
         {
           "name": "exif_orientation_corrected",
           "parquet_type": "bool",
-          "nullable": false,
-          "description": "True if JPEG EXIF Orientation tag != 1 required ImageOps.exif_transpose prior to box projection."
+          "nullable": false
         },
         {
           "name": "orig_width",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Native EXIF-transposed source image width in pixels."
+          "nullable": false
         },
         {
           "name": "orig_height",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Native EXIF-transposed source image height in pixels."
+          "nullable": false
         },
         {
           "name": "crop_bbox_xyxy",
           "parquet_type": "list<int32>",
-          "nullable": true,
-          "length": 4,
-          "description": "Tight foreground crop coordinates [cx1, cy1, cx2, cy2] in native image space; null when expanded_mask_area_px == 0."
-        },
-        {
-          "name": "crop_width",
-          "parquet_type": "int32",
-          "nullable": true,
-          "description": "Width (cx2 - cx1) of the tight foreground crop; null when expanded_mask_area_px == 0."
-        },
-        {
-          "name": "crop_height",
-          "parquet_type": "int32",
-          "nullable": true,
-          "description": "Height (cy2 - cy1) of the tight foreground crop; null when expanded_mask_area_px == 0."
+          "nullable": true
         },
         {
           "name": "raw_mask_area_px",
           "parquet_type": "int64",
-          "nullable": false,
-          "description": "Foreground pixel count in the unfiltered HQ-SAM 2 binary mask."
+          "nullable": false
         },
         {
           "name": "component_filtered_mask_area_px",
           "parquet_type": "int64",
-          "nullable": false,
-          "description": "Foreground pixel count after C2 connected-component filtering (before boundary expansion)."
+          "nullable": false
         },
         {
           "name": "expanded_mask_area_px",
           "parquet_type": "int64",
-          "nullable": false,
-          "description": "Foreground pixel count in the final guarded adaptive-dilated mask."
+          "nullable": false
         },
         {
           "name": "hq_sam2_pred_iou",
           "parquet_type": "float32",
-          "nullable": false,
-          "validation": "isfinite",
-          "description": "Native predicted IoU confidence score from HQ-SAM 2 API (checked with np.isfinite only; unclamped)."
+          "nullable": false
         },
         {
           "name": "hq_sam2_stability_score",
           "parquet_type": "float32",
-          "nullable": false,
-          "description": "Low-resolution logit stability score (area(logits > 1) / max(1, area(logits > -1)))."
+          "nullable": false
+        },
+        {
+          "name": "connectivity_convention",
+          "parquet_type": "string",
+          "nullable": false
         },
         {
           "name": "connected_component_count",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Total 1-pixel 8-connected components in the raw HQ-SAM 2 mask."
+          "nullable": false
         },
         {
           "name": "reference_component_id",
           "parquet_type": "string",
-          "nullable": true,
-          "description": "Component ID of primary reference component C1; null when raw_mask_area_px == 0."
+          "nullable": true
         },
         {
           "name": "largest_component_area_px",
           "parquet_type": "int64",
-          "nullable": false,
-          "description": "Total pixel area of reference component C1."
+          "nullable": false
         },
         {
           "name": "largest_component_fraction",
           "parquet_type": "float32",
-          "nullable": false,
-          "description": "Ratio largest_component_area_px / max(1, raw_mask_area_px)."
+          "nullable": false
         },
         {
           "name": "secondary_component_ids",
           "parquet_type": "list<string>",
-          "nullable": false,
-          "description": "Ordered list of secondary component IDs (C2..Cn); empty list when single-component or empty."
+          "nullable": false
         },
         {
           "name": "component_similarity_scores",
           "parquet_type": "map<string, float32>",
-          "nullable": false,
-          "description": "Map from secondary component_id to float16-quantized cosine similarity with C1 under frozen DINOv2 ViT-g/14."
+          "nullable": false
         },
         {
           "name": "similarity_threshold",
           "parquet_type": "float32",
-          "nullable": true,
-          "description": "Similarity threshold applied (0.3 when multi-component DINOv2 gating ran, null if bypassed)."
+          "nullable": true
         },
         {
           "name": "accepted_component_ids",
           "parquet_type": "list<string>",
-          "nullable": false,
-          "description": "List of retained component IDs combined via logical OR."
+          "nullable": false
         },
         {
           "name": "rejected_component_ids",
           "parquet_type": "list<string>",
-          "nullable": false,
-          "description": "List of excluded secondary component IDs."
+          "nullable": false
         },
         {
           "name": "component_rejection_reasons",
           "parquet_type": "map<string, string>",
-          "nullable": false,
-          "description": "Map from rejected component_id to explicit rejection reason code."
+          "nullable": false
+        },
+        {
+          "name": "component_filtering_strategy",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "feature_extractor_architecture",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "feature_extractor_checkpoint",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "boundary_expansion_strategy",
+          "parquet_type": "string",
+          "nullable": false
         },
         {
           "name": "boundary_expansion_radius_px",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Exact Euclidean distance transform radius in pixels applied after component filtering (0, 1, or 2)."
+          "nullable": false
         },
         {
           "name": "additional_retained_px",
           "parquet_type": "int64",
-          "nullable": false,
-          "description": "Boundary-ring pixels added during expansion (expanded_mask_area_px - component_filtered_mask_area_px)."
+          "nullable": false
         },
         {
           "name": "pixels_extending_outside_bbox",
           "parquet_type": "int64",
-          "nullable": false,
-          "description": "Final retained mask pixels located outside corrected_bbox_xyxy."
-        },
-        {
-          "name": "final_image_path",
-          "parquet_type": "string",
-          "nullable": true,
-          "description": "Relative path inside ImageNet-Instance-Foreground to centred square RGB PNG; null when empty."
-        },
-        {
-          "name": "final_image_sha256",
-          "parquet_type": "string",
-          "nullable": true,
-          "description": "Lowercase 64-hex SHA-256 digest of final_image_path PNG file; null when empty."
-        },
-        {
-          "name": "centred_mask_sha256",
-          "parquet_type": "string",
-          "nullable": true,
-          "description": "Lowercase 64-hex SHA-256 digest of canonical centred_mask_packed bytes; null when empty."
+          "nullable": false
         },
         {
           "name": "is_occluded",
           "parquet_type": "bool",
-          "nullable": false,
-          "description": "True if peer box overlap >= 0.05 or validated disconnected visible parts indicate occlusion."
+          "nullable": false
         },
         {
           "name": "is_truncated",
           "parquet_type": "bool",
-          "nullable": false,
-          "description": "True if XML <truncated> == 1 or final mask touches native image border."
+          "nullable": false
         },
         {
           "name": "is_duplicate_candidate",
           "parquet_type": "bool",
-          "nullable": false,
-          "description": "True if pairwise peer box_iou >= 0.50, box_containment >= 0.90, or mask_iou >= 0.70 within the same source image."
+          "nullable": false
         },
         {
           "name": "duplicate_peer_instance_ids",
           "parquet_type": "list<string>",
-          "nullable": false,
-          "description": "Peer instance_ids flagged as overlapping/duplicate candidates within the same source image."
-        },
-        {
-          "name": "duplicate_disposition",
-          "parquet_type": "string",
-          "nullable": false,
-          "enum": ["distinct", "confirmed_duplicate", "unresolved_candidate", "quarantined", "rejected_empty"],
-          "description": "Duplicate/quarantine disposition following canonical precedence rules."
+          "nullable": false
         },
         {
           "name": "source_near_duplicate_flag",
           "parquet_type": "bool",
-          "nullable": false,
-          "description": "True if source_image_sha256 collides or dHash Hamming distance <= 4 against another source image."
+          "nullable": false
         },
         {
           "name": "jpeg_decode_warning",
           "parquet_type": "bool",
-          "nullable": false,
-          "description": "True if decoder emitted warnings during source JPEG decode."
-        },
-        {
-          "name": "extraction_failure_reason",
-          "parquet_type": "string",
-          "nullable": true,
-          "description": "Explicit extraction failure reason (e.g., EMPTY_MASK) or null if non-empty."
+          "nullable": false
         },
         {
           "name": "qc_status",
           "parquet_type": "string",
-          "nullable": false,
-          "enum": ["PASS", "FLAGGED_FOR_REVIEW", "REJECTED"],
-          "description": "Instance quality-control disposition."
+          "nullable": false
         },
         {
           "name": "qc_flags",
           "parquet_type": "list<string>",
-          "nullable": false,
-          "description": "Diagnostic QC flag codes."
+          "nullable": false
         },
         {
-          "name": "active_membership",
-          "parquet_type": "bool",
-          "nullable": false,
-          "description": "True iff instance belongs to active distinct splits/{train,validation}.csv."
-        }
-      ]
-    },
-    "final_image_manifest": {
-      "dataset": "ImageNet-Instance-Foreground",
-      "path": "annotations/final_image_manifest.parquet",
-      "primary_key": "instance_id",
-      "parquet_compression": "zstd",
-      "field_count": 26,
-      "description": "One row per extracted non-empty instance. Holds centred geometry, final RGB PNG hash, and exclusive compact bit-packed centred mask.",
-      "fields": [
-        {
-          "name": "instance_id",
+          "name": "segmentation_model",
           "parquet_type": "string",
-          "nullable": false,
-          "primary_key": true,
-          "description": "Deterministic unique sample identifier."
+          "nullable": false
         },
         {
-          "name": "run_id",
+          "name": "segmentation_checkpoint",
           "parquet_type": "string",
-          "nullable": false,
-          "foreign_key": "reports/REPRODUCIBILITY_MANIFEST.json#run_id",
-          "description": "Deterministic run identifier referencing reports/REPRODUCIBILITY_MANIFEST.json."
+          "nullable": false
         },
         {
-          "name": "source_image_id",
+          "name": "segmentation_checkpoint_sha256",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Source image stem."
+          "nullable": false
         },
         {
-          "name": "source_split",
-          "parquet_type": "string",
-          "nullable": false,
-          "enum": ["train", "validation"],
-          "description": "Official ImageNet-1K partition."
-        },
-        {
-          "name": "wnid",
-          "parquet_type": "string",
-          "nullable": false,
-          "description": "WordNet synset ID."
-        },
-        {
-          "name": "crop_bbox_xyxy",
-          "parquet_type": "list<int32>",
-          "nullable": false,
-          "length": 4,
-          "description": "Tight native foreground crop coordinates [cx1, cy1, cx2, cy2]."
-        },
-        {
-          "name": "crop_width",
+          "name": "crop_x0",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Tight foreground crop width (cx2 - cx1)."
+          "nullable": true
         },
         {
-          "name": "crop_height",
+          "name": "crop_y0",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Tight foreground crop height (cy2 - cy1)."
+          "nullable": true
+        },
+        {
+          "name": "crop_w",
+          "parquet_type": "int32",
+          "nullable": true
+        },
+        {
+          "name": "crop_h",
+          "parquet_type": "int32",
+          "nullable": true
         },
         {
           "name": "canvas_size",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Square centred canvas side length S = max(crop_width, crop_height)."
+          "nullable": true
         },
         {
           "name": "pad_top",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Top black padding ((S - crop_height) // 2)."
+          "nullable": true
         },
         {
           "name": "pad_bottom",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Bottom black padding (S - crop_height - pad_top)."
+          "nullable": true
         },
         {
           "name": "pad_left",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Left black padding ((S - crop_width) // 2)."
+          "nullable": true
         },
         {
           "name": "pad_right",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Right black padding (S - crop_width - pad_left)."
+          "nullable": true
         },
         {
           "name": "dx",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Horizontal translation pad_left - crop_bbox_xyxy[0]."
+          "nullable": true
         },
         {
           "name": "dy",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Vertical translation pad_top - crop_bbox_xyxy[1]."
+          "nullable": true
         },
         {
           "name": "final_image_path",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Relative path inside ImageNet-Instance-Foreground to centred square RGB PNG."
+          "nullable": true
         },
         {
           "name": "final_image_sha256",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Lowercase 64-hex SHA-256 digest of final_image_path PNG file."
+          "nullable": true
         },
         {
-          "name": "foreground_px",
+          "name": "background_pixel_count",
           "parquet_type": "int64",
-          "nullable": false,
-          "description": "True foreground pixel count in centred mask (equals expanded_mask_area_px)."
+          "nullable": false
         },
         {
-          "name": "background_px",
-          "parquet_type": "int64",
-          "nullable": false,
-          "description": "Non-foreground pixel count in centred canvas (canvas_size^2 - foreground_px)."
+          "name": "mask_packed",
+          "parquet_type": "binary",
+          "nullable": true
         },
         {
           "name": "mask_height",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Height of unpacked centred mask (equals canvas_size)."
+          "nullable": true
         },
         {
           "name": "mask_width",
           "parquet_type": "int32",
-          "nullable": false,
-          "description": "Width of unpacked centred mask (equals canvas_size)."
+          "nullable": true
         },
         {
           "name": "mask_encoding_version",
           "parquet_type": "string",
-          "nullable": false,
-          "enum": ["packbits_v1"],
-          "description": "Bit-packing codec version identifier."
+          "nullable": false
         },
         {
-          "name": "mask_bitorder",
+          "name": "mask_bit_order",
           "parquet_type": "string",
-          "nullable": false,
-          "enum": ["big"],
-          "description": "Bit order passed to numpy.packbits / numpy.unpackbits."
+          "nullable": false
         },
         {
-          "name": "centred_mask_sha256",
+          "name": "foreground_pixel_count",
+          "parquet_type": "int64",
+          "nullable": false
+        },
+        {
+          "name": "mask_packed_sha256",
           "parquet_type": "string",
-          "nullable": false,
-          "description": "Lowercase 64-hex SHA-256 digest of canonical centred_mask_packed bytes."
-        },
-        {
-          "name": "centred_mask_packed",
-          "parquet_type": "binary",
-          "nullable": false,
-          "description": "Canonical big-endian C-order np.packbits binary payload of the centred square Boolean mask."
+          "nullable": true
         },
         {
           "name": "disposition",
           "parquet_type": "string",
-          "nullable": false,
-          "enum": ["PASS", "FLAGGED_FOR_REVIEW", "duplicate", "quarantine"],
-          "description": "Final disposition after duplicate and cross-split quarantine precedence."
+          "nullable": false
+        },
+        {
+          "name": "schema_version",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "preprocessing_version",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "run_id",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "bbox_image_path",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "bbox_annotation_path",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "source_xml_sha256",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "xml_ordinal",
+          "parquet_type": "int32",
+          "nullable": false
+        },
+        {
+          "name": "active_membership",
+          "parquet_type": "bool",
+          "nullable": false
+        },
+        {
+          "name": "extraction_failure_reason",
+          "parquet_type": "string",
+          "nullable": true
         }
       ]
     },
@@ -565,7 +456,10 @@
           "name": "split",
           "parquet_type": "string",
           "nullable": false,
-          "enum": ["train", "validation"],
+          "enum": [
+            "train",
+            "validation"
+          ],
           "description": "Official ImageNet-1K partition."
         },
         {
@@ -661,7 +555,10 @@
           "name": "split",
           "parquet_type": "string",
           "nullable": false,
-          "enum": ["train", "validation"],
+          "enum": [
+            "train",
+            "validation"
+          ],
           "description": "Official ImageNet-1K partition."
         },
         {

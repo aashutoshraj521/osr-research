@@ -23,13 +23,7 @@ MASK_ENCODING_VERSION = "packbits_v1"
 MASK_BITORDER = "big"
 DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs" / "METADATA_SCHEMA.json"
 
-_EXPECTED_TABLE_COUNTS = {
-    "metadata": 56,
-    "final_image_manifest": 26,
-    "bbox_source_manifest": 13,
-    "bbox_bounding_box_manifest": 10,
-}
-
+from capacity import estimate_storage
 
 @contextmanager
 def atomic(path):
@@ -39,6 +33,8 @@ def atomic(path):
     try:
         with tmp.open("wb") as f:
             yield f
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -146,10 +142,11 @@ def load_schema(schema_path: Path | str | None = None) -> tuple[dict[str, Any], 
         raise ValueError(f"Missing 'tables' mapping in {path}")
 
     schemas: dict[str, pa.Schema] = {}
-    for table_name, expected_count in _EXPECTED_TABLE_COUNTS.items():
+    for table_name in ("metadata","bbox_source_manifest","bbox_bounding_box_manifest"):
         if table_name not in tables:
             raise ValueError(f"Missing table {table_name!r} in {path}")
         spec = tables[table_name]
+        expected_count = spec["field_count"]
         fields_spec = spec.get("fields")
         if not isinstance(fields_spec, list) or len(fields_spec) != expected_count:
             actual = len(fields_spec) if isinstance(fields_spec, list) else None
@@ -168,7 +165,7 @@ def load_schema(schema_path: Path | str | None = None) -> tuple[dict[str, Any], 
     return schemas, raw
 
 
-def pack_mask(mask: np.ndarray) -> tuple[bytes, str]:
+def pack_mask(mask: np.ndarray) -> dict[str, Any]:
     """Validate a 2D binary mask and pack with big-endian C-order np.packbits."""
     arr = np.asarray(mask)
     if arr.ndim != 2 or arr.size == 0:
@@ -179,7 +176,9 @@ def pack_mask(mask: np.ndarray) -> tuple[bytes, str]:
     u8 = arr.astype(np.uint8, copy=False)
     packed = np.packbits(u8.ravel(order="C"), bitorder=MASK_BITORDER).tobytes()
     digest = hashlib.sha256(packed).hexdigest()
-    return packed, digest
+    return dict(mask_packed=packed, mask_packed_sha256=digest, mask_height=arr.shape[0],
+                mask_width=arr.shape[1], mask_encoding_version=MASK_ENCODING_VERSION,
+                mask_bit_order=MASK_BITORDER, foreground_pixel_count=int(u8.sum()))
 
 
 def unpack_mask(
@@ -187,9 +186,10 @@ def unpack_mask(
     height: int,
     width: int,
     *,
-    bitorder: str = MASK_BITORDER,
+    bit_order: str = MASK_BITORDER,
+    encoding_version: str = MASK_ENCODING_VERSION,
     expected_sha256: str | None = None,
-    expected_foreground: int | None = None,
+    expected_fg_count: int | None = None,
 ) -> np.ndarray:
     """Unpack canonical bit-packed bytes into a (height, width) Boolean mask."""
     if (
@@ -202,6 +202,9 @@ def unpack_mask(
     h, w = int(height), int(width)
     if h < 1 or w < 1:
         raise ValueError(f"Mask dimensions must be >= 1, got ({h}, {w})")
+    bitorder = bit_order
+    if encoding_version != MASK_ENCODING_VERSION:
+        raise ValueError("Unknown mask encoding")
     if bitorder != MASK_BITORDER:
         raise ValueError(f"Unsupported bitorder: {bitorder!r}")
     if packed is None:
@@ -225,11 +228,11 @@ def unpack_mask(
     flat = np.unpackbits(np.frombuffer(packed_bytes, dtype=np.uint8), bitorder=bitorder, count=total_bits)
     mask = flat.reshape((h, w), order="C").astype(bool)
 
-    if expected_foreground is not None:
-        if isinstance(expected_foreground, bool):
-            raise ValueError("expected_foreground must be an integer")
-        if int(mask.sum()) != int(expected_foreground):
-            raise ValueError(f"Foreground pixel count mismatch: {int(mask.sum())} != {int(expected_foreground)}")
+    if expected_fg_count is not None:
+        if isinstance(expected_fg_count, bool):
+            raise ValueError("expected_fg_count must be an integer")
+        if int(mask.sum()) != int(expected_fg_count):
+            raise ValueError(f"Foreground pixel count mismatch: {int(mask.sum())} != {int(expected_fg_count)}")
 
     return mask
 
@@ -275,6 +278,14 @@ def reconstruct_expanded_mask(
     return expanded
 
 
+def reconstruct_native_mask(mask, height, width, y, x, h, w, top, left):
+    return reconstruct_expanded_mask(mask, height, width, [x,y,x+w,y+h], top, left)
+
+
+def load_instance_rgb_and_mask(root, record, *, verify_hashes=True):
+    return load_final_sample(root, record=record, verify_hashes=verify_hashes)[:2]
+
+
 def load_final_sample(
     dataset_root: Path | str,
     instance_id: str | None = None,
@@ -290,7 +301,7 @@ def load_final_sample(
         import pyarrow.compute as pc
         import pyarrow.parquet as pq
 
-        manifest_path = root / "annotations" / "final_image_manifest.parquet"
+        manifest_path = root / "annotations" / "metadata.parquet"
         matches: list[dict[str, Any]] = []
         with pq.ParquetFile(manifest_path) as pf:
             for batch in pf.iter_batches(batch_size=4096):
@@ -306,12 +317,12 @@ def load_final_sample(
     else:
         rec = dict(record)
 
-    if rec.get("centred_mask_packed") is None or rec.get("final_image_path") is None:
-        raise ValueError("Record missing centred_mask_packed or final_image_path")
+    if rec.get("mask_packed") is None or rec.get("final_image_path") is None:
+        raise ValueError("Record missing mask_packed or final_image_path")
     if rec.get("mask_encoding_version") != MASK_ENCODING_VERSION:
         raise ValueError(f"Unsupported mask_encoding_version: {rec.get('mask_encoding_version')!r}")
-    if rec.get("mask_bitorder") != MASK_BITORDER:
-        raise ValueError(f"Unsupported mask_bitorder: {rec.get('mask_bitorder')!r}")
+    if rec.get("mask_bit_order") != MASK_BITORDER:
+        raise ValueError(f"Unsupported mask_bit_order: {rec.get('mask_bit_order')!r}")
 
     img_path = root / str(rec["final_image_path"])
     if verify_hashes:
@@ -325,12 +336,12 @@ def load_final_sample(
         rgb = np.asarray(im, dtype=np.uint8)
 
     mask = unpack_mask(
-        rec["centred_mask_packed"],
+        rec["mask_packed"],
         int(rec["mask_height"]),
         int(rec["mask_width"]),
-        bitorder=str(rec["mask_bitorder"]),
-        expected_sha256=rec.get("centred_mask_sha256") if verify_hashes else None,
-        expected_foreground=int(rec["foreground_px"]),
+        bit_order=str(rec["mask_bit_order"]),
+        expected_sha256=rec.get("mask_packed_sha256") if verify_hashes else None,
+        expected_fg_count=int(rec["foreground_pixel_count"]),
     )
 
     canvas_size = int(rec["canvas_size"])
@@ -494,7 +505,9 @@ def inventory_annotations(
 
 
 def _safe_member_filename(name: str) -> str:
-    clean = name.replace("\\", "/").lstrip("/")
+    clean = name.replace("\\", "/")
+    if clean.startswith("/") or ":" in clean or Path(clean).name in ("", ".", ".."):
+        raise ValueError("Unsafe archive path")
     if not clean or ".." in Path(clean).parts:
         raise ValueError(f"Unsafe tar member path: {name!r}")
     return Path(clean).name
@@ -533,7 +546,9 @@ def selective_extract_from_tar(
                 continue
 
             if is_inner_tar:
-                inner_stem = Path(member.name).stem
+                inner_stem = Path(_safe_member_filename(member.name)).stem
+                if not re.fullmatch(r"n\d{8}(?:\.tar)?", inner_stem):
+                    raise ValueError("Invalid class archive")
                 if inner_stem.endswith(".tar"):
                     inner_stem = Path(inner_stem).stem
                 if wnid_prefixed and re.fullmatch(r"n\d{8}", inner_stem) and inner_stem not in needed_wnids:
@@ -549,6 +564,8 @@ def selective_extract_from_tar(
                                 continue
                             fname = _safe_member_filename(sub.name)
                             stem = Path(fname).stem
+                            if not re.fullmatch(inner_stem + r"_\d+\.JPEG", fname):
+                                raise ValueError(fname)
                             if stem not in target_stems:
                                 continue
                             sub_file = inner.extractfile(sub)
@@ -563,6 +580,8 @@ def selective_extract_from_tar(
             else:
                 fname = _safe_member_filename(member.name)
                 stem = Path(fname).stem
+                if not re.fullmatch(r"[A-Za-z0-9_]+\.JPEG", fname):
+                    raise ValueError(fname)
                 if stem not in target_stems:
                     continue
                 f = outer.extractfile(member)
@@ -593,13 +612,67 @@ def _stage_xml_from_tar(tar_path: Path, stage_dir: Path, split: str, expected_co
             fname = _safe_member_filename(member.name)
             stem = Path(fname).stem
             out_path = stage_dir / fname
-            if not out_path.is_file() or out_path.stat().st_size != member.size:
+            if member.isfile():
                 f = tf.extractfile(member)
                 if f is not None:
                     with f:
-                        write(out_path, f.read())
+                        data = f.read()
+                        if not out_path.exists() or out_path.read_bytes() != data:
+                            write(out_path, data)
             xml_map[stem] = out_path
     return xml_map
+
+
+class ArchiveImage:
+    """Byte slice of an uncompressed official train (nested) or val tar."""
+    __slots__ = ("archive", "offset", "size", "name", "stem")
+
+    def __init__(self, archive, offset, size, name):
+        self.archive, self.offset, self.size = archive, offset, size
+        self.name, self.stem = name, Path(name).stem
+
+    def __str__(self):
+        return f"{self.archive}#{self.offset}+{self.size}/{self.name}"
+
+    def read_bytes(self):
+        with self.archive.open("rb") as stream:
+            stream.seek(self.offset)
+            data = stream.read(self.size)
+        if len(data) != self.size:
+            raise IOError("Short tar member")
+        return data
+
+
+def tar_images(archive, split):
+    """Enumerate original names without writing an extracted copy."""
+    with tarfile.open(archive, "r:") as outer:
+        for member in outer:
+            if member.isdir():
+                continue
+            filename = _safe_member_filename(member.name)
+            if not member.isfile():
+                raise ValueError("Unexpected tar link or special file")
+            if split == "validation":
+                if not re.fullmatch(r"ILSVRC2012_val_\d{8}\.JPEG", filename):
+                    raise ValueError(filename)
+                yield ArchiveImage(archive, member.offset_data, member.size, filename)
+            else:
+                if not re.fullmatch(r"n\d{8}\.tar", filename):
+                    raise ValueError(filename)
+                with outer.extractfile(member) as stream, tarfile.open(fileobj=stream, mode="r:") as inner:
+                    for sub in inner:
+                        if sub.isdir():
+                            continue
+                        name = _safe_member_filename(sub.name)
+                        if not sub.isfile() or not re.fullmatch(filename[:-4] + r"_\d+\.JPEG", name):
+                            raise ValueError(name)
+                        yield ArchiveImage(archive, member.offset_data + sub.offset_data, sub.size, name)
+
+
+def source_sha(path):
+    if isinstance(path, ArchiveImage):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    return sha(path)
 
 
 def inventory(cfg, smoke):
@@ -611,7 +684,7 @@ def inventory(cfg, smoke):
         with open(cfg["smoke_labels"], newline="", encoding="utf8") as f:
             known = {r["image_id"]: r["wnid"] for r in csv.DictReader(f)}
         items = [(sid, "validation", known[sid], Path(cfg["smoke_images"]) / (sid + ".JPEG"),
-                  Path(cfg["validation_xml"]) / (sid + ".xml")) for sid in cfg["smoke_ids"]]
+                  Path(cfg.get("smoke_xml", cfg["validation_xml"])) / (sid + ".xml")) for sid in cfg["smoke_ids"]]
     else:
         dev = Path(cfg["devkit"])
         meta = loadmat(dev / "meta.mat", squeeze_me=True, struct_as_record=False)["synsets"]
@@ -627,8 +700,12 @@ def inventory(cfg, smoke):
         ]
         for split, expected_images, expected_xml, exact_xml in split_specs:
             base, ann = [Path(cfg[split + "_" + k]) for k in ("images", "xml")]
-            if not base.is_dir():
+            if cfg.get(split+"_archive") and (cfg.get("verified_inventory") or not base.is_dir()):
+                base = Path(cfg[split+"_archive"])
+            if not base.exists():
                 raise FileNotFoundError((base, ann))
+            if cfg.get("verified_inventory"):
+                exact_xml = True
             if ann.is_dir():
                 xml: dict[str, Path] = {}
                 for p in ann.rglob("*.xml"):
@@ -647,14 +724,14 @@ def inventory(cfg, smoke):
             else:
                 raise FileNotFoundError((base, ann))
 
-            images = sorted(base.rglob("*.JPEG"))
+            images = sorted(base.rglob("*.JPEG")) if base.is_dir() else list(tar_images(base, split))
             if len(images) != expected_images:
                 raise ValueError(f"{split} inventory {len(images)} != {expected_images}")
             for p in images:
                 sid = p.stem
                 if split == "train":
                     w = sid.split("_")[0]
-                    if p.parent.name != w:
+                    if not isinstance(p, ArchiveImage) and p.parent.name != w:
                         raise ValueError(f"Class mismatch {p}")
                 else:
                     if not re.fullmatch(r"ILSVRC2012_val_\d{8}", sid) or not 1 <= int(sid[-8:]) <= expected_images:
@@ -703,7 +780,8 @@ def ingest(item, classes, root, *, source_link_mode: str = "copy"):
     if source_link_mode not in ("copy", "hardlink"):
         raise ValueError(f"Invalid source_link_mode: {source_link_mode!r}")
     sid, split, w, path, xml = item
-    path = Path(path)
+    if not isinstance(path, ArchiveImage):
+        path = Path(path)
     xml_path = Path(xml) if xml is not None else None
     row = dict(
         source_image_id=sid,

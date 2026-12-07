@@ -264,7 +264,7 @@ class Tests(unittest.TestCase):
         self.assertNotEqual(seed("op", epoch=1), seed("op", epoch=2))
 
     def test_integrity_and_duplicates(self):
-        self.assertEqual(len(META), 76)
+        self.assertEqual(len(META), 82)
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             boxes = [
@@ -661,26 +661,20 @@ class Tests(unittest.TestCase):
             self.assertEqual(r3_solo[0]["meta"]["disposition"], "REJECTED")
 
     def test_metadata_schema_v1_2(self):
-        schema_path = REPO_ROOT / "configs" / "metadata_v1.2.schema.json"
+        schema_path = REPO_ROOT / "configs" / "METADATA_SCHEMA.json"
         self.assertTrue(schema_path.is_file(), f"Missing {schema_path}")
         raw = json.loads(schema_path.read_text(encoding="utf8"))
-        self.assertIn("2020-12", raw.get("$schema", ""))
-        props = raw["properties"]
-        self.assertEqual(len(props), 76)
-        arrow_schema, loaded_raw = load_schema()
-        self.assertEqual(len(arrow_schema), 76)
-        self.assertEqual(arrow_schema.names, list(props.keys()))
-        self.assertEqual(loaded_raw["properties"]["mask_packed"]["contentEncoding"], "base64")
-        self.assertEqual(loaded_raw["properties"]["mask_packed"]["parquet_type"], "binary")
-        self.assertEqual(loaded_raw["properties"]["mask_packed"]["type"], ["string", "null"])
-        for old_field in OBSOLETE_V11_FIELDS:
-            self.assertNotIn(old_field, props)
-            self.assertNotIn(old_field, arrow_schema.names)
-        # Nullable fields must use Draft 2020-12 union type list containing "null"
-        for fname, fspec in props.items():
-            if fspec.get("nullable"):
-                self.assertIsInstance(fspec["type"], list, f"{fname} nullable type must be a list")
-                self.assertIn("null", fspec["type"], f"{fname} missing 'null' in union type")
+        tables, loaded = load_schema()
+        self.assertEqual(loaded,raw)
+        self.assertEqual(set(tables), {"metadata","bbox_source_manifest","bbox_bounding_box_manifest"})
+        for name,schema in tables.items():
+            self.assertEqual(len(schema), raw["tables"][name]["field_count"])
+            self.assertEqual(len(schema.names),len(set(schema.names)))
+        self.assertEqual(META.field("mask_packed").type,pa.binary())
+        self.assertTrue(META.field("mask_packed").nullable)
+        self.assertFalse(META.field("active_membership").nullable)
+        for key in OBSOLETE_V11_FIELDS:
+            self.assertNotIn(key,META.names)
 
     def test_audit_compaction_and_resume(self):
         with tempfile.TemporaryDirectory() as d:
@@ -720,7 +714,7 @@ class Tests(unittest.TestCase):
                 "smoke_ids": sids,
                 "schema_version": "1.2.0",
                 "preprocessing_version": "1.2",
-                "schema_path": str(REPO_ROOT / "configs" / "metadata_v1.2.schema.json"),
+                "schema_path": str(REPO_ROOT / "configs" / "METADATA_SCHEMA.json"),
                 "parquet_compression": "zstd",
                 "diagnostic_mode": False,
                 "reproducibility": {"master_seed": 42},
@@ -769,7 +763,7 @@ class Tests(unittest.TestCase):
 
             with pq.ParquetFile(pq_path) as pf:
                 self.assertEqual(pf.metadata.num_rows, 2)
-                self.assertEqual(len(pf.schema_arrow), 76)
+                self.assertEqual(len(pf.schema_arrow), 82)
                 self.assertEqual(pf.metadata.row_group(0).column(0).compression, "ZSTD")
                 table = pf.read()
             del pf
