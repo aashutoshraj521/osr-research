@@ -18,9 +18,15 @@ See [smoke results](smoke/DATASET_GENERATION_REPORT.md), [audit](smoke/DATASET_I
 
 ## Blockers and remaining work
 
-The sibling research directory contains ILSVRC2012_img_val.tar, 36,149 validation XML files and a partial extracted JPEG cache. Training photos, train XMLs and official devkit were not found. Official host requests timed out. Hugging Face returned 403. Browser permission for Kaggle was declined. Supply authorized complete inputs, extract the full validation archive and provision sufficient storage. Estimated output with allowance is 1.68 TB versus 986.56 GB free on D:. Rerun smoke after configuring a fresh destination, then construct both datasets, inspect duplicate candidates, audit full manifests and publish aggregate results.
+The sibling research directory contains ILSVRC2012_img_val.tar, 36,149 validation XML files and a partial extracted JPEG cache. Training photos, train XMLs and official devkit were not found. Official host requests timed out. Hugging Face returned 403. Kaggle browsing now works. Competition access remains gated. Supply authorized complete inputs, extract the full validation archive and provision sufficient storage. Estimated output with allowance is 1.68 TB versus 986.56 GB free on D:. Rerun smoke after configuring a fresh destination, then construct both datasets, inspect duplicate candidates, audit full manifests and publish aggregate results.
 
 No new research decision is required for smoke verification. The implementation uses exact matching raw boxes, corrected boxes, WNID and nonempty final masks for automatic duplicate confirmation. Other candidates require review. Full-scale throughput, source integrity and devkit ingestion remain unverified. Python warning capture may miss native decoder stderr. Source index construction requires memory for all paths. No training or OSR evaluation ran.
+
+## Readiness check · 2026-12-07
+
+Dataset downloads are on hold until the researcher explicitly requests them. At 6fa8be1 the signed-in Kaggle Data page listed 2,025,721 files totaling 167.62 GB. It still required joining and accepting rules. No competition enrollment, terms acceptance, transfer or production run occurred. Kaggle lists mapping and solution files. The current loader requires devkit meta.mat and ILSVRC2012_validation_ground_truth.txt, whose inclusion could not be verified.
+
+Rechecked with git status, git ls-remote, Get-PSDrive, nvidia-smi, python -m unittest discover -s tests -v and read-only Python tarfile, SQLite and Parquet checks. The validation tar contained 50,000 distinct JPEG stems. All 36,149 local XML stems matched, leaving 13,851 without local XML. This was an inventory check, not a full decode. The configured train images, train XMLs, extracted validation directory and devkit are absent. CUDA and both weight hashes passed. All seven tests passed. Smoke code and config hashes matched. All seven saved instances passed artifact and pixel checks. Master and final tables contained seven unique IDs each, with 60 and 22 columns respectively. Only docs/PROJECT_STATUS.md changed. No methodology change.
 
 ## Historical setup
 
