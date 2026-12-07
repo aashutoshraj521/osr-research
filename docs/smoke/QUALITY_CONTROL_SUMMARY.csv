@@ -1,0 +1,15 @@
+metric,count
+inventoried,5
+eligible,5
+valid_boxes,7
+SMALL_COMPONENT,2
+TRUNCATED,3
+POSSIBLE_OCCLUSION,4
+extracted,7
+FLAGGED_FOR_REVIEW,4
+radius_1,3
+active_validation,7
+SIMILARITY_UNCERTAIN,1
+radius_2,4
+PASS,3
+represented_classes,4
