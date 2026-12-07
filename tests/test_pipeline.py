@@ -1,124 +1,905 @@
-import sys
-from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
-
-import unittest
-import tempfile
+import csv
+import hashlib
 import json
 import sqlite3
-from build import duplicate_index
-from vision import np, seed, prepare, expand, filter_mask, crop, centre
-from instance import extract, verify, review, META
-from storage import parse, project, decode
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "src"))
+
+from vision import (  # noqa: E402
+    DINO,
+    HASH,
+    SAM,
+    centre,
+    crop,
+    expand,
+    filter_mask,
+    np,
+    prepare,
+    seed,
+)
+import build  # noqa: E402
+from build import duplicate_index  # noqa: E402
+from instance import (  # noqa: E402
+    META,
+    diagnose_instance,
+    extract,
+    load_schema,
+    review,
+    verify,
+)
+from reports import audit, check_pixels  # noqa: E402
+from storage import (  # noqa: E402
+    decode,
+    estimate_storage,
+    ingest,
+    load_instance_rgb_and_mask,
+    pack_mask,
+    parse,
+    project,
+    reconstruct_native_mask,
+    unpack_mask,
+)
+
+import pyarrow as pa  # noqa: E402
+import pyarrow.parquet as pq  # noqa: E402
+import yaml  # noqa: E402
+from PIL import Image  # noqa: E402
+
+
+OBSOLETE_V11_FIELDS = (
+    "raw_mask_path",
+    "filtered_mask_path",
+    "expanded_mask_path",
+    "raw_fg_path",
+    "filtered_fg_path",
+    "expanded_fg_path",
+    "component_embeddings_path",
+)
+
+EXPECTED_STORAGE_COMPONENTS = (
+    "existing_source_data_bytes",
+    "required_downloads_bytes",
+    "eligible_source_images_bytes",
+    "xml_annotations_bytes",
+    "final_rgb_pngs_bytes",
+    "compressed_final_mask_metadata_bytes",
+    "other_metadata_qc_records_bytes",
+    "temporary_processing_extraction_bytes",
+    "resume_db_and_filesystem_overhead_bytes",
+    "safety_allowance_bytes",
+)
 
 
 class Fixture:
     def predict(self, box):
-        mask = np.zeros((12,12), bool)
-        mask[2:9,3:6] = True
-        return mask,.8,.8
+        mask = np.zeros((12, 12), bool)
+        mask[2:9, 3:6] = True
+        return mask, 0.8, 0.8
 
-    def features(self,*args):
+    def features(self, *args):
         raise AssertionError("single component must bypass DINO")
 
 
+class FixtureEmpty:
+    def predict(self, box):
+        return np.zeros((12, 12), bool), 0.1, 0.2
+
+    def features(self, *args):
+        raise AssertionError("empty mask must bypass DINO")
+
+
+class FixtureMulti:
+    """Two disconnected components: ref inside box and one dissimilar noise component."""
+
+    def predict(self, box):
+        mask = np.zeros((16, 16), bool)
+        x0, y0, x1, y1 = box
+        mask[y0:y1, x0:x1] = True
+        mask[0:2, 13:15] = True
+        return mask, 0.9, 0.9
+
+    def features(self, rgb, lab, order):
+        v = np.zeros((len(order), 1536), np.float16)
+        v[0, 0] = 1.0
+        for i in range(1, len(order)):
+            v[i, 1] = 1.0
+        return v
+
+
+def _make_prov(root: Path, run_id: str = "run_smoke_0123456789ab", smoke: bool = True):
+    return dict(
+        smoke=smoke,
+        run_id=run_id,
+        schema_version="1.2.0",
+        preprocessing_version="1.2",
+        parquet_compression="zstd",
+        config_sha256="a" * 64,
+        git="0" * 40,
+        source={},
+        hq_revision="e696978d60352dc9a26b12631cd91781502c6546",
+        weights=HASH,
+        python="3.12.10",
+        gpu="test",
+        cuda="12.8",
+        packages={},
+        master_seed=42,
+        rng="Python MT19937, NumPy MT19937, torch CPU MT19937 / CUDA Philox",
+        derived_seeds=[],
+        seed_v1="SHA256 compact UTF8 JSON [42,operation,source,instance,run,epoch,stream], first 32 bits unsigned big endian",
+        determinism="cuDNN deterministic, benchmark off, warn_only; see runtime log for kernel warnings",
+        decoder="Pillow EXIF transpose RGB",
+        peer_gt="unavailable",
+        root=str(root),
+    )
+
+
+def _init_state_db(db_path: Path, signature: str = "sig_test"):
+    db = sqlite3.connect(db_path)
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS signature(value text);
+        CREATE TABLE IF NOT EXISTS sources(id text primary key, data text);
+        CREATE TABLE IF NOT EXISTS instances(id text primary key, sid text, data text, mask_packed blob);
+        CREATE INDEX IF NOT EXISTS source_instances ON instances(sid);
+        CREATE TABLE IF NOT EXISTS errors(id text, error text);
+        CREATE TABLE IF NOT EXISTS pairs(a text, b text, d integer, exact integer, crossing integer);
+        """
+    )
+    if not db.execute("SELECT * FROM signature").fetchone():
+        db.execute("INSERT INTO signature VALUES(?)", (signature,))
+    db.commit()
+    return db
+
+
+def _write_test_jpeg_and_xml(
+    img_path: Path,
+    xml_path: Path,
+    sid: str,
+    wnid: str,
+    rgb: np.ndarray,
+    boxes: list[tuple[int, int, int, int]],
+):
+    img_path.parent.mkdir(parents=True, exist_ok=True)
+    xml_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(rgb.astype(np.uint8)).save(img_path, format="JPEG", quality=95)
+    h, w = rgb.shape[:2]
+    objs = "".join(
+        f"<object><name>{wnid}</name><truncated>0</truncated>"
+        f"<bndbox><xmin>{x0}</xmin><ymin>{y0}</ymin><xmax>{x1}</xmax><ymax>{y1}</ymax></bndbox></object>"
+        for x0, y0, x1, y1 in boxes
+    )
+    xml = (
+        f"<annotation><filename>{sid}.JPEG</filename>"
+        f"<size><width>{w}</width><height>{h}</height><depth>3</depth></size>{objs}</annotation>"
+    )
+    xml_path.write_text(xml, encoding="utf8")
+
+
 class Tests(unittest.TestCase):
+    # ------------------------------------------------------------------
+    # Preserved v1.1 scientific tests
+    # ------------------------------------------------------------------
     def test_padding_and_black(self):
-        for h,w in ((9,4),(3,10),(5,5),(2,9),(1,1)):
-            rgb = np.full((h+4,w+5,3),103,np.uint8)
-            m = np.zeros(rgb.shape[:2],bool)
-            m[1:1+h,2:2+w] = True
-            rgb[1,2] = 0
-            if min(h,w)>2:
-                m[2,3] = False
-            box, rgba = crop(rgb,m)
-            self.assertEqual(box,[2,1,2+w,1+h])
-            im,mask,(t,b,l,r) = centre(rgba)
-            self.assertEqual(mask.shape,(max(h,w),)*2)
-            self.assertEqual((t,l),((max(h,w)-h)//2,(max(h,w)-w)//2))
-            self.assertIn(b-t,(0,1))
-            self.assertIn(r-l,(0,1))
-            self.assertTrue(mask[t,l])
+        for h, w in ((9, 4), (3, 10), (5, 5), (2, 9), (1, 1)):
+            rgb = np.full((h + 4, w + 5, 3), 103, np.uint8)
+            m = np.zeros(rgb.shape[:2], bool)
+            m[1 : 1 + h, 2 : 2 + w] = True
+            rgb[1, 2] = 0
+            if min(h, w) > 2:
+                m[2, 3] = False
+            box, rgba = crop(rgb, m)
+            self.assertEqual(box, [2, 1, 2 + w, 1 + h])
+            im, mask, (t, b, l, r) = centre(rgba)
+            self.assertEqual(mask.shape, (max(h, w),) * 2)
+            self.assertEqual((t, l), ((max(h, w) - h) // 2, (max(h, w) - w) // 2))
+            self.assertIn(b - t, (0, 1))
+            self.assertIn(r - l, (0, 1))
+            self.assertTrue(mask[t, l])
             self.assertFalse(im[~mask].any())
-            np.testing.assert_array_equal(im[mask],rgb[m])
-            np.testing.assert_array_equal(mask[t:t+h,l:l+w],m[1:1+h,2:2+w])
+            np.testing.assert_array_equal(im[mask], rgb[m])
+            np.testing.assert_array_equal(mask[t : t + h, l : l + w], m[1 : 1 + h, 2 : 2 + w])
 
     def test_dilation(self):
-        for n,r in [(1,0),(4095,0),(4096,1),(32767,1),(32768,2)]:
-            m = np.zeros((132,260),bool)
-            m[2:130,2:258] = (np.arange(32768)<n).reshape(128,256)
+        for n, r in [(1, 0), (4095, 0), (4096, 1), (32767, 1), (32768, 2)]:
+            m = np.zeros((132, 260), bool)
+            m[2:130, 2:258] = (np.arange(32768) < n).reshape(128, 256)
             rejected = np.zeros_like(m)
-            rejected[2,0] = True
-            e, radius = expand(m,rejected)
-            self.assertEqual(radius,r)
-            self.assertFalse(e[2,0])
-            self.assertFalse(e[0,0])
-            self.assertEqual(e[1,1],r==2)
+            rejected[2, 0] = True
+            e, radius = expand(m, rejected)
+            self.assertEqual(radius, r)
+            self.assertFalse(e[2, 0])
+            self.assertFalse(e[0, 0])
+            self.assertEqual(e[1, 1], r == 2)
             self.assertTrue(e[m].all())
 
     def test_parts(self):
-        m = np.zeros((10,12),bool)
-        m[1,1] = m[2,2] = True
-        m[5:9,5:9] = True
-        m[0,10] = True
-        def vectors(rgb,lab,order):
-            v = np.zeros((3,1536),np.float16)
-            v[0,0] = 1
-            v[1,:2] = [.31,.9507]
-            v[2,1] = 1
+        m = np.zeros((10, 12), bool)
+        m[1, 1] = m[2, 2] = True
+        m[5:9, 5:9] = True
+        m[0, 10] = True
+
+        def vectors(rgb, lab, order):
+            v = np.zeros((3, 1536), np.float16)
+            v[0, 0] = 1
+            v[1, :2] = [0.31, 0.9507]
+            v[2, 1] = 1
             return v
-        rgb = np.zeros((*m.shape,3),np.uint8)
+
+        rgb = np.zeros((*m.shape, 3), np.uint8)
         flags = []
-        f,rows,archive = filter_mask(rgb,m,[0,0,3,3],[],"id",vectors,flags)
-        self.assertEqual([a["area"] for a in rows],[2,16,1])
-        self.assertEqual(f.sum(),18)
-        self.assertIn("SIMILARITY_UNCERTAIN",flags)
-        self.assertEqual(len(archive),3)
-        x,w = prepare(rgb,f)
-        self.assertEqual(x.shape,(3,518,518))
-        self.assertEqual(w.shape,(1369,))
-        self.assertGreater(w.sum(),0)
+        f, rows, archive = filter_mask(rgb, m, [0, 0, 3, 3], [], "id", vectors, flags)
+        self.assertEqual([a["area"] for a in rows], [2, 16, 1])
+        self.assertEqual(f.sum(), 18)
+        self.assertIn("SIMILARITY_UNCERTAIN", flags)
+        self.assertEqual(len(archive), 3)
+        x, w = prepare(rgb, f)
+        self.assertEqual(x.shape, (3, 518, 518))
+        self.assertEqual(w.shape, (1369,))
+        self.assertGreater(w.sum(), 0)
 
     def test_xml(self):
         obj = "<object><name>n00000001</name><bndbox><xmin>1</xmin><ymin>2</ymin><xmax>4</xmax><ymax>5</ymax></bndbox></object>"
-        xml = "<annotation><size><width>10</width><height>8</height></size>"+obj.replace("4","1")+obj+obj.replace("n0","n1")+"</annotation>"
-        boxes,issues = parse(xml,"id","n00000001",(20,16),6)
-        self.assertEqual(boxes[0]["xy"],[6,2,12,8])
-        self.assertEqual(boxes[0]["ordinal"],1)
-        self.assertEqual(len(issues),2)
+        xml = "<annotation><size><width>10</width><height>8</height></size>" + obj.replace("4", "1") + obj + obj.replace("n0", "n1") + "</annotation>"
+        boxes, issues = parse(xml, "id", "n00000001", (20, 16), 6)
+        self.assertEqual(boxes[0]["xy"], [6, 2, 12, 8])
+        self.assertEqual(boxes[0]["ordinal"], 1)
+        self.assertEqual(len(issues), 2)
         with self.assertRaises(ValueError):
-            project([1,1,3,3],(5,7),(7,5),6)
+            project([1, 1, 3, 3], (5, 7), (7, 5), 6)
         with self.assertRaises(OSError):
             decode(b"corrupt")
 
     def test_seed(self):
         def key(i):
-            return seed("op",instance=str(i),run="a",epoch=5,stream="cpu")
-        self.assertEqual(list(map(key,range(10))),list(map(key,reversed(range(10))))[::-1])
-        self.assertNotEqual(seed("op",epoch=1),seed("op",epoch=2))
+            return seed("op", instance=str(i), run="a", epoch=5, stream="cpu")
+
+        self.assertEqual(list(map(key, range(10))), list(map(key, reversed(range(10))))[::-1])
+        self.assertNotEqual(seed("op", epoch=1), seed("op", epoch=2))
 
     def test_integrity_and_duplicates(self):
-        self.assertEqual(len(META),60)
+        self.assertEqual(len(META), 76)
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            boxes = [dict(instance_id=f"s__box_{i:02d}",idx=i,raw=[1,1,10,10],xy=[1,1,10,10],
-                          corrected=False,truncated=False) for i in range(2)]
-            src = dict(source_image_id="s",split="train",wnid="n00000001",boxes=boxes,sha="x",dhash="y",warning=False,corrected=False)
-            rows = [extract(Fixture(),root,np.zeros((12,12,3),np.uint8),src,b,{"n00000001":[1,"test"]}) for b in boxes]
-            review(root,rows,True,True)
-            self.assertEqual([r["final"]["disposition"] for r in rows],["quarantine","duplicate"])
-            verify(root,rows[0])
-            (root/rows[0]["final"]["mask"]).write_bytes(b"invalid")
-            with self.assertRaises(IOError):
-                verify(root,rows[0])
+            boxes = [
+                dict(
+                    instance_id=f"s__box_{i:02d}",
+                    idx=i,
+                    raw=[1, 1, 10, 10],
+                    xy=[1, 1, 10, 10],
+                    corrected=False,
+                    truncated=False,
+                )
+                for i in range(2)
+            ]
+            src = dict(
+                source_image_id="s",
+                split="train",
+                wnid="n00000001",
+                boxes=boxes,
+                sha="0" * 64,
+                dhash="0" * 16,
+                warning=False,
+                corrected=False,
+            )
+            rows = [
+                extract(
+                    Fixture(),
+                    root,
+                    np.zeros((12, 12, 3), np.uint8),
+                    src,
+                    b,
+                    {"n00000001": [1, "test"]},
+                    run_id="run_test",
+                )
+                for b in boxes
+            ]
+            pairs = review(rows, True, True)
+            self.assertEqual(len(pairs), 1)
+            self.assertEqual(pairs[0][-1], "confirmed")
+            self.assertEqual([r["meta"]["disposition"] for r, _ in rows], ["quarantine", "duplicate"])
+            verify(root, rows[0][0], rows[0][1])
+            (root / rows[0][0]["meta"]["final_image_path"]).write_bytes(b"invalid")
+            with self.assertRaises((IOError, OSError)):
+                verify(root, rows[0][0], rows[0][1])
 
     def test_hamming(self):
         db = sqlite3.connect(":memory:")
         db.execute("CREATE TABLE sources(id text,data text)")
-        for i,h in enumerate((0,0,15,511)):
-            db.execute("INSERT INTO sources VALUES(?,?)",(str(i),json.dumps(dict(error="",split="train" if i else "validation",sha=str(h),dhash=f"{h:016x}"))))
+        for i, h in enumerate((0, 0, 15, 511)):
+            db.execute(
+                "INSERT INTO sources VALUES(?,?)",
+                (str(i), json.dumps(dict(error="", split="train" if i else "validation", sha=str(h), dhash=f"{h:016x}"))),
+            )
         duplicate_index(db)
-        self.assertEqual(db.execute("SELECT count(*),sum(crossing) FROM pairs").fetchone(),(3,1))
+        self.assertEqual(db.execute("SELECT count(*),sum(crossing) FROM pairs").fetchone(), (3, 1))
+
+    # ------------------------------------------------------------------
+    # New v1.2 acceptance tests
+    # ------------------------------------------------------------------
+    def test_pack_unpack_mask_roundtrip_and_corruption(self):
+        rng = np.random.default_rng(42)
+        shapes = [(1, 1), (7, 7), (13, 13), (37, 37), (101, 101), (9, 4), (15, 23), (16, 16)]
+        for h, w in shapes:
+            for pattern in (
+                np.zeros((h, w), bool),
+                np.ones((h, w), bool),
+                rng.random((h, w)) > 0.45,
+            ):
+                packed = pack_mask(pattern)
+                self.assertEqual(packed["mask_height"], h)
+                self.assertEqual(packed["mask_width"], w)
+                self.assertEqual(packed["mask_encoding_version"], "packbits_v1")
+                self.assertEqual(packed["mask_bit_order"], "big")
+                self.assertEqual(packed["foreground_pixel_count"], int(pattern.sum()))
+                raw_bytes = packed["mask_packed"]
+                self.assertIsInstance(raw_bytes, bytes)
+                self.assertEqual(len(raw_bytes), (h * w + 7) // 8)
+                self.assertEqual(
+                    packed["mask_packed_sha256"],
+                    hashlib.sha256(raw_bytes).hexdigest(),
+                )
+                rem = (h * w) % 8
+                if rem:
+                    unused_mask = (1 << (8 - rem)) - 1
+                    self.assertEqual(raw_bytes[-1] & unused_mask, 0)
+
+                unpacked = unpack_mask(
+                    raw_bytes,
+                    h,
+                    w,
+                    expected_sha256=packed["mask_packed_sha256"],
+                    expected_fg_count=packed["foreground_pixel_count"],
+                )
+                self.assertEqual(unpacked.dtype, bool)
+                np.testing.assert_array_equal(unpacked, pattern)
+
+        # Invalid input shapes to pack_mask
+        with self.assertRaises(ValueError):
+            pack_mask(np.zeros((4,), bool))
+        with self.assertRaises(ValueError):
+            pack_mask(np.zeros((0, 4), bool))
+
+        # Trailing padding-bit corruption detection on non-div-by-8 shape (7x7 => 49 bits => rem=1)
+        m7 = np.ones((7, 7), bool)
+        p7 = pack_mask(m7)
+        corrupt_tail = bytearray(p7["mask_packed"])
+        corrupt_tail[-1] |= 0x01  # flip lowest unused padding bit
+        with self.assertRaises(ValueError):
+            unpack_mask(bytes(corrupt_tail), 7, 7)
+
+        # SHA-256 mismatch detection
+        with self.assertRaises(ValueError):
+            unpack_mask(p7["mask_packed"], 7, 7, expected_sha256="f" * 64)
+
+        # Pixel-count mismatch detection
+        with self.assertRaises(ValueError):
+            unpack_mask(p7["mask_packed"], 7, 7, expected_fg_count=48)
+
+        # Wrong byte length, bit order, encoding version
+        with self.assertRaises(ValueError):
+            unpack_mask(p7["mask_packed"][:-1], 7, 7)
+        with self.assertRaises(ValueError):
+            unpack_mask(p7["mask_packed"], 7, 7, bit_order="little")
+        with self.assertRaises(ValueError):
+            unpack_mask(p7["mask_packed"], 7, 7, encoding_version="packbits_v0")
+
+    def test_black_foreground_preservation_and_loader(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            rgb = np.full((12, 12, 3), 180, np.uint8)
+            # Inside Fixture mask (2:9, 3:6), place genuine (0, 0, 0) pixels
+            rgb[3:6, 4:5] = 0
+            rgb[2, 3] = 0
+            box = dict(
+                instance_id="blk__box_00",
+                idx=0,
+                raw=[3, 2, 6, 9],
+                xy=[3, 2, 6, 9],
+                corrected=False,
+                truncated=False,
+            )
+            src = dict(
+                source_image_id="blk",
+                split="validation",
+                wnid="n01440764",
+                boxes=[box],
+                sha="1" * 64,
+                dhash="2" * 16,
+                warning=False,
+                corrected=False,
+            )
+            rec, mask_packed = extract(
+                Fixture(), root, rgb, src, box, {"n01440764": [0, "tench"]}, run_id="run_blk"
+            )
+            self.assertIsNotNone(mask_packed)
+            m = rec["meta"]
+            self.assertEqual(m["foreground_pixel_count"], 21)
+            self.assertEqual(m["expanded_mask_area_px"], 21)
+
+            record_for_loader = {**m, "mask_packed": mask_packed}
+            loaded_rgb, loaded_mask = load_instance_rgb_and_mask(root, record_for_loader, verify_hashes=True)
+            self.assertEqual(loaded_rgb.shape, (m["canvas_size"], m["canvas_size"], 3))
+            self.assertEqual(loaded_mask.shape, (m["canvas_size"], m["canvas_size"]))
+            self.assertEqual(int(loaded_mask.sum()), 21)
+            # Background outside mask is strictly zero
+            self.assertFalse(loaded_rgb[~loaded_mask].any())
+
+            # Reconstruct native mask and verify exact foreground RGB match including (0, 0, 0)
+            native = reconstruct_native_mask(
+                loaded_mask,
+                m["orig_height"],
+                m["orig_width"],
+                m["crop_y0"],
+                m["crop_x0"],
+                m["crop_h"],
+                m["crop_w"],
+                m["pad_top"],
+                m["pad_left"],
+            )
+            np.testing.assert_array_equal(loaded_rgb[loaded_mask], rgb[native])
+            # Explicitly confirm genuine black pixels remained True in loaded_mask
+            self.assertTrue(native[3:6, 4:5].all())
+            self.assertTrue(native[2, 3])
+
+            # Hash tampering caught by loader
+            (root / m["final_image_path"]).write_bytes(b"tampered")
+            with self.assertRaises(ValueError):
+                load_instance_rgb_and_mask(root, record_for_loader, verify_hashes=True)
+
+            # Empty record rejected by loader
+            with self.assertRaises(ValueError):
+                load_instance_rgb_and_mask(root, {**m, "mask_packed": None})
+
+    def test_reconstruct_native_mask_and_empty_handling(self):
+        # Asymmetric mask with disconnected components in non-square source image
+        orig_h, orig_w = 19, 25
+        rng = np.random.default_rng(7)
+        source_rgb = rng.integers(1, 255, size=(orig_h, orig_w, 3), dtype=np.uint8)
+        source_rgb[5, 8] = 0  # genuine black pixel
+        expected_native = np.zeros((orig_h, orig_w), bool)
+        expected_native[3:7, 6:10] = True
+        expected_native[10:15, 18:22] = True
+        expected_native[4, 7] = False  # internal hole
+
+        (cx0, cy0, cx1, cy1), rgba = crop(source_rgb, expected_native)
+        centred_rgb, centred_mask, (pad_top, pad_bot, pad_left, pad_right) = centre(rgba)
+        packed = pack_mask(centred_mask)
+        unpacked = unpack_mask(
+            packed["mask_packed"],
+            packed["mask_height"],
+            packed["mask_width"],
+            expected_sha256=packed["mask_packed_sha256"],
+            expected_fg_count=packed["foreground_pixel_count"],
+        )
+        reconstructed = reconstruct_native_mask(
+            unpacked,
+            orig_h,
+            orig_w,
+            cy0,
+            cx0,
+            cy1 - cy0,
+            cx1 - cx0,
+            pad_top,
+            pad_left,
+        )
+        np.testing.assert_array_equal(reconstructed, expected_native)
+        np.testing.assert_array_equal(source_rgb[reconstructed], centred_rgb[unpacked])
+
+        # Padding corruption detection in reconstruct_native_mask
+        bad_centred = unpacked.copy()
+        if pad_left > 0:
+            bad_centred[0, 0] = True
+            with self.assertRaises(ValueError):
+                reconstruct_native_mask(
+                    bad_centred, orig_h, orig_w, cy0, cx0, cy1 - cy0, cx1 - cx0, pad_top, pad_left
+                )
+
+        # Out-of-bounds crop detection
+        with self.assertRaises(ValueError):
+            reconstruct_native_mask(unpacked, orig_h, orig_w, cy0, cx0 + 100, cy1 - cy0, cx1 - cx0, pad_top, pad_left)
+
+        # Empty mask handling in extract & verify
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            box = dict(
+                instance_id="emp__box_00",
+                idx=0,
+                raw=[2, 2, 8, 8],
+                xy=[2, 2, 8, 8],
+                corrected=False,
+                truncated=False,
+            )
+            src = dict(
+                source_image_id="emp",
+                split="validation",
+                wnid="n01440764",
+                boxes=[box],
+                sha="3" * 64,
+                dhash="4" * 16,
+                warning=False,
+                corrected=False,
+            )
+            rec, mask_packed = extract(
+                FixtureEmpty(), root, np.zeros((12, 12, 3), np.uint8), src, box, {"n01440764": [0, "tench"]}, run_id="run_emp"
+            )
+            self.assertIsNone(mask_packed)
+            m = rec["meta"]
+            self.assertEqual(m["expanded_mask_area_px"], 0)
+            self.assertEqual(m["foreground_pixel_count"], 0)
+            self.assertEqual(m["background_pixel_count"], 0)
+            self.assertEqual(m["qc_status"], "REJECTED")
+            self.assertEqual(m["disposition"], "REJECTED")
+            for k in (
+                "crop_bbox_xyxy",
+                "crop_x0",
+                "crop_y0",
+                "crop_w",
+                "crop_h",
+                "canvas_size",
+                "pad_top",
+                "pad_bottom",
+                "pad_left",
+                "pad_right",
+                "dx",
+                "dy",
+                "final_image_path",
+                "final_image_sha256",
+                "mask_height",
+                "mask_width",
+                "mask_packed_sha256",
+            ):
+                self.assertIsNone(m[k], f"Expected {k} to be None for empty mask")
+            self.assertEqual(rec["files"], {})
+            self.assertFalse((root / "images").exists())
+            verify(root, rec, None)
+
+            # Bidirectional empty-vs-nonempty consistency
+            with self.assertRaises(ValueError):
+                verify(root, rec, b"\x00")
+
+    def test_c2_and_dilation_invariants_in_extract(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            rgb = np.full((16, 16, 3), 120, np.uint8)
+            box = dict(
+                instance_id="mul__box_00",
+                idx=0,
+                raw=[4, 4, 10, 12],
+                xy=[4, 4, 10, 12],
+                corrected=False,
+                truncated=False,
+            )
+            src = dict(
+                source_image_id="mul",
+                split="train",
+                wnid="n01440764",
+                boxes=[box],
+                sha="5" * 64,
+                dhash="6" * 16,
+                warning=False,
+                corrected=False,
+            )
+            rec, mask_packed = extract(
+                FixtureMulti(), root, rgb, src, box, {"n01440764": [0, "tench"]}, run_id="run_mul"
+            )
+            m = rec["meta"]
+            self.assertEqual(m["connected_component_count"], 2)
+            self.assertEqual(len(m["accepted_component_ids"]), 1)
+            self.assertEqual(len(m["rejected_component_ids"]), 1)
+            self.assertEqual(m["raw_mask_area_px"], 48 + 4)
+            self.assertEqual(m["component_filtered_mask_area_px"], 48)
+            self.assertEqual(m["expanded_mask_area_px"], 48)
+            self.assertEqual(m["boundary_expansion_radius_px"], 0)
+            self.assertEqual(m["crop_w"], 6)
+            self.assertEqual(m["crop_h"], 8)
+            self.assertEqual(m["canvas_size"], 8)
+            self.assertEqual(m["pad_top"], 0)
+            self.assertEqual(m["pad_bottom"], 0)
+            self.assertEqual(m["pad_left"], 1)
+            self.assertEqual(m["pad_right"], 1)
+            self.assertEqual(m["dx"], m["pad_left"] - m["crop_x0"])
+            self.assertEqual(m["dy"], m["pad_top"] - m["crop_y0"])
+            self.assertEqual(m["foreground_pixel_count"], 48)
+            self.assertEqual(m["background_pixel_count"], 64 - 48)
+            self.assertIsNotNone(mask_packed)
+            # No forbidden intermediate files created
+            for forbidden in ("masks", "foregrounds", "components"):
+                self.assertFalse((root / forbidden).exists())
+
+            # Non-empty rec must reject None mask_packed in verify
+            with self.assertRaises(ValueError):
+                verify(root, rec, None)
+
+    def test_review_reconstructed_masks_and_empty_preservation(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            rgb = np.full((12, 12, 3), 200, np.uint8)
+            b0 = dict(instance_id="r__box_00", idx=0, raw=[3, 2, 6, 9], xy=[3, 2, 6, 9], corrected=False, truncated=False)
+            b1 = dict(instance_id="r__box_01", idx=1, raw=[3, 2, 6, 9], xy=[3, 2, 6, 9], corrected=False, truncated=False)
+            b2 = dict(instance_id="r__box_02", idx=2, raw=[3, 2, 6, 8], xy=[3, 2, 6, 9], corrected=False, truncated=False)
+            b3 = dict(instance_id="r__box_03", idx=3, raw=[3, 2, 6, 9], xy=[3, 2, 6, 9], corrected=False, truncated=False)
+            src = dict(
+                source_image_id="r",
+                split="validation",
+                wnid="n01440764",
+                boxes=[b0, b1, b2, b3],
+                sha="7" * 64,
+                dhash="8" * 16,
+                warning=False,
+                corrected=False,
+            )
+            classes = {"n01440764": [0, "tench"]}
+            r0 = extract(Fixture(), root, rgb, src, b0, classes, run_id="run_r")
+            r1 = extract(Fixture(), root, rgb, src, b1, classes, run_id="run_r")
+            r2 = extract(Fixture(), root, rgb, src, b2, classes, run_id="run_r")
+            r3 = extract(FixtureEmpty(), root, rgb, src, b3, classes, run_id="run_r")
+
+            # Remove all disk PNGs temporarily? No — review() must work strictly from memory + packed masks
+            pairs = review([r0, r1, r2, r3], near=False, quarantine=False)
+            decisions = {(p[0], p[1]): p[-1] for p in pairs}
+            self.assertEqual(decisions[("r__box_01", "r__box_00")], "confirmed")
+            self.assertEqual(decisions[("r__box_02", "r__box_00")], "unresolved")
+            self.assertEqual(decisions[("r__box_03", "r__box_00")], "unresolved")
+            self.assertEqual(r0[0]["meta"]["disposition"], "FLAGGED_FOR_REVIEW")
+            self.assertEqual(r1[0]["meta"]["disposition"], "duplicate")
+            self.assertEqual(r2[0]["meta"]["disposition"], "FLAGGED_FOR_REVIEW")
+            # Empty-mask instance strictly preserves REJECTED despite overlapping box and duplicate candidacy
+            self.assertEqual(r3[0]["meta"]["qc_status"], "REJECTED")
+            self.assertEqual(r3[0]["meta"]["disposition"], "REJECTED")
+
+            # Even with near=True, quarantine=True, empty-mask remains REJECTED
+            r3_solo = extract(FixtureEmpty(), root, rgb, src, b3, classes, run_id="run_r2")
+            review([r3_solo], near=True, quarantine=True)
+            self.assertEqual(r3_solo[0]["meta"]["qc_status"], "REJECTED")
+            self.assertEqual(r3_solo[0]["meta"]["disposition"], "REJECTED")
+
+    def test_metadata_schema_v1_2(self):
+        schema_path = REPO_ROOT / "configs" / "metadata_v1.2.schema.json"
+        self.assertTrue(schema_path.is_file(), f"Missing {schema_path}")
+        raw = json.loads(schema_path.read_text(encoding="utf8"))
+        self.assertIn("2020-12", raw.get("$schema", ""))
+        props = raw["properties"]
+        self.assertEqual(len(props), 76)
+        arrow_schema, loaded_raw = load_schema()
+        self.assertEqual(len(arrow_schema), 76)
+        self.assertEqual(arrow_schema.names, list(props.keys()))
+        self.assertEqual(loaded_raw["properties"]["mask_packed"]["contentEncoding"], "base64")
+        self.assertEqual(loaded_raw["properties"]["mask_packed"]["parquet_type"], "binary")
+        self.assertEqual(loaded_raw["properties"]["mask_packed"]["type"], ["string", "null"])
+        for old_field in OBSOLETE_V11_FIELDS:
+            self.assertNotIn(old_field, props)
+            self.assertNotIn(old_field, arrow_schema.names)
+        # Nullable fields must use Draft 2020-12 union type list containing "null"
+        for fname, fspec in props.items():
+            if fspec.get("nullable"):
+                self.assertIsInstance(fspec["type"], list, f"{fname} nullable type must be a list")
+                self.assertIn("null", fspec["type"], f"{fname} missing 'null' in union type")
+
+    def test_audit_compaction_and_resume(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            src_img_dir = tmp / "src_imgs"
+            src_xml_dir = tmp / "src_xml"
+            smoke_labels = tmp / "labels.csv"
+            dest = tmp / "out"
+            smoke_root = dest / "smoke-v1.2"
+            a = smoke_root / "ImageNet-BBox"
+            b = smoke_root / "ImageNet-Instance-Foreground"
+
+            wnid = "n01440764"
+            sids = ["ILSVRC2012_val_00000001", "ILSVRC2012_val_00000002"]
+            rgb1 = np.full((16, 16, 3), 150, np.uint8)
+            rgb1[5:9, 5:9] = 0  # genuine black pixels inside box [4, 4, 10, 12]
+            rgb2 = np.full((16, 16, 3), 200, np.uint8)
+            _write_test_jpeg_and_xml(src_img_dir / f"{sids[0]}.JPEG", src_xml_dir / f"{sids[0]}.xml", sids[0], wnid, rgb1, [(4, 4, 10, 12)])
+            _write_test_jpeg_and_xml(src_img_dir / f"{sids[1]}.JPEG", src_xml_dir / f"{sids[1]}.xml", sids[1], wnid, rgb2, [(4, 4, 10, 12)])
+            with smoke_labels.open("w", newline="", encoding="utf8") as f:
+                w = csv.writer(f)
+                w.writerow(["image_id", "wnid"])
+                for sid in sids:
+                    w.writerow([sid, wnid])
+
+            cfg = {
+                "destination": str(dest),
+                "train_images": str(tmp / "unused_tr_img"),
+                "train_xml": str(tmp / "unused_tr_xml"),
+                "validation_images": str(tmp / "unused_val_img"),
+                "validation_xml": str(src_xml_dir),
+                "devkit": str(tmp / "unused_devkit"),
+                "weights": str(tmp / "unused_weights"),
+                "repo": str(tmp / "unused_repo"),
+                "smoke_images": str(src_img_dir),
+                "smoke_labels": str(smoke_labels),
+                "smoke_ids": sids,
+                "schema_version": "1.2.0",
+                "preprocessing_version": "1.2",
+                "schema_path": str(REPO_ROOT / "configs" / "metadata_v1.2.schema.json"),
+                "parquet_compression": "zstd",
+                "diagnostic_mode": False,
+                "reproducibility": {"master_seed": 42},
+            }
+
+            class MockModels:
+                def __init__(self, *args, **kwargs):
+                    self.calls = 0
+
+                def encode(self, rgb):
+                    pass
+
+                def predict(self, box):
+                    self.calls += 1
+                    return FixtureMulti().predict(box)
+
+                def features(self, rgb, lab, order):
+                    return FixtureMulti().features(rgb, lab, order)
+
+            smoke_root.mkdir(parents=True, exist_ok=True)
+            db = _init_state_db(smoke_root / "state.sqlite")
+            prov = _make_prov(smoke_root, run_id="run_smoke_deadbeef1234", smoke=True)
+
+            # 1) Run full pipeline with MockModels
+            mock_instances = []
+
+            def make_mock(*args, **kwargs):
+                m = MockModels(*args, **kwargs)
+                mock_instances.append(m)
+                return m
+
+            with patch.object(build, "Models", side_effect=make_mock):
+                build.run(cfg, True, smoke_root, a, b, db, dict(prov))
+
+            # Verify JSON serializability, no forbidden files, ZSTD metadata.parquet, schema & splits
+            ann = b / "annotations"
+            pq_path = ann / "metadata.parquet"
+            self.assertTrue(pq_path.is_file())
+            self.assertFalse((ann / "final_image_manifest.parquet").exists())
+            self.assertTrue((ann / "metadata_schema.json").is_file())
+            self.assertTrue((b / "reports/contact.png").is_file())
+            self.assertTrue((b / "reports/STORAGE_ESTIMATE.json").is_file())
+            with Image.open(b / "reports/contact.png") as cimg:
+                self.assertEqual(cimg.format, "PNG")
+                self.assertEqual(cimg.size[0], 800)
+
+            with pq.ParquetFile(pq_path) as pf:
+                self.assertEqual(pf.metadata.num_rows, 2)
+                self.assertEqual(len(pf.schema_arrow), 76)
+                self.assertEqual(pf.metadata.row_group(0).column(0).compression, "ZSTD")
+                table = pf.read()
+            del pf
+            self.assertEqual(table.schema.names, META.names)
+            for row_dict in table.to_pylist():
+                self.assertEqual(row_dict["run_id"], "run_smoke_deadbeef1234")
+                self.assertEqual(row_dict["schema_version"], "1.2.0")
+                self.assertEqual(row_dict["preprocessing_version"], "1.2")
+                self.assertIsNotNone(row_dict["mask_packed"])
+                loaded_rgb, loaded_mask = load_instance_rgb_and_mask(b, row_dict, verify_hashes=True)
+                self.assertEqual(int(loaded_mask.sum()), row_dict["foreground_pixel_count"])
+                self.assertFalse(loaded_rgb[~loaded_mask].any())
+
+            # Splits drop mask column
+            with (b / "splits/validation.csv").open(newline="", encoding="utf8") as f:
+                header = next(csv.reader(f))
+            self.assertEqual(header, ["instance_id", "wnid", "image"])
+
+            # Forbidden permanent artifacts absent everywhere
+            for forbidden in ("masks", "foregrounds", "components/embeddings"):
+                self.assertFalse((b / forbidden).exists())
+            self.assertFalse((smoke_root / "rehydrate_masks.sqlite").exists())
+            self.assertEqual(list(smoke_root.rglob("*.part")), [])
+
+            # Post-audit SQLite compaction cleared mask_packed BLOBs
+            null_blobs = db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0]
+            self.assertEqual(null_blobs, 0)
+
+            # 2) Post-compaction resume MUST re-hydrate from metadata.parquet with ZERO model inference
+            mock_instances.clear()
+            with patch.object(build, "Models", side_effect=make_mock):
+                build.run(cfg, True, smoke_root, a, b, db, dict(prov))
+            self.assertEqual(len(mock_instances), 0, "Resume after compaction should reuse all instances without instantiating Models")
+            self.assertFalse((smoke_root / "rehydrate_masks.sqlite").exists())
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0], 0)
+
+            # 3) Interrupted / missing instance recovery: delete one instance row and verify clean re-extraction + compaction
+            db.execute("DELETE FROM instances WHERE id = ?", (f"{sids[1]}__box_00",))
+            db.commit()
+            with patch.object(build, "Models", side_effect=make_mock):
+                build.run(cfg, True, smoke_root, a, b, db, dict(prov))
+            self.assertEqual(len(mock_instances), 1)
+            self.assertEqual(mock_instances[0].calls, 1)
+            with pq.ParquetFile(pq_path) as pf2:
+                self.assertEqual(pf2.metadata.num_rows, 2)
+            del pf2
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0], 0)
+            db.close()
+
+    def test_diagnose_instance_and_estimate_storage(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            rgb = np.full((16, 16, 3), 100, np.uint8)
+            box = dict(instance_id="diag__box_00", idx=0, raw=[4, 4, 10, 12], xy=[4, 4, 10, 12], corrected=False, truncated=False)
+            src = dict(source_image_id="diag", split="validation", wnid="n01440764", boxes=[box], sha="9" * 64, dhash="a" * 16, warning=False, corrected=False)
+            classes = {"n01440764": [0, "tench"]}
+
+            # Non-empty diagnostic output
+            out_dir = tmp / "diag_out"
+            inst_dir = diagnose_instance(FixtureMulti(), rgb, src, box, classes, out_dir)
+            self.assertEqual(inst_dir, out_dir / "diag__box_00")
+            for rel in (
+                "masks/raw.png",
+                "masks/component_filtered.png",
+                "masks/boundary_expanded.png",
+                "masks/centred.png",
+                "foregrounds/raw.png",
+                "foregrounds/component_filtered.png",
+                "foregrounds/boundary_expanded.png",
+                "final_rgb.png",
+                "components/components.csv",
+                "components/embeddings.npz",
+                "diagnostic_summary.json",
+            ):
+                self.assertTrue((inst_dir / rel).is_file(), f"Missing diagnostic file {rel}")
+            summary = json.loads((inst_dir / "diagnostic_summary.json").read_text(encoding="utf8"))
+            self.assertFalse(summary["empty_mask"])
+
+            # Empty-mask diagnostic must succeed cleanly without Empty foreground crash
+            rgb_empty = np.full((12, 12, 3), 100, np.uint8)
+            emp_dir = diagnose_instance(FixtureEmpty(), rgb_empty, src, box, classes, tmp / "diag_empty")
+            for rel in (
+                "masks/raw.png",
+                "masks/component_filtered.png",
+                "masks/boundary_expanded.png",
+                "components/components.csv",
+                "diagnostic_summary.json",
+            ):
+                self.assertTrue((emp_dir / rel).is_file(), f"Missing empty diagnostic file {rel}")
+            emp_summary = json.loads((emp_dir / "diagnostic_summary.json").read_text(encoding="utf8"))
+            self.assertTrue(emp_summary["empty_mask"])
+            self.assertFalse((emp_dir / "final_rgb.png").exists())
+
+            # Production config defaults
+            prod_cfg = yaml.safe_load((REPO_ROOT / "configs" / "production.yaml").read_text(encoding="utf8"))
+            self.assertFalse(prod_cfg["diagnostic_mode"])
+            self.assertEqual(prod_cfg["schema_version"], "1.2.0")
+            self.assertEqual(prod_cfg["preprocessing_version"], "1.2")
+            self.assertEqual(prod_cfg["parquet_compression"], "zstd")
+
+            # Storage estimator works even when destination subdir does not exist yet
+            est_cfg = dict(prod_cfg)
+            est_cfg["destination"] = str(tmp / "nonexistent_parent" / "osr_out")
+            est = estimate_storage(est_cfg, smoke=False)
+            comp = est.get("components", est)
+            for key in EXPECTED_STORAGE_COMPONENTS:
+                self.assertIn(key, comp)
+                self.assertGreaterEqual(comp[key], 0)
+            self.assertIn("steady_state_permanent_bytes", est)
+            self.assertIn("peak_simultaneous_disk_bytes", est)
+            self.assertIn("available_disk_bytes", est)
+            self.assertIn("fits_on_destination", est)
+            self.assertIn("reduction_vs_v1_1", est)
+            self.assertGreater(est["available_disk_bytes"], 0)
+
+            # CLI --estimate-storage must run without GPU/weights/repo
+            cli_cfg_path = tmp / "cli_cfg.yaml"
+            cli_cfg_path.write_text(yaml.safe_dump(est_cfg), encoding="utf8")
+            proc = subprocess.run(
+                [sys.executable, "src/build.py", "--config", str(cli_cfg_path), "--estimate-storage"],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            cli_est = json.loads(proc.stdout)
+            cli_comp = cli_est.get("components", cli_est)
+            for key in EXPECTED_STORAGE_COMPONENTS:
+                self.assertIn(key, cli_comp)
 
 
 if __name__ == "__main__":

@@ -9,5 +9,12 @@ repo: ../test research/repos/sam-hq/sam-hq2
 smoke_images: ../test research/data/imagenet_val_imgs
 smoke_labels: ../test research/data/full_matched_metadata.csv
 smoke_ids: [ILSVRC2012_val_00024327, ILSVRC2012_val_00000293, ILSVRC2012_val_00008496, ILSVRC2012_val_00044032, ILSVRC2012_val_00014464]
+smoke_dir: "smoke-v1.2"
+schema_path: "configs/METADATA_SCHEMA.json"
+schema_version: "1.2.0"
+preprocessing_version: "1.2"
+parquet_compression: "zstd"
+diagnostic_mode: false
+source_link_mode: "copy"
 reproducibility:
   master_seed: 42

@@ -1,165 +1,592 @@
-"""One independent prompt, all permanent layers and per-instance checks."""
-from vision import (np, sha, SAM, DINO, HASH, ARCH, region, centre, crop,
-                    filter_mask, expand, geometry)
-from storage import atomic, png
-from PIL import Image
-import pyarrow as pa
-import re
+"""One independent prompt, in-memory verification, compact masks, and per-instance checks."""
+from vision import (  # Import before pyarrow on Windows so torch/c10.dll initializes cleanly.
+    ARCH,
+    DINO,
+    HASH,
+    SAM,
+    centre,
+    crop,
+    expand,
+    filter_mask,
+    geometry,
+    np,
+    region,
+    sha,
+)
+from storage import (
+    atomic,
+    pack_mask,
+    png,
+    reconstruct_native_mask,
+    unpack_mask,
+    write,
+)
+import csv
+import io
+import json
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+
+DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs" / "metadata_v1.2.schema.json"
+
+_ARROW_TYPES: dict[str, pa.DataType] = {
+    "string": pa.string(),
+    "int32": pa.int32(),
+    "int64": pa.int64(),
+    "float32": pa.float32(),
+    "bool": pa.bool_(),
+    "binary": pa.binary(),
+    "list<int32>": pa.list_(pa.int32()),
+    "list<string>": pa.list_(pa.string()),
+    "map<string, float32>": pa.map_(pa.string(), pa.float32()),
+    "map<string, string>": pa.map_(pa.string(), pa.string()),
+}
+
+_FINAL_NONEMPTY_FIELDS = (
+    "crop_bbox_xyxy",
+    "crop_x0",
+    "crop_y0",
+    "crop_w",
+    "crop_h",
+    "canvas_size",
+    "pad_top",
+    "pad_bottom",
+    "pad_left",
+    "pad_right",
+    "dx",
+    "dy",
+    "final_image_path",
+    "final_image_sha256",
+    "mask_height",
+    "mask_width",
+    "mask_packed_sha256",
+)
 
 
-def schema():
-    doc = (Path(__file__).resolve().parents[1]/"docs/IMPLEMENTATION_RECORD.md").read_text(encoding="utf8")
-    types = {"int32": pa.int32(), "int64": pa.int64(), "bool": pa.bool_(),
-             "float32": pa.float32(), "string": pa.string()}
-    for name in ("string", "int32"):
-        types[f"list&lt;{name}>"] = pa.list_(types[name])
-    for name in ("string", "float32"):
-        types[f"map&lt;string, {name}>"] = pa.map_(pa.string(), types[name])
+def load_schema(path: Path | str | None = None) -> tuple[pa.Schema, dict[str, Any]]:
+    """Load metadata schema v1.2 JSON and construct the canonical PyArrow schema."""
+    schema_path = Path(path) if path is not None else DEFAULT_SCHEMA_PATH
+    raw = json.loads(schema_path.read_text(encoding="utf8"))
+    if raw.get("schema_version") != "1.2.0":
+        raise ValueError(f"Unexpected schema_version: {raw.get('schema_version')!r}")
+    props = raw.get("properties")
+    if not isinstance(props, dict) or raw.get("field_count") != 76 or len(props) != 76:
+        raise ValueError(f"Schema drift in {schema_path}: expected 76 fields")
     fields = []
-    for key, spec in re.findall(r"^\| (\w+) \| ([^|]+?) \|", doc, re.M):
-        name = spec.split(" / ")[0]
-        if name in types:
-            fields.append(pa.field(key, types[name], spec.endswith(" / Y")))
-    if len(fields) != 60:
-        raise ValueError("Schema drift")
-    return pa.schema(fields)
+    for name, spec in props.items():
+        ptype = spec.get("parquet_type")
+        if ptype not in _ARROW_TYPES:
+            raise ValueError(f"Unsupported parquet_type {ptype!r} for field {name!r}")
+        fields.append(pa.field(name, _ARROW_TYPES[ptype], nullable=bool(spec.get("nullable", False))))
+    if len(fields) != 76:
+        raise ValueError(f"Schema drift: built {len(fields)} fields, expected 76")
+    return pa.schema(fields), raw
 
 
-META = schema()
+META, SCHEMA_SPEC = load_schema()
 
 
-def verify(root, record):
-    for path, digest in record["files"].items():
-        if sha(root/path) != digest:
-            raise IOError(path)
-    m = record["meta"]
-    if any(m[f.name] is None and not f.nullable for f in META):
-        raise ValueError("Missing required field")
-    pa.Table.from_pylist([m], schema=META).validate(full=True)
+def schema() -> pa.Schema:
+    """Return the canonical v1.2 PyArrow metadata schema."""
+    return META
 
 
-def extract(models, root, rgb, source, b, classes):
-    sid, split, w = [source[k] for k in ("source_image_id", "split", "wnid")]
-    iid, box = b["instance_id"], b["xy"]
+def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = None) -> None:
+    """Verify final file SHA-256 digests, empty/non-empty invariants, packed mask, and Arrow schema."""
+    root_path = Path(root)
+    for rel_path, digest in rec["files"].items():
+        if sha(root_path / rel_path) != digest:
+            raise IOError(rel_path)
+
+    m = rec["meta"]
+    nonempty = int(m["expanded_mask_area_px"]) > 0
+    if (mask_packed is not None) != nonempty:
+        raise ValueError(
+            f"mask_packed presence ({mask_packed is not None}) inconsistent with "
+            f"expanded_mask_area_px ({m['expanded_mask_area_px']})"
+        )
+
+    for key in _FINAL_NONEMPTY_FIELDS:
+        val = m.get(key)
+        if nonempty and val is None:
+            raise ValueError(f"Missing required non-empty field {key!r}")
+        if not nonempty and val is not None:
+            raise ValueError(f"Field {key!r} must be None for empty mask")
+
+    if nonempty:
+        s = int(m["canvas_size"])
+        if s < 1 or int(m["mask_height"]) != s or int(m["mask_width"]) != s:
+            raise ValueError("mask_height, mask_width, and canvas_size must match and be >= 1")
+        if int(m["foreground_pixel_count"]) != int(m["expanded_mask_area_px"]):
+            raise ValueError("foreground_pixel_count != expanded_mask_area_px")
+        if int(m["background_pixel_count"]) != s * s - int(m["foreground_pixel_count"]):
+            raise ValueError("background_pixel_count mismatch")
+        if int(m["crop_w"]) < 1 or int(m["crop_h"]) < 1:
+            raise ValueError("crop_w and crop_h must be >= 1")
+        expected_bbox = [
+            int(m["crop_x0"]),
+            int(m["crop_y0"]),
+            int(m["crop_x0"]) + int(m["crop_w"]),
+            int(m["crop_y0"]) + int(m["crop_h"]),
+        ]
+        if list(m["crop_bbox_xyxy"]) != expected_bbox:
+            raise ValueError("crop_bbox_xyxy inconsistent with crop_x0/y0/w/h")
+        if int(m["dx"]) != int(m["pad_left"]) - int(m["crop_x0"]) or int(m["dy"]) != int(m["pad_top"]) - int(m["crop_y0"]):
+            raise ValueError("dx/dy translation mismatch")
+        img_rel = m["final_image_path"]
+        if img_rel not in rec["files"] or rec["files"][img_rel] != m["final_image_sha256"]:
+            raise ValueError("final_image_path / final_image_sha256 missing or inconsistent with files")
+        unpack_mask(
+            mask_packed,
+            int(m["mask_height"]),
+            int(m["mask_width"]),
+            expected_sha256=m["mask_packed_sha256"],
+            expected_fg_count=int(m["foreground_pixel_count"]),
+            bit_order=m["mask_bit_order"],
+            encoding_version=m["mask_encoding_version"],
+        )
+    else:
+        if rec["files"]:
+            raise ValueError("Empty mask record must have no retained files")
+        if int(m["foreground_pixel_count"]) != 0 or int(m["background_pixel_count"]) != 0:
+            raise ValueError("Empty mask must have zero foreground and background pixel counts")
+        if m.get("qc_status") != "REJECTED" or m.get("disposition") != "REJECTED":
+            raise ValueError("Empty mask must have qc_status == REJECTED and disposition == REJECTED")
+
+    row = {**m, "mask_packed": mask_packed}
+    if any(row.get(f.name) is None and not f.nullable for f in META):
+        missing = [f.name for f in META if row.get(f.name) is None and not f.nullable]
+        raise ValueError(f"Missing required field(s): {missing}")
+    pa.Table.from_pylist([row], schema=META).validate(full=True)
+
+
+def extract(
+    models: Any,
+    root: Path | str,
+    rgb: np.ndarray,
+    source: dict[str, Any],
+    b: dict[str, Any],
+    classes: dict[str, list[Any]],
+    *,
+    run_id: str = "",
+) -> tuple[dict[str, Any], bytes | None]:
+    """Run HQ-SAM 2, C2 filtering, and D_adapt in memory, persist only final centred RGB PNG, and return (rec, mask_packed)."""
+    root_path = Path(root)
+    sid, split, w = source["source_image_id"], source["split"], source["wnid"]
+    iid, box = b["instance_id"], [int(v) for v in b["xy"]]
     peers = [a["xy"] for a in source["boxes"] if a != b]
+
     raw, score, stability = models.predict(box)
     h, width = rgb.shape[:2]
     if raw.shape != (h, width) or not np.isfinite([score, stability]).all():
         raise ValueError("Invalid SAM output")
-    flags = []
-    if score < .70:
+    raw = np.asarray(raw, dtype=bool)
+
+    flags: list[str] = []
+    if score < 0.70:
         flags.append("LOW_PRED_IOU")
     if source["warning"]:
         flags.append("CORRUPT_JPEG_DECODE")
-    suffix = f"{w}/{iid}.png"
-    paths, crops, files = [], [], {}
-    raw_path = "masks/raw/"+suffix
-    png(root/raw_path, raw)
+
     f, parts, vectors = filter_mask(rgb, raw, box, peers, iid, models.features, flags)
+    f = np.asarray(f, dtype=bool)
+    if (f & ~raw).any():
+        raise ValueError("Filtered pixels outside raw mask")
+
     e, radius = expand(f, raw & ~f)
-    ep = None
-    if vectors:
-        ep = f"components/embeddings/{w}/{iid}.npz"
-        with atomic(root/ep) as stream:
-            np.savez_compressed(stream, **vectors)
-        with np.load(root/ep) as z:
-            if any(not np.array_equal(z[k], v) for k, v in vectors.items()):
-                raise IOError(ep)
-    final = None
-    coords = cw = ch = None
-    for name, m in zip(("raw","component_filtered","boundary_expanded"), (raw,f,e)):
-        mp = f"masks/{name}/{suffix}"
-        if mp != raw_path:
-            png(root/mp, m)
-        paths.append(mp)
-        cp = None
-        if m.any():
-            coords, rgba = crop(rgb, m)
-            cp = f"foregrounds/{name}/{suffix}"
-            png(root/cp, rgba)
-        crops.append(cp)
+    e = np.asarray(e, dtype=bool)
+    if (e & (raw & ~f)).any() or (f & ~e).any():
+        raise ValueError("Expansion invariant failure")
+
+    files: dict[str, str] = {}
     if e.any():
-        im, mask, (t, bot, l, right) = centre(rgba)
-        s = len(mask)
-        ch, cw = rgba.shape[:2]
-        img = f"images/{split}/{suffix}"
-        cm = f"masks/centred/{split}/{suffix}"
-        png(root/img, im)
-        png(root/cm, mask)
-        if (mask.sum() != e.sum() or not np.array_equal(im[mask], rgb[e])
-                or im[~mask].any() or not np.array_equal(mask[t:t+ch,l:l+cw], e[region(coords)])
-                or max(ch,cw) != s or not 0 <= bot-t <= 1 or not 0 <= right-l <= 1):
+        coords, rgba = crop(rgb, e)
+        im, centred_mask, (t, bot, l, right) = centre(rgba)
+        centred_mask = np.asarray(centred_mask, dtype=bool)
+        s = int(centred_mask.shape[0])
+        ch, cw = int(rgba.shape[0]), int(rgba.shape[1])
+        cx0, cy0, cx1, cy1 = [int(v) for v in coords]
+
+        if (
+            int(centred_mask.sum()) != int(e.sum())
+            or not np.array_equal(im[centred_mask], rgb[e])
+            or bool(im[~centred_mask].any())
+            or not np.array_equal(centred_mask[t : t + ch, l : l + cw], e[region(coords)])
+            or max(ch, cw) != s
+            or not (0 <= bot - t <= 1)
+            or not (0 <= right - l <= 1)
+        ):
             raise ValueError("Centring invariant")
-        files.update({img:sha(root/img), cm:sha(root/cm)})
-        final = dict(instance_id=iid, source_image_id=sid, source_split=split, wnid=w,
-                     crop_bbox_xyxy=coords, crop_width=cw, crop_height=ch, canvas=s,
-                     top=t, bottom=bot, left=l, right=right, dx=l-coords[0], dy=t-coords[1],
-                     image=img, mask=cm, foreground=int(e.sum()), background=s*s-int(e.sum()),
-                     image_sha256=files[img], mask_sha256=files[cm], version="1.1")
-    for p in paths+crops+[ep]:
-        if p:
-            files[p] = sha(root/p)
+
+        packed = pack_mask(centred_mask)
+        mask_packed_bytes = packed["mask_packed"]
+        mask_h = packed["mask_height"]
+        mask_w = packed["mask_width"]
+        mask_enc_ver = packed["mask_encoding_version"]
+        mask_bit_ord = packed["mask_bit_order"]
+        fg_count = packed["foreground_pixel_count"]
+        mask_sha = packed["mask_packed_sha256"]
+
+        unpacked_check = unpack_mask(
+            mask_packed_bytes,
+            mask_h,
+            mask_w,
+            expected_sha256=mask_sha,
+            expected_fg_count=fg_count,
+            bit_order=mask_bit_ord,
+            encoding_version=mask_enc_ver,
+        )
+        if not np.array_equal(unpacked_check, centred_mask):
+            raise ValueError("Packed mask round-trip mismatch")
+        reconstructed_check = reconstruct_native_mask(
+            unpacked_check,
+            h,
+            width,
+            cy0,
+            cx0,
+            ch,
+            cw,
+            t,
+            l,
+        )
+        if not np.array_equal(reconstructed_check, e):
+            raise ValueError("Reconstructed native mask mismatch")
+
+        img = f"images/{split}/{w}/{iid}.png"
+        png(root_path / img, im)
+        img_sha = sha(root_path / img)
+        files[img] = img_sha
+        bg_count = s * s - fg_count
+        dx = int(l - cx0)
+        dy = int(t - cy0)
+    else:
+        coords = cx0 = cy0 = cw = ch = s = t = bot = l = right = dx = dy = None
+        img = img_sha = None
+        mask_packed_bytes = None
+        mask_h = mask_w = None
+        mask_enc_ver = "packbits_v1"
+        mask_bit_ord = "big"
+        fg_count = 0
+        bg_count = 0
+        mask_sha = None
+
     ids = [a["id"] for a in parts]
     accepted = [a["id"] for a in parts if a["keep"]]
-    rejected = {a["id"]:a["reason"] for a in parts if not a["keep"]}
-    area = parts[0]["area"] if parts else 0
-    trunc = b["truncated"] or bool(e[[0,-1]].any() or e[:,[0,-1]].any())
+    rejected = {a["id"]: a["reason"] for a in parts if not a["keep"]}
+    area = int(parts[0]["area"]) if parts else 0
+    trunc = bool(b["truncated"]) or bool(e[[0, -1]].any() or e[:, [0, -1]].any())
     if trunc:
         flags.append("TRUNCATED")
-    values = [iid,sid,split,source["sha"],source["dhash"],w,*classes[w],b["idx"],len(peers)+1,
-              b["raw"],box,b["corrected"],source["corrected"],width,h,coords,cw,ch,
-              int(raw.sum()),int(f.sum()),int(e.sum()),score,stability,"1px_8_connected",len(ids),
-              ids[0] if ids else None,area,float(area/max(1,raw.sum())),ids[1:],
-              {a["id"]:a["score"] for a in parts[1:]},.3 if vectors else None,accepted,
-              list(rejected),rejected,"C2",ARCH,DINO+":"+HASH[DINO],"D_adapt",radius,
-              int(e.sum()-f.sum()),int(e.sum()-e[region(box)].sum()),len(accepted)>1,trunc,
-              False,[],False,source["warning"],"REJECTED" if not final else "FLAGGED_FOR_REVIEW" if flags else "PASS",
-              sorted(set(flags)),"hq_sam2",SAM,HASH[SAM],*paths,*crops,ep]
-    result = dict(meta=dict(zip(META.names,values,strict=True)), final=final, parts=parts,
-                  files=files, before=geometry(f), after=geometry(e), peer_gt=None)
-    verify(root, result)
-    return result
+
+    raw_area = int(raw.sum())
+    filtered_area = int(f.sum())
+    expanded_area = int(e.sum())
+    qc_status = "REJECTED" if not e.any() else ("FLAGGED_FOR_REVIEW" if flags else "PASS")
+    disposition = qc_status
+
+    class_id, class_name = classes[w]
+    meta = {
+        "instance_id": iid,
+        "source_image_id": sid,
+        "source_split": split,
+        "source_image_sha256": source["sha"],
+        "source_image_dhash": source["dhash"],
+        "wnid": w,
+        "class_id": int(class_id),
+        "class_name": str(class_name),
+        "box_idx": int(b["idx"]),
+        "num_target_boxes_in_image": len(peers) + 1,
+        "original_bbox_xyxy": [int(v) for v in b["raw"]],
+        "corrected_bbox_xyxy": box,
+        "bbox_dim_corrected": bool(b["corrected"]),
+        "exif_orientation_corrected": bool(source["corrected"]),
+        "orig_width": int(width),
+        "orig_height": int(h),
+        "crop_bbox_xyxy": [int(v) for v in coords] if coords is not None else None,
+        "raw_mask_area_px": raw_area,
+        "component_filtered_mask_area_px": filtered_area,
+        "expanded_mask_area_px": expanded_area,
+        "hq_sam2_pred_iou": float(score),
+        "hq_sam2_stability_score": float(stability),
+        "connectivity_convention": "1px_8_connected",
+        "connected_component_count": len(ids),
+        "reference_component_id": ids[0] if ids else None,
+        "largest_component_area_px": area,
+        "largest_component_fraction": float(area / max(1, raw_area)),
+        "secondary_component_ids": ids[1:],
+        "component_similarity_scores": {a["id"]: float(a["score"]) for a in parts[1:]},
+        "similarity_threshold": 0.3 if vectors else None,
+        "accepted_component_ids": accepted,
+        "rejected_component_ids": list(rejected),
+        "component_rejection_reasons": rejected,
+        "component_filtering_strategy": "C2",
+        "feature_extractor_architecture": ARCH,
+        "feature_extractor_checkpoint": f"{DINO}:{HASH[DINO]}",
+        "boundary_expansion_strategy": "D_adapt",
+        "boundary_expansion_radius_px": int(radius),
+        "additional_retained_px": expanded_area - filtered_area,
+        "pixels_extending_outside_bbox": expanded_area - int(e[region(box)].sum()),
+        "is_occluded": len(accepted) > 1,
+        "is_truncated": trunc,
+        "is_duplicate_candidate": False,
+        "duplicate_peer_instance_ids": [],
+        "source_near_duplicate_flag": False,
+        "jpeg_decode_warning": bool(source["warning"]),
+        "qc_status": qc_status,
+        "qc_flags": sorted(set(flags)),
+        "segmentation_model": "hq_sam2",
+        "segmentation_checkpoint": SAM,
+        "segmentation_checkpoint_sha256": HASH[SAM],
+        "crop_x0": cx0,
+        "crop_y0": cy0,
+        "crop_w": cw,
+        "crop_h": ch,
+        "canvas_size": s,
+        "pad_top": t,
+        "pad_bottom": bot,
+        "pad_left": l,
+        "pad_right": right,
+        "dx": dx,
+        "dy": dy,
+        "final_image_path": img,
+        "final_image_sha256": img_sha,
+        "background_pixel_count": int(bg_count),
+        "mask_packed": None,
+        "mask_height": mask_h,
+        "mask_width": mask_w,
+        "mask_encoding_version": mask_enc_ver,
+        "mask_bit_order": mask_bit_ord,
+        "foreground_pixel_count": int(fg_count),
+        "mask_packed_sha256": mask_sha,
+        "disposition": disposition,
+        "schema_version": "1.2.0",
+        "preprocessing_version": "1.2",
+        "run_id": str(run_id),
+    }
+
+    before_geom = tuple(int(v) for v in geometry(f))
+    after_geom = tuple(int(v) for v in geometry(e))
+    result: dict[str, Any] = {
+        "meta": meta,
+        "parts": parts,
+        "files": files,
+        "before": before_geom,
+        "after": after_geom,
+        "peer_gt": None,
+    }
+    verify(root_path, result, mask_packed_bytes)
+    return result, mask_packed_bytes
 
 
-def review(root, rows, near, quarantine):
-    duplicates, pairs = set(), []
-    for i, a in enumerate(rows):
+def review(
+    rows: Sequence[tuple[dict[str, Any], bytes | None]],
+    near: bool,
+    quarantine: bool,
+) -> list[list[Any]]:
+    """Run within-image duplicate and QC review using in-memory reconstructed native masks."""
+    native_masks: list[np.ndarray | None] = []
+    for rec, mask_packed in rows:
+        m = rec["meta"]
+        if int(m["expanded_mask_area_px"]) > 0:
+            if mask_packed is None:
+                raise ValueError(f"Missing mask_packed for non-empty instance {m['instance_id']}")
+            cm = unpack_mask(
+                mask_packed,
+                int(m["mask_height"]),
+                int(m["mask_width"]),
+                expected_sha256=m["mask_packed_sha256"],
+                expected_fg_count=int(m["foreground_pixel_count"]),
+                bit_order=m["mask_bit_order"],
+                encoding_version=m["mask_encoding_version"],
+            )
+            native_masks.append(
+                reconstruct_native_mask(
+                    cm,
+                    int(m["orig_height"]),
+                    int(m["orig_width"]),
+                    int(m["crop_y0"]),
+                    int(m["crop_x0"]),
+                    int(m["crop_h"]),
+                    int(m["crop_w"]),
+                    int(m["pad_top"]),
+                    int(m["pad_left"]),
+                )
+            )
+        else:
+            native_masks.append(None)
+
+    duplicates: set[str] = set()
+    pairs: list[list[Any]] = []
+    for i, (a, _) in enumerate(rows):
         m = a["meta"]
-        for b in rows[:i]:
+        p = native_masks[i]
+        for j in range(i):
+            b, _ = rows[j]
             n = b["meta"]
-            x,y,u,v = m["corrected_bbox_xyxy"]
-            X,Y,U,V = n["corrected_bbox_xyxy"]
-            inter = max(0,min(u,U)-max(x,X))*max(0,min(v,V)-max(y,Y))
-            aa, ab = (u-x)*(v-y), (U-X)*(V-Y)
-            iou, containment = inter/(aa+ab-inter), inter/min(aa,ab)
-            if iou >= .05:
+            q = native_masks[j]
+            x, y, u, v = m["corrected_bbox_xyxy"]
+            X, Y, U, V = n["corrected_bbox_xyxy"]
+            inter = max(0, min(u, U) - max(x, X)) * max(0, min(v, V) - max(y, Y))
+            aa, ab = (u - x) * (v - y), (U - X) * (V - Y)
+            iou, containment = inter / (aa + ab - inter), inter / min(aa, ab)
+            if iou >= 0.05:
                 m["is_occluded"] = n["is_occluded"] = True
-            masks = []
-            for rec in (m,n):
-                with Image.open(root/rec["expanded_mask_path"]) as img:
-                    masks.append(np.asarray(img, bool))
-            p,q = masks
-            mi = float((p&q).sum()/max(1,(p|q).sum()))
-            if iou >= .5 or containment >= .9 or mi >= .7:
-                same = (m["wnid"] == n["wnid"] and m["original_bbox_xyxy"] == n["original_bbox_xyxy"]
-                        and iou == 1 and mi == 1)
+            if p is None or q is None:
+                mi = 0.0
+                same = False
+            else:
+                mi = float((p & q).sum() / max(1, (p | q).sum()))
+                same = (
+                    m["wnid"] == n["wnid"]
+                    and m["original_bbox_xyxy"] == n["original_bbox_xyxy"]
+                    and iou == 1
+                    and mi == 1
+                )
+            if iou >= 0.5 or containment >= 0.9 or mi >= 0.7:
                 if same:
                     duplicates.add(m["instance_id"])
-                pairs.append([m["instance_id"],n["instance_id"],iou,containment,mi,"confirmed" if same else "unresolved"])
-                for r, other in ((m,n),(n,m)):
-                    r["duplicate_peer_instance_ids"].append(other["instance_id"])
+                pairs.append(
+                    [
+                        m["instance_id"],
+                        n["instance_id"],
+                        float(iou),
+                        float(containment),
+                        mi,
+                        "confirmed" if same else "unresolved",
+                    ]
+                )
+                for r, other in ((m, n), (n, m)):
+                    if other["instance_id"] not in r["duplicate_peer_instance_ids"]:
+                        r["duplicate_peer_instance_ids"].append(other["instance_id"])
                     r["is_duplicate_candidate"] = True
-    for a in rows:
+
+    for a, _ in rows:
         m = a["meta"]
-        m["source_near_duplicate_flag"] = near
-        for condition, flag in [(near,"SOURCE_DUPLICATE_CANDIDATE"),(m["is_occluded"],"POSSIBLE_OCCLUSION"),
-                                (m["is_duplicate_candidate"],"DUPLICATE_BOX"),(quarantine,"QUARANTINE")]:
-            if condition:
+        m["source_near_duplicate_flag"] = bool(near)
+        for condition, flag in (
+            (near, "SOURCE_DUPLICATE_CANDIDATE"),
+            (m["is_occluded"], "POSSIBLE_OCCLUSION"),
+            (m["is_duplicate_candidate"], "DUPLICATE_BOX"),
+            (quarantine, "QUARANTINE"),
+        ):
+            if condition and flag not in m["qc_flags"]:
                 m["qc_flags"].append(flag)
-        if a["final"]:
+        if int(m["expanded_mask_area_px"]) > 0:
             if m["qc_flags"]:
                 m["qc_status"] = "FLAGGED_FOR_REVIEW"
-            a["final"]["disposition"] = ("duplicate" if m["instance_id"] in duplicates else
-                                         "quarantine" if quarantine else m["qc_status"])
+            m["disposition"] = (
+                "duplicate"
+                if m["instance_id"] in duplicates
+                else "quarantine"
+                if quarantine
+                else m["qc_status"]
+            )
+        else:
+            m["qc_status"] = "REJECTED"
+            m["disposition"] = "REJECTED"
     return pairs
+
+
+def diagnose_instance(
+    models: Any,
+    source_rgb: np.ndarray,
+    source_row: dict[str, Any],
+    box: dict[str, Any],
+    classes: dict[str, list[Any]],
+    out_dir: Path | str,
+    *,
+    run_id: str = "",
+) -> Path:
+    """Regenerate intermediate masks, foregrounds, component metadata, and embeddings for a single instance."""
+    sid = source_row["source_image_id"]
+    split = source_row.get("split", source_row.get("source_split"))
+    w = source_row["wnid"]
+    iid = box["instance_id"]
+    xy = [int(v) for v in box["xy"]]
+    peers = [a["xy"] for a in source_row["boxes"] if a != box]
+
+    raw, score, stability = models.predict(xy)
+    h, width = source_rgb.shape[:2]
+    if raw.shape != (h, width) or not np.isfinite([score, stability]).all():
+        raise ValueError("Invalid SAM output")
+    raw = np.asarray(raw, dtype=bool)
+
+    flags: list[str] = []
+    if score < 0.70:
+        flags.append("LOW_PRED_IOU")
+    if source_row.get("warning"):
+        flags.append("CORRUPT_JPEG_DECODE")
+
+    f, parts, vectors = filter_mask(source_rgb, raw, xy, peers, iid, models.features, flags)
+    f = np.asarray(f, dtype=bool)
+    if (f & ~raw).any():
+        raise ValueError("Filtered pixels outside raw mask")
+
+    e, radius = expand(f, raw & ~f)
+    e = np.asarray(e, dtype=bool)
+    if (e & (raw & ~f)).any() or (f & ~e).any():
+        raise ValueError("Expansion invariant failure")
+
+    inst_dir = Path(out_dir) / iid
+    inst_dir.mkdir(parents=True, exist_ok=True)
+
+    for name, m in (("raw", raw), ("component_filtered", f), ("boundary_expanded", e)):
+        png(inst_dir / "masks" / f"{name}.png", m)
+        if m.any():
+            _, rgba = crop(source_rgb, m)
+            png(inst_dir / "foregrounds" / f"{name}.png", rgba)
+
+    if e.any():
+        coords, rgba = crop(source_rgb, e)
+        im, centred_mask, _ = centre(rgba)
+        png(inst_dir / "masks" / "centred.png", centred_mask)
+        png(inst_dir / "final_rgb.png", im)
+    else:
+        coords = None
+
+    with atomic(inst_dir / "components" / "components.csv") as stream:
+        text = io.TextIOWrapper(stream, encoding="utf8", newline="")
+        writer = csv.writer(text)
+        writer.writerow(["instance", "id", "label", "area", "inside", "box", "centroid", "peer", "distance", "score", "keep", "reason"])
+        for part in parts:
+            writer.writerow([iid, *part.values()])
+        text.flush()
+        text.detach()
+
+    if vectors:
+        with atomic(inst_dir / "components" / "embeddings.npz") as stream:
+            np.savez_compressed(stream, **vectors)
+
+    class_id, class_name = classes[w]
+    summary = {
+        "schema_version": "1.2.0",
+        "preprocessing_version": "1.2",
+        "run_id": str(run_id or "diagnostic"),
+        "instance_id": iid,
+        "source_image_id": sid,
+        "source_split": split,
+        "wnid": w,
+        "class_id": int(class_id),
+        "class_name": str(class_name),
+        "empty_mask": not bool(e.any()),
+        "crop_bbox_xyxy": [int(v) for v in coords] if coords is not None else None,
+        "raw_mask_area_px": int(raw.sum()),
+        "component_filtered_mask_area_px": int(f.sum()),
+        "expanded_mask_area_px": int(e.sum()),
+        "boundary_expansion_radius_px": int(radius),
+        "hq_sam2_pred_iou": float(score),
+        "hq_sam2_stability_score": float(stability),
+        "connected_component_count": len(parts),
+        "accepted_component_ids": [a["id"] for a in parts if a["keep"]],
+        "rejected_component_ids": [a["id"] for a in parts if not a["keep"]],
+        "qc_flags": sorted(set(flags)),
+        "reproducibility_caveat": (
+            "Diagnostic regeneration depends on matching checkpoints, decoding, and runtime environment; "
+            "bit-exact regeneration across different hardware or runtime environments is not guaranteed."
+        ),
+    }
+    write(inst_dir / "diagnostic_summary.json", json.dumps(summary, indent=2).encode("utf8"))
+    return inst_dir

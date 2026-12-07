@@ -1,20 +1,39 @@
-"""Source inventory, annotation validation and atomic files."""
+"""Source inventory, annotation validation, atomic files, compact masks, and schema loading."""
 import csv
+import errno
+import hashlib
 import io
+import json
 import os
 import re
+import tarfile
 import warnings
 import xml.etree.ElementTree as ET
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from vision import np, sha
 from PIL import Image, ImageOps
 from scipy.io import loadmat
 
+MASK_ENCODING_VERSION = "packbits_v1"
+MASK_BITORDER = "big"
+DEFAULT_SCHEMA_PATH = Path(__file__).resolve().parents[1] / "configs" / "METADATA_SCHEMA.json"
+
+_EXPECTED_TABLE_COUNTS = {
+    "metadata": 56,
+    "final_image_manifest": 26,
+    "bbox_source_manifest": 13,
+    "bbox_bounding_box_manifest": 10,
+}
+
 
 @contextmanager
 def atomic(path):
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".part")
     try:
@@ -55,14 +74,14 @@ def project(b, size, xml, o):
     w, h = size
     if o not in range(1, 9) or (o >= 5 and w != h and xml == (h, w)):
         raise ValueError("EXIF_FRAME_AMBIGUOUS")
-    x, y, u, v = [max(0, min(d-int(i < 2), round(a*(d/s))))
-                  for i, (a, d, s) in enumerate(zip(b, size*2, xml*2))]
+    x, y, u, v = [max(0, min(d - int(i < 2), round(a * (d / s))))
+                  for i, (a, d, s) in enumerate(zip(b, size * 2, xml * 2))]
     if u <= x or v <= y:
         raise ValueError("INVALID_BOX")
     if o in (2, 3, 7, 8):
-        x, u = w-u, w-x
+        x, u = w - u, w - x
     if o in (3, 4, 6, 7):
-        y, v = h-v, h-y
+        y, v = h - v, h - y
     return [y, x, v, u] if o >= 5 else [x, y, u, v]
 
 
@@ -70,7 +89,7 @@ def parse(data, sid, wnid, size, orientation):
     root = ET.fromstring(data)
     if Path(root.findtext("filename", sid)).stem != sid:
         raise ValueError("XML_ID_MISMATCH")
-    dims = tuple(int(root.findtext("size/"+k, "0")) for k in ("width", "height"))
+    dims = tuple(int(root.findtext("size/" + k, "0")) for k in ("width", "height"))
     if min(dims) <= 0:
         raise ValueError("INVALID_XML_DIMENSIONS")
     boxes, issues = [], []
@@ -78,49 +97,559 @@ def parse(data, sid, wnid, size, orientation):
         try:
             if obj.findtext("name") != wnid:
                 raise ValueError("TARGET_MISMATCH")
-            raw = [int(obj.findtext("bndbox/"+k, "")) for k in ("xmin","ymin","xmax","ymax")]
+            raw = [int(obj.findtext("bndbox/" + k, "")) for k in ("xmin", "ymin", "xmax", "ymax")]
             xy = project(raw, size, dims, orientation)
-            boxes.append(dict(source_image_id=sid, wnid=wnid, ordinal=ordinal, raw=raw, xy=xy,
-                              corrected=dims != size, truncated=obj.findtext("truncated") == "1",
-                              instance_id=f"{sid}__box_{len(boxes):02d}", idx=len(boxes)))
+            boxes.append(dict(
+                source_image_id=sid,
+                wnid=wnid,
+                ordinal=ordinal,
+                raw=raw,
+                xy=xy,
+                corrected=dims != size,
+                truncated=obj.findtext("truncated") == "1",
+                instance_id=f"{sid}__box_{len(boxes):02d}",
+                idx=len(boxes),
+            ))
         except ValueError as e:
             issues.append([ordinal, str(e)])
     return boxes, issues
 
 
+def load_schema(schema_path: Path | str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Load configs/METADATA_SCHEMA.json and build PyArrow schemas for all tables."""
+    import pyarrow as pa
+
+    arrow_types: dict[str, pa.DataType] = {
+        "string": pa.string(),
+        "int32": pa.int32(),
+        "int64": pa.int64(),
+        "float32": pa.float32(),
+        "bool": pa.bool_(),
+        "binary": pa.binary(),
+        "list<int32>": pa.list_(pa.int32()),
+        "list<string>": pa.list_(pa.string()),
+        "map<string, float32>": pa.map_(pa.string(), pa.float32()),
+        "map<string, string>": pa.map_(pa.string(), pa.string()),
+    }
+
+    path = Path(schema_path) if schema_path is not None else DEFAULT_SCHEMA_PATH
+    raw = json.loads(path.read_text(encoding="utf8"))
+    if raw.get("schema_version") != "1.2.0":
+        raise ValueError(f"Unexpected schema_version: {raw.get('schema_version')!r}")
+    if raw.get("preprocessing_version") != "1.2":
+        raise ValueError(f"Unexpected preprocessing_version: {raw.get('preprocessing_version')!r}")
+    if raw.get("parquet_compression") != "zstd":
+        raise ValueError(f"Unexpected parquet_compression: {raw.get('parquet_compression')!r}")
+
+    tables = raw.get("tables")
+    if not isinstance(tables, dict):
+        raise ValueError(f"Missing 'tables' mapping in {path}")
+
+    schemas: dict[str, pa.Schema] = {}
+    for table_name, expected_count in _EXPECTED_TABLE_COUNTS.items():
+        if table_name not in tables:
+            raise ValueError(f"Missing table {table_name!r} in {path}")
+        spec = tables[table_name]
+        fields_spec = spec.get("fields")
+        if not isinstance(fields_spec, list) or len(fields_spec) != expected_count:
+            actual = len(fields_spec) if isinstance(fields_spec, list) else None
+            raise ValueError(f"Table {table_name!r} has {actual} fields, expected {expected_count}")
+        if "field_count" in spec and int(spec["field_count"]) != expected_count:
+            raise ValueError(f"Table {table_name!r} field_count={spec['field_count']} != {expected_count}")
+        arrow_fields = []
+        for field_def in fields_spec:
+            name = field_def["name"]
+            ptype = field_def["parquet_type"]
+            if ptype not in arrow_types:
+                raise ValueError(f"Unsupported parquet_type {ptype!r} for {table_name}.{name}")
+            arrow_fields.append(pa.field(name, arrow_types[ptype], nullable=bool(field_def.get("nullable", False))))
+        schemas[table_name] = pa.schema(arrow_fields)
+
+    return schemas, raw
+
+
+def pack_mask(mask: np.ndarray) -> tuple[bytes, str]:
+    """Validate a 2D binary mask and pack with big-endian C-order np.packbits."""
+    arr = np.asarray(mask)
+    if arr.ndim != 2 or arr.size == 0:
+        raise ValueError(f"Mask must be a non-empty 2D array, got shape {arr.shape}")
+    if arr.dtype != np.bool_:
+        if not np.issubdtype(arr.dtype, np.number) or not bool(np.isin(arr, (0, 1)).all()):
+            raise ValueError(f"Mask values must be bool or in {{0, 1}}, got dtype={arr.dtype}")
+    u8 = arr.astype(np.uint8, copy=False)
+    packed = np.packbits(u8.ravel(order="C"), bitorder=MASK_BITORDER).tobytes()
+    digest = hashlib.sha256(packed).hexdigest()
+    return packed, digest
+
+
+def unpack_mask(
+    packed: bytes | bytearray | memoryview,
+    height: int,
+    width: int,
+    *,
+    bitorder: str = MASK_BITORDER,
+    expected_sha256: str | None = None,
+    expected_foreground: int | None = None,
+) -> np.ndarray:
+    """Unpack canonical bit-packed bytes into a (height, width) Boolean mask."""
+    if (
+        isinstance(height, bool)
+        or isinstance(width, bool)
+        or not isinstance(height, (int, np.integer))
+        or not isinstance(width, (int, np.integer))
+    ):
+        raise ValueError(f"Invalid mask dimensions: ({height!r}, {width!r})")
+    h, w = int(height), int(width)
+    if h < 1 or w < 1:
+        raise ValueError(f"Mask dimensions must be >= 1, got ({h}, {w})")
+    if bitorder != MASK_BITORDER:
+        raise ValueError(f"Unsupported bitorder: {bitorder!r}")
+    if packed is None:
+        raise ValueError("packed mask must not be None")
+
+    packed_bytes = bytes(packed)
+    total_bits = h * w
+    expected_len = (total_bits + 7) // 8
+    if len(packed_bytes) != expected_len:
+        raise ValueError(f"Packed mask length {len(packed_bytes)} != expected {expected_len}")
+
+    rem = total_bits % 8
+    if rem:
+        unused_mask = (1 << (8 - rem)) - 1
+        if packed_bytes[-1] & unused_mask:
+            raise ValueError("Corrupt trailing padding bits in packed mask")
+
+    if expected_sha256 is not None and hashlib.sha256(packed_bytes).hexdigest() != expected_sha256:
+        raise ValueError("Packed mask SHA-256 mismatch")
+
+    flat = np.unpackbits(np.frombuffer(packed_bytes, dtype=np.uint8), bitorder=bitorder, count=total_bits)
+    mask = flat.reshape((h, w), order="C").astype(bool)
+
+    if expected_foreground is not None:
+        if isinstance(expected_foreground, bool):
+            raise ValueError("expected_foreground must be an integer")
+        if int(mask.sum()) != int(expected_foreground):
+            raise ValueError(f"Foreground pixel count mismatch: {int(mask.sum())} != {int(expected_foreground)}")
+
+    return mask
+
+
+def reconstruct_expanded_mask(
+    centred_mask: np.ndarray,
+    orig_height: int,
+    orig_width: int,
+    crop_bbox_xyxy: list[int] | tuple[int, int, int, int],
+    pad_top: int,
+    pad_left: int,
+) -> np.ndarray:
+    """Reconstruct native-resolution (orig_height, orig_width) expanded mask from centred mask."""
+    cm = np.asarray(centred_mask)
+    if cm.ndim != 2 or cm.size == 0:
+        raise ValueError(f"centred_mask must be a non-empty 2D array, got shape {cm.shape}")
+    if cm.dtype != np.bool_:
+        if not np.issubdtype(cm.dtype, np.number) or not bool(np.isin(cm, (0, 1)).all()):
+            raise ValueError(f"centred_mask must be boolean or binary, got dtype={cm.dtype}")
+    cm_bool = cm.astype(bool, copy=False)
+
+    if isinstance(orig_height, bool) or isinstance(orig_width, bool) or orig_height < 1 or orig_width < 1:
+        raise ValueError(f"Invalid native dimensions: ({orig_height}, {orig_width})")
+    if len(crop_bbox_xyxy) != 4:
+        raise ValueError(f"crop_bbox_xyxy must have length 4, got {len(crop_bbox_xyxy)}")
+    cx1, cy1, cx2, cy2 = [int(v) for v in crop_bbox_xyxy]
+    if not (0 <= cx1 < cx2 <= int(orig_width)) or not (0 <= cy1 < cy2 <= int(orig_height)):
+        raise ValueError(f"Invalid crop_bbox_xyxy {crop_bbox_xyxy} for ({orig_height}, {orig_width})")
+    cw = cx2 - cx1
+    ch = cy2 - cy1
+    pt, pl = int(pad_top), int(pad_left)
+    if pt < 0 or pl < 0:
+        raise ValueError(f"Padding must be non-negative, got pad_top={pt}, pad_left={pl}")
+    if pt + ch > cm_bool.shape[0] or pl + cw > cm_bool.shape[1]:
+        raise ValueError("Crop region + padding exceeds centred_mask dimensions")
+
+    crop_mask = cm_bool[pt : pt + ch, pl : pl + cw]
+    if int(crop_mask.sum()) != int(cm_bool.sum()):
+        raise ValueError("Centred mask contains foreground pixels in padding border")
+
+    expanded = np.zeros((int(orig_height), int(orig_width)), dtype=bool)
+    expanded[cy1:cy2, cx1:cx2] = crop_mask
+    return expanded
+
+
+def load_final_sample(
+    dataset_root: Path | str,
+    instance_id: str | None = None,
+    *,
+    record: Mapping[str, Any] | None = None,
+    verify_hashes: bool = True,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]:
+    """Load final centred RGB PNG (uint8 HxWx3), decoded Boolean mask, and manifest record."""
+    root = Path(dataset_root)
+    if record is None:
+        if not instance_id:
+            raise ValueError("instance_id is required when record is None")
+        import pyarrow.compute as pc
+        import pyarrow.parquet as pq
+
+        manifest_path = root / "annotations" / "final_image_manifest.parquet"
+        matches: list[dict[str, Any]] = []
+        with pq.ParquetFile(manifest_path) as pf:
+            for batch in pf.iter_batches(batch_size=4096):
+                col = batch.column("instance_id")
+                mask_filter = pc.equal(col, instance_id)
+                if pc.any(mask_filter).as_py():
+                    matches.extend(batch.filter(mask_filter).to_pylist())
+        if not matches:
+            raise KeyError(f"instance_id {instance_id!r} not found in {manifest_path}")
+        if len(matches) > 1:
+            raise ValueError(f"Duplicate instance_id {instance_id!r} in {manifest_path}")
+        rec: dict[str, Any] = matches[0]
+    else:
+        rec = dict(record)
+
+    if rec.get("centred_mask_packed") is None or rec.get("final_image_path") is None:
+        raise ValueError("Record missing centred_mask_packed or final_image_path")
+    if rec.get("mask_encoding_version") != MASK_ENCODING_VERSION:
+        raise ValueError(f"Unsupported mask_encoding_version: {rec.get('mask_encoding_version')!r}")
+    if rec.get("mask_bitorder") != MASK_BITORDER:
+        raise ValueError(f"Unsupported mask_bitorder: {rec.get('mask_bitorder')!r}")
+
+    img_path = root / str(rec["final_image_path"])
+    if verify_hashes:
+        expected_img_sha = rec.get("final_image_sha256")
+        if not expected_img_sha or sha(img_path) != expected_img_sha:
+            raise ValueError(f"Final image SHA-256 mismatch for {img_path}")
+
+    with Image.open(img_path) as im:
+        if im.format != "PNG" or im.mode != "RGB":
+            raise ValueError(f"Expected lossless RGB PNG at {img_path}, got format={im.format} mode={im.mode}")
+        rgb = np.asarray(im, dtype=np.uint8)
+
+    mask = unpack_mask(
+        rec["centred_mask_packed"],
+        int(rec["mask_height"]),
+        int(rec["mask_width"]),
+        bitorder=str(rec["mask_bitorder"]),
+        expected_sha256=rec.get("centred_mask_sha256") if verify_hashes else None,
+        expected_foreground=int(rec["foreground_px"]),
+    )
+
+    canvas_size = int(rec["canvas_size"])
+    if rgb.shape != (canvas_size, canvas_size, 3) or mask.shape != rgb.shape[:2]:
+        raise ValueError(f"Shape mismatch: rgb={rgb.shape}, mask={mask.shape}, canvas_size={canvas_size}")
+    if rgb[~mask].any():
+        raise ValueError(f"Non-zero background RGB pixel detected for {rec.get('instance_id', img_path)}")
+
+    return rgb, mask, rec
+
+
+def _iter_xml_sources(xml_source: Path) -> tuple[str, list[tuple[str, bytes]]]:
+    """Read XML (stem, bytes) pairs from a directory or .tar/.tgz/.tar.gz without disk extraction."""
+    if xml_source.is_dir():
+        entries: list[tuple[str, bytes]] = []
+        seen: set[str] = set()
+        for p in sorted(xml_source.rglob("*.xml")):
+            if p.stem in seen:
+                raise ValueError(f"Duplicate XML stem {p.stem!r} in {xml_source}")
+            seen.add(p.stem)
+            entries.append((p.stem, p.read_bytes()))
+        return "directory", entries
+    if xml_source.is_file() and tarfile.is_tarfile(xml_source):
+        entries = []
+        seen = set()
+        with tarfile.open(xml_source, "r:*") as tf:
+            for member in tf:
+                if not member.isfile() or not member.name.lower().endswith(".xml"):
+                    continue
+                stem = Path(member.name).stem
+                if stem in seen:
+                    raise ValueError(f"Duplicate XML stem {stem!r} in {xml_source}")
+                seen.add(stem)
+                f = tf.extractfile(member)
+                if f is None:
+                    continue
+                entries.append((stem, f.read()))
+        entries.sort(key=lambda item: item[0])
+        return "tar_archive", entries
+    raise FileNotFoundError(f"XML source not found or unsupported: {xml_source}")
+
+
+def inventory_annotations(
+    xml_source: Path | str,
+    classes: Mapping[str, Any],
+    split: str,
+    expected_labels: Mapping[str, str] | None = None,
+    *,
+    expected_count: int | None = None,
+) -> dict[str, Any]:
+    """Perform annotation-first inventory on a complete XML directory or .tar/.tgz archive."""
+    src = Path(xml_source)
+    source_type, entries = _iter_xml_sources(src)
+    total_xml = len(entries)
+    if total_xml == 0:
+        raise ValueError(f"No XML annotations found in {src}")
+    if expected_count is not None and total_xml != int(expected_count):
+        raise ValueError(
+            f"{split} XML annotation count {total_xml} != expected {int(expected_count)} "
+            f"(partial XML set rejected for {src})"
+        )
+
+    if expected_labels is not None:
+        label_resolution = "expected_labels"
+    elif split == "train":
+        label_resolution = "train_filename_wnid"
+    else:
+        label_resolution = "xml_object_name_inferred"
+
+    exclusion_reasons: Counter[str] = Counter()
+    candidate_stems: list[str] = []
+    candidate_wnid_counts: Counter[str] = Counter()
+    candidate_valid_boxes = 0
+    candidate_rejected_objects = 0
+    candidate_excluded = 0
+
+    for stem, raw_bytes in entries:
+        try:
+            root = ET.fromstring(raw_bytes)
+        except ET.ParseError:
+            candidate_excluded += 1
+            exclusion_reasons["XML_PARSE_ERROR"] += 1
+            continue
+
+        if Path(root.findtext("filename", stem)).stem != stem:
+            candidate_excluded += 1
+            exclusion_reasons["XML_ID_MISMATCH"] += 1
+            continue
+
+        try:
+            dims = tuple(int(root.findtext("size/" + k, "0")) for k in ("width", "height"))
+        except ValueError:
+            candidate_excluded += 1
+            exclusion_reasons["INVALID_XML_DIMENSIONS"] += 1
+            continue
+        if min(dims) <= 0:
+            candidate_excluded += 1
+            exclusion_reasons["INVALID_XML_DIMENSIONS"] += 1
+            continue
+
+        if expected_labels is not None:
+            wnid = expected_labels.get(stem)
+            if not wnid:
+                candidate_excluded += 1
+                exclusion_reasons["MISSING_EXPECTED_LABEL"] += 1
+                continue
+        elif split == "train":
+            wnid = stem.split("_")[0]
+        else:
+            obj_names = [obj.findtext("name", "") for obj in root.findall("object")]
+            valid_names = [name for name in obj_names if name in classes]
+            wnid = valid_names[0] if valid_names else ""
+
+        if wnid not in classes:
+            candidate_excluded += 1
+            exclusion_reasons["INVALID_WNID"] += 1
+            continue
+
+        valid_for_image = 0
+        for obj in root.findall("object"):
+            if obj.findtext("name") != wnid:
+                candidate_rejected_objects += 1
+                continue
+            try:
+                xmin, ymin, xmax, ymax = [int(obj.findtext("bndbox/" + k, "")) for k in ("xmin", "ymin", "xmax", "ymax")]
+            except ValueError:
+                candidate_rejected_objects += 1
+                continue
+            if xmax <= xmin or ymax <= ymin:
+                candidate_rejected_objects += 1
+                continue
+            valid_for_image += 1
+
+        if valid_for_image > 0:
+            candidate_stems.append(stem)
+            candidate_wnid_counts[wnid] += 1
+            candidate_valid_boxes += valid_for_image
+        else:
+            candidate_excluded += 1
+            exclusion_reasons["NO_VALID_TARGET"] += 1
+
+    return {
+        "split": split,
+        "xml_source": str(src),
+        "source_type": source_type,
+        "label_resolution": label_resolution,
+        "total_xml_files": total_xml,
+        "candidate_eligible_images": len(candidate_stems),
+        "candidate_excluded_images": candidate_excluded,
+        "candidate_valid_boxes": candidate_valid_boxes,
+        "candidate_rejected_objects": candidate_rejected_objects,
+        "exclusion_reasons": dict(exclusion_reasons),
+        "candidate_stems": candidate_stems,
+        "candidate_wnid_counts": dict(candidate_wnid_counts),
+        "final_eligibility_verified": False,
+        "notes": (
+            "Candidate eligibility reflects XML syntax, WNID validity, and raw box ordering only. "
+            "Final eligibility additionally requires JPEG decoding, EXIF frame validation, and coordinate projection."
+        ),
+    }
+
+
+def _safe_member_filename(name: str) -> str:
+    clean = name.replace("\\", "/").lstrip("/")
+    if not clean or ".." in Path(clean).parts:
+        raise ValueError(f"Unsafe tar member path: {name!r}")
+    return Path(clean).name
+
+
+def selective_extract_from_tar(
+    tar_path: Path | str,
+    stems: Iterable[str],
+    dest_dir: Path | str,
+    *,
+    nested: bool | None = None,
+) -> dict[str, Path]:
+    """Selectively extract only requested image stems from flat or nested class tar archives."""
+    archive = Path(tar_path)
+    if not archive.is_file():
+        raise FileNotFoundError(archive)
+    target_stems = {str(s) for s in stems if str(s)}
+    dest = Path(dest_dir)
+    dest.mkdir(parents=True, exist_ok=True)
+    if not target_stems:
+        return {}
+
+    wnid_prefixed = all(re.fullmatch(r"n\d{8}_.+", s) for s in target_stems)
+    needed_wnids = {s.split("_")[0] for s in target_stems} if wnid_prefixed else set()
+
+    extracted: dict[str, Path] = {}
+    with tarfile.open(archive, "r:*") as outer:
+        for member in outer:
+            if not member.isfile():
+                continue
+            member_lower = member.name.lower()
+            is_inner_tar = member_lower.endswith((".tar", ".tgz", ".tar.gz"))
+            if nested is True and not is_inner_tar:
+                continue
+            if nested is False and is_inner_tar:
+                continue
+
+            if is_inner_tar:
+                inner_stem = Path(member.name).stem
+                if inner_stem.endswith(".tar"):
+                    inner_stem = Path(inner_stem).stem
+                if wnid_prefixed and re.fullmatch(r"n\d{8}", inner_stem) and inner_stem not in needed_wnids:
+                    continue
+                inner_stream = outer.extractfile(member)
+                if inner_stream is None:
+                    continue
+                with inner_stream:
+                    stream_mode = "r|gz" if member_lower.endswith((".tgz", ".tar.gz")) else "r|*"
+                    with tarfile.open(fileobj=inner_stream, mode=stream_mode) as inner:
+                        for sub in inner:
+                            if not sub.isfile():
+                                continue
+                            fname = _safe_member_filename(sub.name)
+                            stem = Path(fname).stem
+                            if stem not in target_stems:
+                                continue
+                            sub_file = inner.extractfile(sub)
+                            if sub_file is None:
+                                continue
+                            out_path = dest / inner_stem / fname
+                            with sub_file:
+                                write(out_path, sub_file.read())
+                            extracted[stem] = out_path
+                            if len(extracted) == len(target_stems):
+                                return extracted
+            else:
+                fname = _safe_member_filename(member.name)
+                stem = Path(fname).stem
+                if stem not in target_stems:
+                    continue
+                f = outer.extractfile(member)
+                if f is None:
+                    continue
+                out_path = dest / fname
+                with f:
+                    write(out_path, f.read())
+                extracted[stem] = out_path
+                if len(extracted) == len(target_stems):
+                    return extracted
+    return extracted
+
+
+def _stage_xml_from_tar(tar_path: Path, stage_dir: Path, split: str, expected_count: int, exact: bool) -> dict[str, Path]:
+    xml_map: dict[str, Path] = {}
+    with tarfile.open(tar_path, "r:*") as tf:
+        members = [m for m in tf if m.isfile() and m.name.lower().endswith(".xml")]
+        stems = [Path(m.name).stem for m in members]
+        if len(set(stems)) != len(stems):
+            raise ValueError(f"Duplicate XML stems in {tar_path}")
+        if exact and len(members) != expected_count:
+            raise ValueError(f"Partial or invalid {split} XML archive: found {len(members)}, expected {expected_count}")
+        if not exact and len(members) < expected_count:
+            raise ValueError(f"Partial or invalid {split} XML archive: found {len(members)}, expected >= {expected_count}")
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        for member in members:
+            fname = _safe_member_filename(member.name)
+            stem = Path(fname).stem
+            out_path = stage_dir / fname
+            if not out_path.is_file() or out_path.stat().st_size != member.size:
+                f = tf.extractfile(member)
+                if f is not None:
+                    with f:
+                        write(out_path, f.read())
+            xml_map[stem] = out_path
+    return xml_map
+
+
 def inventory(cfg, smoke):
     if smoke:
         import timm
-        info = Path(timm.__file__).parent/"data/_info"
-        names = dict(line.strip().split(maxsplit=1) for line in (info/"imagenet_synset_to_lemma.txt").read_text(encoding="utf8").splitlines())
-        classes = {w: [i, names[w]] for i, w in enumerate((info/"imagenet_synsets.txt").read_text().split())}
+        info = Path(timm.__file__).parent / "data/_info"
+        names = dict(line.strip().split(maxsplit=1) for line in (info / "imagenet_synset_to_lemma.txt").read_text(encoding="utf8").splitlines())
+        classes = {w: [i, names[w]] for i, w in enumerate((info / "imagenet_synsets.txt").read_text().split())}
         with open(cfg["smoke_labels"], newline="", encoding="utf8") as f:
             known = {r["image_id"]: r["wnid"] for r in csv.DictReader(f)}
-        items = [(sid, "validation", known[sid], Path(cfg["smoke_images"])/(sid+".JPEG"),
-                  Path(cfg["validation_xml"])/(sid+".xml")) for sid in cfg["smoke_ids"]]
+        items = [(sid, "validation", known[sid], Path(cfg["smoke_images"]) / (sid + ".JPEG"),
+                  Path(cfg["validation_xml"]) / (sid + ".xml")) for sid in cfg["smoke_ids"]]
     else:
         dev = Path(cfg["devkit"])
-        meta = loadmat(dev/"meta.mat", squeeze_me=True, struct_as_record=False)["synsets"]
+        meta = loadmat(dev / "meta.mat", squeeze_me=True, struct_as_record=False)["synsets"]
         classes = {s.WNID: [int(s.ILSVRC2012_ID), s.words] for s in meta if s.num_children == 0}
         ids = {i: w for w, (i, _) in classes.items()}
-        labels = (dev/"ILSVRC2012_validation_ground_truth.txt").read_text().split()
+        labels = (dev / "ILSVRC2012_validation_ground_truth.txt").read_text().split()
         if len(labels) != 50000 or len(ids) != 1000:
             raise ValueError("Incomplete devkit")
         items = []
-        for split, expected in [("train", 1281167), ("validation", 50000)]:
-            base, ann = [Path(cfg[split+"_"+k]) for k in ("images", "xml")]
-            if not ann.is_dir() or not base.is_dir():
+        split_specs = [
+            ("train", int(cfg.get("train_expected_images", 1281167)), int(cfg.get("train_expected_xml", 544546)), False),
+            ("validation", int(cfg.get("validation_expected_images", 50000)), int(cfg.get("validation_expected_xml", 50000)), True),
+        ]
+        for split, expected_images, expected_xml, exact_xml in split_specs:
+            base, ann = [Path(cfg[split + "_" + k]) for k in ("images", "xml")]
+            if not base.is_dir():
                 raise FileNotFoundError((base, ann))
-            xml = {}
-            for p in ann.rglob("*.xml"):
-                if p.stem in xml:
-                    raise ValueError(f"Duplicate XML {p}")
-                xml[p.stem] = p
-            if not xml:
-                raise ValueError("Missing annotations")
+            if ann.is_dir():
+                xml: dict[str, Path] = {}
+                for p in ann.rglob("*.xml"):
+                    if p.stem in xml:
+                        raise ValueError(f"Duplicate XML {p}")
+                    xml[p.stem] = p
+                if not xml:
+                    raise ValueError("Missing annotations")
+                if exact_xml and len(xml) != expected_xml:
+                    raise ValueError(f"Partial or invalid {split} XML directory: found {len(xml)}, expected {expected_xml}")
+                if not exact_xml and len(xml) < expected_xml:
+                    raise ValueError(f"Partial or invalid {split} XML directory: found {len(xml)}, expected >= {expected_xml}")
+            elif ann.is_file() and tarfile.is_tarfile(ann):
+                stage_base = Path(cfg.get("xml_staging_dir", Path(cfg.get("destination", ".")) / ".staging_xml"))
+                xml = _stage_xml_from_tar(ann, stage_base / split, split, expected_xml, exact_xml)
+            else:
+                raise FileNotFoundError((base, ann))
+
             images = sorted(base.rglob("*.JPEG"))
-            if len(images) != expected:
-                raise ValueError(f"{split} inventory {len(images)} != {expected}")
+            if len(images) != expected_images:
+                raise ValueError(f"{split} inventory {len(images)} != {expected_images}")
             for p in images:
                 sid = p.stem
                 if split == "train":
@@ -128,9 +657,9 @@ def inventory(cfg, smoke):
                     if p.parent.name != w:
                         raise ValueError(f"Class mismatch {p}")
                 else:
-                    if not re.fullmatch(r"ILSVRC2012_val_\d{8}", sid) or not 1 <= int(sid[-8:]) <= expected:
+                    if not re.fullmatch(r"ILSVRC2012_val_\d{8}", sid) or not 1 <= int(sid[-8:]) <= expected_images:
                         raise ValueError(sid)
-                    w = ids[int(labels[int(sid[-8:])-1])]
+                    w = ids[int(labels[int(sid[-8:]) - 1])]
                 items.append((sid, split, w, p, xml.pop(sid, None)))
             if xml:
                 raise ValueError(f"Missing images for XML e.g. {next(iter(xml))}")
@@ -141,18 +670,66 @@ def inventory(cfg, smoke):
     return classes, items
 
 
-def ingest(item, classes, root):
+def _materialize_source_file(src: Path, dst: Path, buf: bytes, digest: str, mode: str) -> str:
+    """Copy or hardlink src -> dst atomically, verifying SHA-256 and falling back to copy on EXDEV/OSError."""
+    if dst.exists() and sha(dst) == digest:
+        if mode == "hardlink":
+            try:
+                if os.path.samefile(src, dst):
+                    return "hardlink"
+            except OSError:
+                pass
+        return "copy"
+    if mode == "hardlink":
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            dst.unlink(missing_ok=True)
+        try:
+            os.link(src, dst)
+            if sha(dst) != digest:
+                raise IOError(dst)
+            return "hardlink"
+        except OSError as exc:
+            if exc.errno not in (errno.EXDEV, errno.EACCES, errno.EPERM, errno.EEXIST, errno.EMLINK, None):
+                pass
+            dst.unlink(missing_ok=True)
+    write(dst, buf)
+    if sha(dst) != digest:
+        raise IOError(dst)
+    return "copy"
+
+
+def ingest(item, classes, root, *, source_link_mode: str = "copy"):
+    if source_link_mode not in ("copy", "hardlink"):
+        raise ValueError(f"Invalid source_link_mode: {source_link_mode!r}")
     sid, split, w, path, xml = item
-    row = dict(source_image_id=sid, split=split, wnid=w, original=str(path), annotation=str(xml),
-               issues=[], boxes=[], error="", image="", xml="", sha="", xml_sha="", dhash="",
-               corrected=False, warning=False)
+    path = Path(path)
+    xml_path = Path(xml) if xml is not None else None
+    row = dict(
+        source_image_id=sid,
+        split=split,
+        wnid=w,
+        original=str(path),
+        annotation=str(xml_path) if xml_path is not None else "",
+        issues=[],
+        boxes=[],
+        error="",
+        image="",
+        xml="",
+        sha="",
+        xml_sha="",
+        dhash="",
+        corrected=False,
+        warning=False,
+        link_mode=source_link_mode,
+    )
     if w not in classes:
         row["error"] = "INVALID_WNID"
         return row
-    if not xml or not xml.exists():
+    if not xml_path or not xml_path.exists():
         row["error"] = "NO_XML"
         return row
-    data, anno = path.read_bytes(), xml.read_bytes()
+    data, anno = path.read_bytes(), xml_path.read_bytes()
     try:
         rgb, size, o, warning = decode(data)
         boxes, issues = parse(anno, sid, w, size, o)
@@ -163,13 +740,20 @@ def ingest(item, classes, root):
     if not boxes:
         row["error"] = "NO_VALID_TARGET"
         return row
-    g = np.asarray(Image.fromarray(rgb).convert("L").resize((9,8), Image.Resampling.LANCZOS))
-    row.update(image=f"images/{split}/{w}/{path.name}", xml=f"annotations/{split}/{xml.name}",
-               sha=sha(path), xml_sha=sha(xml), dhash=np.packbits(g[:,1:] > g[:,:-1]).tobytes().hex())
-    for key, buf, digest in [("image", data, row["sha"]), ("xml", anno, row["xml_sha"])]:
-        dst = root/row[key]
-        if not dst.exists() or sha(dst) != digest:
-            write(dst, buf)
-        if sha(dst) != digest:
-            raise IOError(dst)
+    g = np.asarray(Image.fromarray(rgb).convert("L").resize((9, 8), Image.Resampling.LANCZOS))
+    row.update(
+        image=f"images/{split}/{w}/{path.name}",
+        xml=f"annotations/{split}/{xml_path.name}",
+        sha=hashlib.sha256(data).hexdigest(),
+        xml_sha=hashlib.sha256(anno).hexdigest(),
+        dhash=np.packbits(g[:, 1:] > g[:, :-1]).tobytes().hex(),
+    )
+    used_modes = []
+    for key, src_file, buf, digest in [
+        ("image", path, data, row["sha"]),
+        ("xml", xml_path, anno, row["xml_sha"]),
+    ]:
+        used = _materialize_source_file(src_file, Path(root) / row[key], buf, digest, source_link_mode)
+        used_modes.append(used)
+    row["link_mode"] = "hardlink" if all(m == "hardlink" for m in used_modes) else "copy"
     return row

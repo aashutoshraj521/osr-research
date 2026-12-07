@@ -27,5 +27,12 @@ checkpoints/
 *.zip
 *.tar
 *.tar.gz
+*.parquet
+*.sqlite
+*.sqlite*
+*.npz
 /results/*
 !/results/.gitkeep
+!/results/capacity_estimate_v1.2.json
+!/results/capacity_estimate_v1.2.md
+!/results/acquisition_investigation_v1.2.md
