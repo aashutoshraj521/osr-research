@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.0  \|  5 December 2026  \|  Adopted preprocessing specification
+Version 1.1  \|  7 December 2026  \|  Adopted preprocessing specification
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -15,7 +15,7 @@ Purpose: authoritative, cumulative implementation instructions for the clean OSR
 | Segmentation | HQ-SAM 2 Hiera-Large + HQ adapter; box-guided, modal masks. |
 | Component filtering (C2) | 1-pixel 8-connectivity; largest in-box component as reference; frozen DINOv2 masked patch features; cosine ≥ 0.300. |
 | Boundary policy (D_adapt) | Adaptive 0/1/2 px by filtered foreground area; exact Euclidean dilation, rejected-component guard. User-selected default; overrides archive D0 default. |
-| Geometry and storage | Native-resolution full masks; tight RGBA crops; original retained RGB; no reconstructed parts or repositioning. |
+| Geometry and storage | Native-resolution full masks; tight RGBA crops; original retained RGB; no reconstruction or independent component movement. |
 | Data quality | Validate annotations; preserve raw layers; flag uncertainty/duplicates; source-level partition integrity; Parquet metadata. |
 | Production output | ImageNet-Instance-Foreground master repository; final active foreground layer = C2 + D_adapt. |
 
@@ -23,7 +23,7 @@ Purpose: authoritative, cumulative implementation instructions for the clean OSR
 
 This is the canonical versioned decision record. Each adopted change replaces the active rule and is recorded with date, version and source. Keep the latest copy in the clean project alongside the pinned configuration and source-code provenance. Do not interpret exploratory options in the validation archive as active settings.
 
-Scope ends at native-resolution foreground dataset construction. No classifier, scoring, synthetic-background or training decisions are specified here.
+Scope ends at native-resolution foreground dataset construction. The reproducibility policy also governs training.
 
 ## 02 / Runtime and dataset ingestion
 
@@ -162,7 +162,7 @@ y, x = np.where(M)
 crop = rgba[y.min():y.max()+1, x.min():x.max()+1]
 ~~~
 
-Use lossless PNG via Pillow RGBA or explicit RGBA→BGRA conversion for OpenCV. Verify exact retained RGB after reload, transparent zero background, mask/crop alignment and native aspect ratio. Do not permanently resize or change foreground colors. For empty masks store binary mask, null crop and foreground paths; retain rejection log. Final active image for each valid instance comes from foregrounds/boundary_expanded/.
+Use lossless PNG via Pillow RGBA or explicit RGBA→BGRA conversion for OpenCV. Verify exact retained RGB after reload, transparent zero background, mask/crop alignment and native aspect ratio. Do not permanently resize or change foreground colors. For empty masks store binary mask, null crop and foreground paths; retain rejection log. Use the expanded layer to construct the centred image.
 
 ## 06 / Quality control and dataset architecture
 
@@ -191,6 +191,286 @@ Metadata is 60-field schema v1.0.0 (next pages), Apache Parquet with Snappy comp
 ### Execution sequence and constraints
 
 Ingest → validate XML → encode image → prompt each box → raw mask → 8-connected labels → reference → masked DINOv2 → C2 → adaptive guarded EDT → three RGB/alpha crops → quality logs → metadata and split manifests. Use the accepted settings without repeating research benchmarks. Routine production integrity assertions are required; they are not model-selection experiments.
+
+## 06A / Permanent datasets
+
+### ImageNet-BBox
+
+### Eligibility
+
+Enumerate all official ImageNet-1K training and validation images.
+
+Include every readable source image that contains at least one valid original localization bounding box corresponding to the source target class.
+
+Do not restrict the inventory by benchmark membership, per-class quotas or box count. Do not generate artificial bounding boxes for unannotated images.
+
+Follow the implementation record for:
+
+- XML parsing.
+- WordNet label validation.
+- Bounding-box coordinate correction.
+- EXIF orientation.
+- Image integrity.
+- Annotation dimension validation.
+- Invalid bounding-box handling.
+- Duplicate annotation detection.
+
+If some boxes are invalid, retain the image if at least one valid target bounding box remains.
+
+### Storage
+
+Preserve the original source image bytes and matching original XML annotations.
+
+```text
+ImageNet-BBox/
+├── images/
+│   ├── train/<wnid>/
+│   └── validation/<wnid>/
+├── annotations/
+│   ├── train/
+│   └── validation/
+├── metadata/
+│   ├── source_manifest.parquet
+│   ├── bounding_box_manifest.parquet
+│   └── class_mapping.json
+├── quality_control/
+├── reports/
+├── README.md
+└── DATASET_CARD.md
+```
+
+Use physical copies or verified filesystem links. Document the storage mechanism and any dependency on external source directories.
+
+Preserve official split membership, source identifiers, class labels, hashes and annotation provenance.
+
+Record all exclusions and their reasons.
+
+### Centred square image construction
+
+Let:
+
+- `h`: Height of the tight foreground crop.
+- `w`: Width of the tight foreground crop.
+- `S = max(h, w)`: Square canvas size.
+
+Calculate:
+
+```python
+top = (S - h) // 2
+bottom = S - h - top
+
+left = (S - w) // 2
+right = S - w - left
+```
+
+Create a square black RGB canvas with shape `(S, S, 3)`.
+
+Place the entire foreground crop at coordinates `(left, top)`.
+
+Apply the identical translation and padding to its cropped binary mask.
+
+Reference implementation:
+
+```python
+import numpy as np
+
+mask = final_mask.astype(bool)
+
+if not mask.any():
+    raise ValueError("Empty final foreground mask")
+
+ys, xs = np.where(mask)
+
+y1, y2 = ys.min(), ys.max() + 1
+x1, x2 = xs.min(), xs.max() + 1
+
+crop_rgb = rgb[y1:y2, x1:x2].copy()
+crop_mask = mask[y1:y2, x1:x2]
+
+crop_rgb[~crop_mask] = 0
+
+h, w = crop_mask.shape
+S = max(h, w)
+
+top = (S - h) // 2
+left = (S - w) // 2
+
+final_rgb = np.zeros((S, S, 3), dtype=np.uint8)
+centred_mask = np.zeros((S, S), dtype=np.uint8)
+
+final_rgb[top:top+h, left:left+w] = crop_rgb
+
+centred_mask[top:top+h, left:left+w] = (
+    crop_mask.astype(np.uint8)
+)
+```
+
+### Centring requirements
+
+- Vertically elongated foregrounds touch the top and bottom boundaries of the square.
+- Horizontally elongated foregrounds touch the left and right boundaries.
+- Equal-width and equal-height crops require no padding.
+- Odd padding differences must be resolved deterministically using floor division for top and left, with the remaining pixel allocated to bottom or right.
+- Centre the tight foreground bounding rectangle, not the foreground centre of mass.
+- Move all retained components together.
+- Do not interpolate, upscale or downscale at this stage.
+- Do not introduce additional margins.
+- Preserve the original source-relative mask and crop coordinates.
+- Preserve genuinely black foreground pixels.
+- Never infer mask membership from nonzero RGB values.
+
+### Final image serialization
+
+Save the final centred image as a lossless, three-channel RGB PNG.
+
+Save the corresponding centred binary mask separately.
+
+The centred mask must have exactly the same spatial dimensions as the final RGB image.
+
+The transparent native-resolution foreground remains permanently available in the master repository.
+
+Do not apply permanent normalization, colour enhancement, sharpening, blurring, histogram equalization or data augmentation.
+
+### ImageNet-Instance-Foreground
+
+```text
+ImageNet-Instance-Foreground/
+├── images/
+│   ├── train/<wnid>/<instance_id>.png
+│   └── validation/<wnid>/<instance_id>.png
+├── masks/
+│   ├── raw/
+│   ├── component_filtered/
+│   ├── boundary_expanded/
+│   └── centred/
+├── foregrounds/
+│   ├── raw/
+│   ├── component_filtered/
+│   └── boundary_expanded/
+├── components/
+│   ├── metadata/
+│   └── embeddings/
+├── annotations/
+│   ├── metadata.parquet
+│   ├── final_image_manifest.parquet
+│   ├── class_mapping.json
+│   └── source_manifest.csv
+├── quality_control/
+├── splits/
+│   ├── train.csv
+│   └── validation.csv
+├── reports/
+├── config.yaml
+├── README.md
+└── DATASET_CARD.md
+```
+
+The `images/` directory contains the final centred, square, black-background RGB images.
+
+The `foregrounds/` directory contains native-resolution transparent master foreground crops.
+
+Preserve the previously approved 60-field metadata schema.
+
+Extend the separate final-image manifest with:
+
+- Instance ID.
+- Source image ID and split.
+- WordNet ID.
+- Original crop coordinates.
+- Original crop width and height.
+- Square canvas size.
+- Top, bottom, left and right padding.
+- Foreground translation coordinates.
+- Final image path.
+- Centred mask path.
+- Foreground pixel count.
+- Black background pixel count.
+- Final image SHA-256.
+- Centred mask SHA-256.
+- Quality-control disposition.
+- Preprocessing configuration version.
+
+Use deterministic identifiers and relative paths.
+
+## 06B / Reproducibility
+
+### Master seed
+
+Use the recorded master seed:
+
+```yaml
+reproducibility:
+  master_seed: 42
+```
+
+Initialize relevant random generators consistently, including Python, NumPy and PyTorch CPU/CUDA generators where used.
+
+Use deterministic operations where supported.
+
+Record operations that cannot be made deterministic.
+
+Do not claim that setting random seeds alone guarantees bit-exact reproducibility.
+
+### Derived random seeds
+
+Whenever randomness is required, derive stable, operation-specific seeds from the master seed and relevant identifiers.
+
+The derivation must support:
+
+- Operation name.
+- Source image ID.
+- Instance ID.
+- Experiment or run identifier.
+- Epoch number, where applicable.
+- Random stream identifier.
+
+Use a stable algorithm such as SHA-256 over a documented canonical serialization of these fields.
+
+Do not use Python's built-in `hash()` for persistent seed derivation.
+
+Record the seed derivation algorithm, its version and the integer range used by each RNG library.
+
+Do not make per-sample randomness depend on worker execution order, batch order or processing interruptions.
+
+### Seed provenance
+
+For every stochastic operation, record:
+
+- Master seed.
+- Derived seed or reproducible derivation inputs.
+- RNG library and algorithm.
+- Relevant configuration.
+- Software version.
+- Associated sample or run identifier.
+
+For dataset sampling and partitioning, preserve the exact selected sample IDs and split manifests.
+
+The current foreground extraction and centring operations should not introduce unnecessary randomness.
+
+### General training reproducibility requirements
+
+Training reproducibility is governed by the following preservation requirements.
+
+Retain all of the following.
+
+- Weight initialization seed and initial checkpoint.
+- Data sampler and shuffling seeds.
+- Epoch-specific randomness.
+- Augmentation seeds or reproducible transformation records.
+- Synthetic background/noise seeds.
+- Random generator states.
+- Model, optimizer and scheduler states.
+- Mixed-precision scaler state, where applicable.
+- Epoch, global step and sampler progress.
+- Software, hardware and configuration provenance.
+
+Do not reinitialize identical random streams every epoch. Generate a reproducible sequence that varies across epochs.
+
+For controlled experimental comparisons, use matched random streams, data partitions and initial states wherever scientifically appropriate.
+
+Use fixed evaluation data and deterministic evaluation transforms, or explicitly recorded evaluation randomness.
+
+Seed derivation v1 uses the first four SHA-256 bytes (unsigned big-endian, 0 through 4294967295 for all generators) of compact UTF-8 JSON [42,operation,source_id,instance_id,run_id,epoch,stream], empty strings for absent IDs and null for absent epoch. Initialize global generators with 42. Preserve every confirmed duplicate in master storage and exclude redundant samples from active lists. Report unresolved candidates.
 
 ## 07 / Metadata schema (1 of 3)
 
@@ -302,6 +582,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.1 / 2026-12-07 | Researcher approved permanent BBox copies, centred square black RGB and aligned masks, separate final manifest and seed provenance. |
 | 1.0 / 2026-12-05 | Initial controlled record. User selects C2 + D_adapt as active method; retains original masks and all accepted preprocessing policies. Exact code details transcribed from supplied archive. |
 
 Reproduction boundary: upstream git commits, downloaded original ImageNet bytes and model weights are not embedded in the archive or this document. Benchmark decoding used Pillow RGB for segmentation and OpenCV RGB for components; production uses one consistent RGB decode and explicit EXIF handling, as specified above. Thus the record enables reconstruction of the chosen algorithm but cannot guarantee identical bytes without the same pinned code, data, decoding and runtime.
