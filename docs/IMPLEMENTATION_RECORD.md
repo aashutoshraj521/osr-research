@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.1  \|  7 December 2026  \|  Adopted preprocessing specification
+Version 1.2  \|  8 December 2026  \|  Adopted preprocessing specification
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -15,8 +15,8 @@ Purpose: authoritative, cumulative implementation instructions for the clean OSR
 | Segmentation | HQ-SAM 2 Hiera-Large + HQ adapter; box-guided, modal masks. |
 | Component filtering (C2) | 1-pixel 8-connectivity; largest in-box component as reference; frozen DINOv2 masked patch features; cosine ≥ 0.300. |
 | Boundary policy (D_adapt) | Adaptive 0/1/2 px by filtered foreground area; exact Euclidean dilation, rejected-component guard. User-selected default; overrides archive D0 default. |
-| Geometry and storage | Native-resolution full masks; tight RGBA crops; original retained RGB; no reconstruction or independent component movement. |
-| Data quality | Validate annotations; preserve raw layers; flag uncertainty/duplicates; source-level partition integrity; Parquet metadata. |
+| Geometry and storage | Native geometry, centred RGB PNG and packed final mask, original retained RGB; no reconstruction or independent component movement. |
+| Data quality | Validate annotations; retain component decisions; flag uncertainty/duplicates; source-level partition integrity; Parquet metadata. |
 | Production output | ImageNet-Instance-Foreground master repository; final active foreground layer = C2 + D_adapt. |
 
 ### Document control
@@ -74,7 +74,7 @@ with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         raw = np.squeeze(masks) > 0.5
 ~~~
 
-Threshold the returned API mask exactly as above (not the low-resolution logits). The archived YAML calls this a logit threshold, but the actual inference script thresholds the API mask. Assert shape (H,W); save raw as uint8 PNG with values {0,1}. Store float(scores squeezed) as predicted IoU. Stability = count(low_res > 1) / count(low_res > −1), or 0 if denominator is zero. Reject empty masks, retain audit records and null foreground paths.
+Threshold the returned API mask exactly as above (not the low-resolution logits). The archived YAML calls this a logit threshold, but the actual inference script thresholds the API mask. Assert shape (H,W); keep the Boolean mask in memory. Store float(scores squeezed) as predicted IoU. Stability = count(low_res > 1) / count(low_res > −1), or 0 if denominator is zero. Reject empty masks, retain audit records and null final image and payload.
 
 ### B. Connected component analysis
 
@@ -82,7 +82,7 @@ Use cv2.connectedComponentsWithStats(raw.astype(np.uint8), connectivity=8). Excl
 
 Select C1 by max(in-box pixel count, total pixel count), lexicographic; if no component intersects the target box, choose largest global area and flag. Global-largest audit uses max(total area, in-box area). Resolve exact ties by original OpenCV label order (first). Preserve the entire selected component even outside the XML box. Rank remaining components by descending total area then descending in-box area; preserve label order on ties. IDs use &lt;instance_id>__comp_&lt;rank:03d>, C1 rank 001.
 
-Keep component count, reference fraction = ref area/raw area, min Euclidean distance from each secondary component to C1, bbox overlap and exclusive peer-box intrusion. Distances of 2/3 pixels are proximity information only; no merging. For single-component masks bypass feature inference for the filtering decision and retain C1; record empty similarity/secondary lists and nullable embedding path as specified.
+Keep component count, reference fraction = ref area/raw area, min Euclidean distance from each secondary component to C1, bbox overlap and exclusive peer-box intrusion. Distances of 2/3 pixels are proximity information only; no merging. For single-component masks bypass feature inference for the filtering decision and retain C1; record empty similarity/secondary lists.
 
 ### C. Non-destructive rule
 
@@ -110,7 +110,7 @@ f = torch.nn.functional.normalize(f, dim=-1)
 archive = f.cpu().numpy().astype(np.float16)
 ~~~
 
-For reproducibility match the archived implementation: cast stored float16 embeddings back to float32 before similarity. Do not use CLS token pooling for decisions. Use frozen reference and candidate features from identical preprocessing.
+For reproducibility match the archived implementation: cast in-memory float16 embeddings back to float32 before similarity. Do not use CLS token pooling for decisions. Use frozen reference and candidate features from identical preprocessing.
 
 ### C. Fixed acceptance rule
 
@@ -122,7 +122,7 @@ F = logical_OR(all retained component masks)
 R = raw & ~F
 ~~~
 
-No secondary-to-secondary acceptance chaining. Flag scores in [0.260,0.340) and components &lt;25 native pixels for review; these flags alone do not override the threshold. Persist each score, accepted/rejected IDs, reason (ACCEPTED_REFERENCE / ACCEPTED_SIMILARITY / REJECTED_LOW_SIMILARITY), geometry and float16 embedding keyed by component ID. Retain raw mask even if a component is rejected. Similarity is not an identity probability; reference failures and lookalike peers remain possible.
+No secondary-to-secondary acceptance chaining. Flag scores in [0.260,0.340) and components &lt;25 native pixels for review; these flags alone do not override the threshold. Persist each score, accepted/rejected IDs, reason (ACCEPTED_REFERENCE / ACCEPTED_SIMILARITY / REJECTED_LOW_SIMILARITY), and geometry keyed by component ID. Keep raw masks and embeddings in memory only. Similarity is not an identity probability; reference failures and lookalike peers remain possible.
 
 ## 05 / Adaptive dilation and serialization
 
@@ -150,19 +150,9 @@ assert not (F & ~E).any()
 
 Use scipy.ndimage.distance_transform_edt on Boolean complement. Archive implementation computes EDT within a tight padded crop (pad=max_r+2) with sentinel outside, equivalent within selected radius. Record r, added pixels, outside-XML pixels, change in 8-component count and hole creation/removal. Adaptive dilation may bridge gaps or close small holes; record rather than claiming every original gap is preserved.
 
-### B. Three permanent mask and foreground layers
+### B. In-memory layers
 
-For each M in raw, component_filtered (F), boundary_expanded (E), store full native (H,W) single-channel uint8 PNG exactly {0,1}. Generate an independent tight RGBA crop for each layer from the same original RGB. Retained pixels get original RGB and alpha 255, all other pixels RGB=0 and alpha=0. Tight crop uses min/max foreground coordinates with exclusive upper bounds (max+1). Store final crop coordinates in main metadata; record layer crop coordinates in layer manifest or recover from corresponding full mask.
-
-~~~
-rgba = np.zeros((H, W, 4), dtype=np.uint8)
-rgba[M, :3] = rgb[M]
-rgba[M, 3] = 255
-y, x = np.where(M)
-crop = rgba[y.min():y.max()+1, x.min():x.max()+1]
-~~~
-
-Use lossless PNG via Pillow RGBA or explicit RGBA→BGRA conversion for OpenCV. Verify exact retained RGB after reload, transparent zero background, mask/crop alignment and native aspect ratio. Do not permanently resize or change foreground colors. For empty masks store binary mask, null crop and foreground paths; retain rejection log. Use the expanded layer to construct the centred image.
+Use the native expanded mask E for the final crop. Preserve all component positions. Raw, filtered and expanded masks, tight RGBA layers and component embeddings are transient. Diagnostic regeneration uses verified originals, the same boxes, checkpoints, runtime and inference sequence. For each diagnostic mask take min and max+1 foreground coordinates, keep original RGB with alpha 255 inside and zero RGBA outside. Keep diagnostics separate from permanent datasets.
 
 ## 06 / Quality control and dataset architecture
 
@@ -172,25 +162,11 @@ Flag rather than discard on low predicted IoU &lt;0.70; near tie secondary/refer
 
 For within-image duplicate candidates, flag box IoU ≥0.50, box containment (intersection/min area) ≥0.90, or mask IoU ≥0.70. Inspect label, mask and geometry before deciding distinctness; retain valid boxes in master, record confirmed duplicates and omit redundant copies from distinct-sample manifest. No blanket overlap suppression. Store SHA-256 of source file bytes and 64-bit dHash; flag exact matches or Hamming distance ≤4. Preserve original train/val labels and group all instances of each source. For a confirmed duplicate cluster crossing official splits, quarantine from active split lists pending explicit disposition; never silently move official samples. This conservative conflict policy is a recorded implementation choice, not a benchmark result.
 
-### Repository layout and outputs
+### Execution and recovery
 
-~~~
-ImageNet-Instance-Foreground/
-  annotations/metadata.parquet, class_mapping.json, source_manifest.csv
-  masks/{raw,component_filtered,boundary_expanded}/<wnid>/<instance_id>.png
-  foregrounds/{raw,component_filtered,boundary_expanded}/<wnid>/<instance_id>.png
-  components/metadata/, embeddings/
-  quality_control/flagged_instances.csv, rejected_components.csv,
-                  duplicate_candidates.csv, rejected_annotations.csv
-  splits/train.csv, validation.csv
-  reports/, scripts/, config.yaml, README.md, DATASET_CARD.md
-~~~
+Validate originals and XML, encode each image, prompt each valid target independently, label native components, choose the reference, apply masked DINOv2 C2 and guarded adaptive dilation, then crop and centre. Record component geometry, decisions, QC, duplicate candidates, class coverage, size strata, exclusions and split membership.
 
-Metadata is 60-field schema v1.0.0 (next pages), Apache Parquet with Snappy compression. Store component geometry/decisions in Parquet or CSV shards and normalized float16 1536-D embeddings in compressed NPZ/Parquet, keyed by component ID. Use deterministic identifiers, relative paths, checksum provenance and atomic/resumable commits; do not mark an instance complete until all required artifacts and metadata are valid. Report source/instance counts, class distribution across all 1,000 classes, exclusions, flags, duplicate candidates and size strata.
-
-### Execution sequence and constraints
-
-Ingest → validate XML → encode image → prompt each box → raw mask → 8-connected labels → reference → masked DINOv2 → C2 → adaptive guarded EDT → three RGB/alpha crops → quality logs → metadata and split manifests. Use the accepted settings without repeating research benchmarks. Routine production integrity assertions are required; they are not model-selection experiments.
+Publish PNGs atomically and checkpoint instance records with transient packed mask BLOBs in SQLite. Verify artifacts before reuse. Stream metadata to Zstandard Parquet, check schema, row counts, identities, checksums and decoded masks before compacting the database. Rehydrate masks from verified Parquet via a temporary indexed store when rebuilding reports. Resume only under matching immutable inputs, configuration and implementation provenance.
 
 ## 06A / Permanent datasets
 
@@ -321,76 +297,19 @@ centred_mask[top:top+h, left:left+w] = (
 
 ### Final image serialization
 
-Save the final centred image as a lossless, three-channel RGB PNG.
+Write the centred uint8 RGB array as a lossless PNG in ImageNet-Instance-Foreground. Preserve exact foreground colour, black background, native scale and the relative positions of all components. No normalization, enhancement, sharpening, blurring, histogram equalization or augmentation. Verify the decoded pixels against the source crop and translated E.
 
-Save the corresponding centred binary mask separately.
+Store the aligned Boolean mask in the same instance row as the image path. For nonempty masks use packbits_v1 with big bit order, C traversal and zero trailing padding.
 
-The centred mask must have exactly the same spatial dimensions as the final RGB image.
+~~~python
+h, w = centred_mask.shape
+payload = np.packbits(centred_mask.astype(np.uint8).ravel(order="C"), bitorder="big").tobytes()
+decoded = np.unpackbits(np.frombuffer(payload, dtype=np.uint8),
+                        bitorder="big", count=h*w).reshape(h, w).astype(bool)
+assert np.array_equal(decoded, centred_mask)
+~~~
 
-The transparent native-resolution foreground remains permanently available in the master repository.
-
-Do not apply permanent normalization, colour enhancement, sharpening, blurring, histogram equalization or data augmentation.
-
-### ImageNet-Instance-Foreground
-
-```text
-ImageNet-Instance-Foreground/
-├── images/
-│   ├── train/<wnid>/<instance_id>.png
-│   └── validation/<wnid>/<instance_id>.png
-├── masks/
-│   ├── raw/
-│   ├── component_filtered/
-│   ├── boundary_expanded/
-│   └── centred/
-├── foregrounds/
-│   ├── raw/
-│   ├── component_filtered/
-│   └── boundary_expanded/
-├── components/
-│   ├── metadata/
-│   └── embeddings/
-├── annotations/
-│   ├── metadata.parquet
-│   ├── final_image_manifest.parquet
-│   ├── class_mapping.json
-│   └── source_manifest.csv
-├── quality_control/
-├── splits/
-│   ├── train.csv
-│   └── validation.csv
-├── reports/
-├── config.yaml
-├── README.md
-└── DATASET_CARD.md
-```
-
-The `images/` directory contains the final centred, square, black-background RGB images.
-
-The `foregrounds/` directory contains native-resolution transparent master foreground crops.
-
-Preserve the previously approved 60-field metadata schema.
-
-Extend the separate final-image manifest with:
-
-- Instance ID.
-- Source image ID and split.
-- WordNet ID.
-- Original crop coordinates.
-- Original crop width and height.
-- Square canvas size.
-- Top, bottom, left and right padding.
-- Foreground translation coordinates.
-- Final image path.
-- Centred mask path.
-- Foreground pixel count.
-- Black background pixel count.
-- Final image SHA-256.
-- Centred mask SHA-256.
-- Quality-control disposition.
-- Preprocessing configuration version.
-
-Use deterministic identifiers and relative paths.
+Check byte length (h*w+7)//8, SHA-256, bit order, version, padding and foreground count. Recover native E by removing the recorded padding and placing the remaining rectangle at crop_bbox_xyxy on an all-false original-size plane. Reject mask or RGB inconsistencies. Keep empty results as rejected records with null image and mask payload. Store no separate mask PNG, layer files, embeddings or duplicate final manifest. Retain mapping, split lists, QC, provenance and reports.
 
 ## 06B / Reproducibility
 
@@ -472,86 +391,17 @@ Use fixed evaluation data and deterministic evaluation transforms, or explicitly
 
 Seed derivation v1 uses the first four SHA-256 bytes (unsigned big-endian, 0 through 4294967295 for all generators) of compact UTF-8 JSON [42,operation,source_id,instance_id,run_id,epoch,stream], empty strings for absent IDs and null for absent epoch. Initialize global generators with 42. Preserve every confirmed duplicate in master storage and exclude redundant samples from active lists. Report unresolved candidates.
 
-## 07 / Metadata schema (1 of 3)
+## 07 / Metadata schema and acquisition
 
-Schema v1.0.0 • primary table annotations/metadata.parquet • PK instance_id. “Y” means nullable. All other fields are required and non-null. Types and field order follow METADATA_SCHEMA.json from the validation archive.
+[METADATA_SCHEMA.json](../configs/METADATA_SCHEMA.json) version 1.2.0 defines field order, types and nullability. Use the 13-field source and 10-field box manifests under ImageNet-BBox/metadata. ImageNet-Instance-Foreground/annotations/metadata.parquet has 82 fields keyed by instance_id. It joins source identity, split and WNID, boxes, extraction measurements, flags, disposition, geometry, provenance and final output. Resolve original paths under ImageNet-BBox and final paths under ImageNet-Instance-Foreground. Only active split CSVs define membership.
 
-| Field | Type / nullable | Meaning |
-| --- | --- | --- |
-| instance_id | string | Deterministic unique sample identifier (&lt;source_image_id>__box_&lt;zero_padded_index>). |
-| source_image_id | string | Source image stem (e.g., n01440764_10026 or ILSVRC2012_val_00018088). |
-| source_split | string | Official ImageNet-1K partition preserved strictly per source_image_id. Allowed: train, validation. |
-| source_image_sha256 | string | SHA-256 hash of decoded/raw source image bytes for exact-duplicate auditing. |
-| source_image_dhash | string | 64-bit difference perceptual hash (dHash) for near-duplicate source image detection. |
-| wnid | string | WordNet synset ID assigned from the bounding-box XML &lt;name> tag. |
-| class_id | int32 | Integer class index mapped via annotations/class_mapping.json. |
-| class_name | string | Human-readable ImageNet WordNet class label. |
-| box_idx | int32 | Zero-based bounding-box index within the source XML annotation. |
-| num_target_boxes_in_image | int32 | Total valid target-class bounding boxes in the source image. |
-| original_bbox_xyxy | list&lt;int32> | Raw PASCAL VOC XML bounding box [xmin, ymin, xmax, ymax] prior to dimension scaling/clamping. |
-| corrected_bbox_xyxy | list&lt;int32> | Validated and dimension-rescaled bounding box [x1, y1, x2, y2] in native image pixel coordinates (x2>x1, y2>y1). |
-| bbox_dim_corrected | bool | True if XML size metadata differed from decoded image dimensions and required proportional rescaling. |
-| exif_orientation_corrected | bool | True if JPEG EXIF Orientation tag != 1 required ImageOps.exif_transpose prior to box projection. |
-| orig_width | int32 | Native source image width in pixels. |
-| orig_height | int32 | Native source image height in pixels. |
-| crop_bbox_xyxy | list&lt;int32> / Y | Tight foreground crop coordinates [cx1, cy1, cx2, cy2] of the final expanded mask relative to source image dimensions (null when expanded_mask_area_px == 0). |
-| crop_width | int32 / Y | Width (cx2 - cx1) of the saved lossless RGBA foreground PNG at native resolution (null when mask is empty). |
-| crop_height | int32 / Y | Height (cy2 - cy1) of the saved lossless RGBA foreground PNG at native resolution (null when mask is empty). |
-| raw_mask_area_px | int64 | Foreground pixel count in the unfiltered HQ-SAM 2 binary mask. |
+Store mask_packed as nullable Arrow binary. Use mask_height, mask_width, mask_encoding_version, mask_bit_order and mask_packed_sha256. Record final_image_path and final_image_sha256 separately. Preserve source dimensions, crop bounds and four padding widths.
 
-## 07 / Metadata schema (2 of 3)
+### Acquisition and persistence
 
-Schema v1.0.0 • primary table annotations/metadata.parquet • PK instance_id. “Y” means nullable. All other fields are required and non-null. Types and field order follow METADATA_SCHEMA.json from the validation archive.
+Obtain explicit approval for each acquisition scope before transfer. Respect provider authentication, terms and access restrictions. Inventory original localization XML and official labels before selecting images. Verify trusted checksums, compute local SHA-256, reject unsafe paths and reconcile split counts and identities. Preserve original bytes and archives. Read eligible originals directly from archives where feasible.
 
-| Field | Type / nullable | Meaning |
-| --- | --- | --- |
-| component_filtered_mask_area_px | int64 | Foreground pixel count after connected-component filtering (before boundary expansion). |
-| expanded_mask_area_px | int64 | Foreground pixel count in the final boundary-expanded mask (with rejected component exclusion). |
-| hq_sam2_pred_iou | float32 | Native predicted IoU confidence score from HQ-SAM 2 API. |
-| hq_sam2_stability_score | float32 | Low-resolution logit stability score (area(logits>1) / area(logits>-1)). |
-| connectivity_convention | string | Connectivity convention applied to raw undilated mask. Allowed: 1px_8_connected. |
-| connected_component_count | int32 | Total 1-pixel 8-connected components in the raw HQ-SAM 2 mask. |
-| reference_component_id | string / Y | Component ID of primary reference component C1 (selected by foreground area inside target bbox, tie-broken by total area; null when raw_mask_area_px == 0). |
-| largest_component_area_px | int64 | Total pixel area of reference component C1. |
-| largest_component_fraction | float32 | Ratio largest_component_area_px / max(1, raw_mask_area_px). |
-| secondary_component_ids | list&lt;string> | Ordered list of secondary component IDs (C2..Cn); empty list when connected_component_count == 1. |
-| component_similarity_scores | map&lt;string, float32> | Map from component_id to cosine similarity with reference component C1 under frozen DINOv2 ViT-g/14. |
-| similarity_threshold | float32 / Y | Validated similarity threshold applied for component retention (null if similarity gating bypassed or C0/C1). |
-| accepted_component_ids | list&lt;string> | List of retained component IDs combined via logical OR (always includes C1 unless rejected by QC). |
-| rejected_component_ids | list&lt;string> | List of excluded secondary component IDs. |
-| component_rejection_reasons | map&lt;string, string> | Map from rejected component_id to explicit rejection reason code. |
-| component_filtering_strategy | string | Component filtering policy applied. Allowed: C0, C1, C2, C3. |
-| feature_extractor_architecture | string | Frozen semantic feature extractor architecture identifier (vit_giant_patch14_dinov2.lvd142m). |
-| feature_extractor_checkpoint | string | Exact checkpoint filename and SHA-256 reference for reproducible embedding regeneration. |
-| boundary_expansion_strategy | string | Boundary dilation variant identifier (e.g., D0, D1, or D_adapt). |
-| boundary_expansion_radius_px | int32 | Exact Euclidean distance transform radius in pixels applied to this instance after component filtering. |
-
-## 07 / Metadata schema (3 of 3)
-
-Schema v1.0.0 • primary table annotations/metadata.parquet • PK instance_id. “Y” means nullable. All other fields are required and non-null. Types and field order follow METADATA_SCHEMA.json from the validation archive.
-
-| Field | Type / nullable | Meaning |
-| --- | --- | --- |
-| additional_retained_px | int64 | Number of boundary-ring pixels added during expansion (expanded_mask_area_px - component_filtered_mask_area_px). |
-| pixels_extending_outside_bbox | int64 | Final retained mask pixels located outside corrected_bbox_xyxy. |
-| is_occluded | bool | True if peer box overlap >= 0.05 or validated disconnected visible parts indicate occlusion. |
-| is_truncated | bool | True if XML &lt;truncated>==1 or final mask touches the native image border. |
-| is_duplicate_candidate | bool | True if pairwise peer box_iou >= 0.50, box_containment >= 0.90, or mask_iou >= 0.70 within the same source image. |
-| duplicate_peer_instance_ids | list&lt;string> | Peer instance_ids flagged as overlapping/duplicate candidates within the same image. |
-| source_near_duplicate_flag | bool | True if source_image_sha256 collides or dHash Hamming distance &lt;= 4 against another source image. |
-| jpeg_decode_warning | bool | True if libjpeg/decoder emitted corrupt Huffman code, truncated scan, or extraneous-byte warnings during source image decode. |
-| qc_status | string | Instance quality-control disposition. Allowed: PASS, FLAGGED_FOR_REVIEW, REJECTED. |
-| qc_flags | list&lt;string> | Diagnostic QC flags (e.g., REF_DIFFERS_FROM_GLOBAL_LARGEST, LOW_PRED_IOU, NEAR_TIE_COMPONENT, DUPLICATE_BOX, CORRUPT_JPEG_DECODE). |
-| segmentation_model | string | Selected segmentation model identifier (hq_sam2). |
-| segmentation_checkpoint | string | Segmentation checkpoint filename (sam2.1_hq_hiera_large.pt). |
-| segmentation_checkpoint_sha256 | string | SHA-256 hash of sam2.1_hq_hiera_large.pt. |
-| raw_mask_path | string | Relative path to lossless raw HQ-SAM 2 binary mask PNG. |
-| filtered_mask_path | string | Relative path to lossless component-filtered binary mask PNG. |
-| expanded_mask_path | string | Relative path to lossless final boundary-expanded binary mask PNG. |
-| raw_fg_path | string / Y | Relative path to raw RGBA foreground PNG (null if raw_mask_area_px == 0). |
-| filtered_fg_path | string / Y | Relative path to component-filtered RGBA foreground PNG (null if component_filtered_mask_area_px == 0). |
-| expanded_fg_path | string / Y | Relative path to final boundary-expanded RGBA foreground PNG (null if expanded_mask_area_px == 0). |
-| component_embeddings_path | string / Y | Relative path to component embeddings shard or null if single-component without embedding storage. |
+Use a standalone single-writer manager outside the dataset trees with an atomic local manifest, durable partial files, bounded exponential retries and verified completed-file reuse. Recheck local chunks on relaunch. Append only on matching HTTP 206 ranges, total size and stable remote validator. Preserve partials on changed identity, ignored ranges, authorization errors or HTTP 416. Refresh expired links privately. Finalize by atomic rename after integrity checks. Allow whole-file fallback only for approved small resources. Require demonstrated recovery before large transfers. Never record credentials or signed URLs in reports or Git.
 
 ## 08 / Evidence and version provenance
 
@@ -572,7 +422,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 | Archive file | Role |
 | --- | --- |
 | PREPROCESSING_CONFIG.yaml | Environment, checkpoints, thresholds, QC and storage policy; D_adapt promoted to active policy by user. |
-| MASTER_DATASET_SPEC.md / METADATA_SCHEMA.json | Production architecture and complete 60-field schema. |
+| MASTER_DATASET_SPEC.md / METADATA_SCHEMA.json | Historical architecture and superseded 60-field schema. |
 | scripts/run_instance_inference.py / prepare_dataset.py | HQ-SAM 2 API and benchmark coordinate handling. |
 | scripts/analyze_components.py / run_dinov2_components.py | Reference ordering, masked feature pipeline, float16 cosine calculation. |
 | scripts/evaluate_components_and_combined.py / run_boundary_experiment.py | C2 selection, filtered-area radius, guarded exact EDT. |
@@ -582,6 +432,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.2 / 2026-12-08 | Researcher approved compact final masks, in-memory intermediates, unified metadata and persistent annotation-first recovery. Scientific settings unchanged. |
 | 1.1 / 2026-12-07 | Researcher approved permanent BBox copies, centred square black RGB and aligned masks, separate final manifest and seed provenance. |
 | 1.0 / 2026-12-05 | Initial controlled record. User selects C2 + D_adapt as active method; retains original masks and all accepted preprocessing policies. Exact code details transcribed from supplied archive. |
 

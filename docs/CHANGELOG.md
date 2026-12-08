@@ -7,3 +7,7 @@ Migrated the approved 2026-12-05 record to Markdown without changing methodology
 ## 2026-12-07 — v1.1
 
 Added the source-copy and centred foreground pipeline, reproducibility policy, 60-field schema validation, tests and local reporting in 9e7cdbd. Recorded verified smoke results separately from blocked production construction.
+
+## 2026-12-08 - v1.2
+
+Completed the aa4f207 handover in afa16b7 with a single Arrow contract, packed final masks, SQLite recovery, selective archive reads and production checks. Verified seven unchanged RGB and mask pairs. Added regression, capacity measurement, annotation inventory and resumable transfer tools with loopback tests. Recorded eight unreadable validation members and kept production blocked. No dataset acquisition or scientific parameter changes.

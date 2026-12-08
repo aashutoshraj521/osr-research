@@ -1,7 +1,7 @@
 # osr-research
-Impact of noise on model while training
+ImageNet-1K instance foreground construction, v1.2
 
-The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 filtering, guarded adaptive dilation and native-resolution square RGB output. Full dataset construction is pending authorized inputs and storage.
+The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 filtering, guarded adaptive dilation and native-resolution square RGB output. Full dataset construction is blocked by missing training inputs, missing official labels and eight unreadable validation archive members.
 
 - [Implementation record](docs/IMPLEMENTATION_RECORD.md)
 - [Project status](docs/PROJECT_STATUS.md)
@@ -13,14 +13,28 @@ The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 f
 
 Use Python 3.12.10 with CUDA 12.8, Git on PATH and the [pinned packages](requirements.txt). The HQ-SAM 2 source must be the sam-hq2 directory of SysCV/sam-hq at e696978d60352dc9a26b12631cd91781502c6546. Both checkpoint hashes are enforced. Run from this checkout.
 
-Copy [the configuration](configs/production.yaml) outside the checkout. Set paths to authorized extracted train/WNID/*.JPEG, flat validation/*.JPEG, recursive train and validation XML directories, devkit data, model source, weights and a dedicated external output root. Use the same file for smoke and production. Smoke uses a local audited CSV with image_id and wnid and explicitly listed JPEG stems. Its timm class indices are diagnostic only. Production uses one-based official devkit IDs and validation ground truth.
+See [acquisition and restart instructions](docs/DOWNLOADS.md), [storage evidence](docs/storage/README.md) and the [Arrow contract](configs/METADATA_SCHEMA.json). Keep all data, weights and credentials outside Git.
 
-```powershell
+~~~powershell
 python -m unittest discover -s tests -v
+python src/build.py --estimate-storage
+python src/build.py --smoke
+python scripts/regression.py
+~~~
+
+Smoke uses five validation images, an audited CSV and local XML. Class indices are diagnostic only. Compare smoke-v1.2 to preserved smoke-v1.1 under the same destination. For temporary diagnostic regeneration substitute a real instance ID below.
+
+~~~powershell
+python src/build.py --smoke --diagnose-instance ID --diagnose-out D:/OSR-Diagnostics
+~~~
+
+After authorized acquisition and [inventory verification](docs/DOWNLOADS.md), use one external configuration throughout. Production uses official one-based devkit IDs and validation labels.
+
+~~~powershell
 python src/build.py --config D:/osr.yaml --smoke
+python scripts/regression.py --config D:/osr.yaml
+python src/build.py --config D:/osr.yaml --estimate-storage
 python src/build.py --config D:/osr.yaml
-```
+~~~
 
-Use one writer. The smoke run writes under smoke-v1.1. The full run checks projected space, expected counts and input structure. Validate archive provenance and annotation completeness before launching. The estimate extrapolates the eligible smoke sample with 25% overhead and may be inaccurate. Keep additional space for extracted originals and working files.
-
-Repeat the same command to resume. SQLite retains source and instance records. Artifact hashes are checked before reuse and reports are rebuilt. Use a fresh destination after changing code, configuration, environment, inputs or mappings. Keep inputs immutable. Capture stderr for decoder and deterministic-kernel warnings. Consult reports, quality_control and split lists before use. No automatic redistribution.
+Use one writer. Repeat the same build command to resume. SQLite tracks sources and instances. The pipeline validates PNGs and packed masks, rehydrates compacted records from Parquet and rebuilds reports. Use a fresh destination for changed inputs, configuration, pipeline code or environment. Inspect warnings, audit results, duplicate candidates and active split lists before use.

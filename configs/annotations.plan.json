@@ -1,0 +1,20 @@
+{
+  "resources": [
+    {
+      "filename": "ILSVRC2012_bbox_train_v2.tar.gz",
+      "provider": "image-net.org",
+      "url_env": "OSR_TRAIN_XML_URL",
+      "maximum_bytes": 25000000,
+      "md5": "9271167e2176350e65cfe4e546f14b17",
+      "allow_small_whole": true
+    },
+    {
+      "filename": "ILSVRC2012_devkit_t12.tar.gz",
+      "provider": "image-net.org",
+      "url_env": "OSR_DEVKIT_URL",
+      "maximum_bytes": 4000000,
+      "md5": "fa75699e90414af021442c21a62c3abf",
+      "allow_small_whole": true
+    }
+  ]
+}

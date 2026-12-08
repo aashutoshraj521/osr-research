@@ -1,0 +1,12 @@
+{
+  "matched": 7,
+  "run_id": "run_smoke_23cd9f95f750",
+  "commit": "afa16b79c27e976b8dc52467fc857654789a9fb7",
+  "sources": 5,
+  "shared_fields": 51,
+  "diagnostics_checked": 1,
+  "v11_bytes": 5034939,
+  "v12_bytes": 2567216,
+  "saved_bytes": 2467723,
+  "savings_percent": 49.01
+}

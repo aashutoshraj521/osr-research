@@ -1,0 +1,83 @@
+{
+  "method": "Systematic random start after sorting by count capped at four, source area bin 50000, largest box area bin 10000 and ID. Validation XML with one unique recognized WNID. Labels provisional.",
+  "master_seed": 42,
+  "derived_seed": 584151453,
+  "rng": "NumPy PCG64",
+  "operation": "capacity",
+  "run": "v1.2",
+  "stream": "validation",
+  "selected_ids_sha256": "28af15f4b18f632390e14f49d34d354c3024921d214e05857e381718af8291c9",
+  "archive_images": 50000,
+  "local_xml": 36149,
+  "archive_xml": 50000,
+  "multiple_or_no_label": 0,
+  "unmatched_local_xml": 0,
+  "annotation_proxy": {
+    "val_candidate_eligible_images": 50000,
+    "val_candidate_valid_boxes": 80477
+  },
+  "sample_sources": 128,
+  "sample_instances": 206,
+  "commit": "afa16b79c27e976b8dc52467fc857654789a9fb7",
+  "rates": {
+    "bytes_per_jpeg": 123757.3515625,
+    "bytes_per_xml": 623.7421875,
+    "bytes_per_final_rgb_png": 72544.69417475729,
+    "bytes_per_final_mask_row": 848.4757281553398,
+    "bytes_per_mask_blob": 12183.684466019418,
+    "linear_qc_per_source": 12963.796875,
+    "linear_qc_per_instance": 0
+  },
+  "five_number_summary": {
+    "source_pixels": [
+      12100.0,
+      186750.0,
+      187500.0,
+      196625.0,
+      1416960.0
+    ],
+    "largest_box_pixels": [
+      1406.0,
+      36364.25,
+      76629.0,
+      123203.5,
+      800400.0
+    ],
+    "boxes_per_source": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      10.0
+    ],
+    "canvas": [
+      31.0,
+      139.0,
+      254.0,
+      383.25,
+      1337.0
+    ],
+    "occupancy": [
+      0.02882,
+      0.262,
+      0.36625,
+      0.50864,
+      0.91322
+    ]
+  },
+  "bytes": {
+    "jpeg": 15840941,
+    "xml": 79839,
+    "rgb": 14944207,
+    "mask_column": 174786,
+    "uncompressed_masks": 2509839,
+    "other": 1659366,
+    "sqlite": 1994752,
+    "sqlite_observed_peak": 4677632,
+    "final_logical": 34693891,
+    "cluster_rounded": 35885056,
+    "input_stage": 15920780,
+    "observed_peak": 55128246,
+    "observed_peak_rounded": 57016320
+  }
+}

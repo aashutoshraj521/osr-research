@@ -1,5 +1,31 @@
 # Project status
 
+Updated 2026-12-08 | v1.2 verified on local samples | acquisition awaiting approval
+
+## Implementation and evidence
+
+Approved scope covers storage optimization, correctness, capacity measurement and acquisition preparation. Inspected main, origin, history and the aa4f207 handover after fetch. Commit afa16b7 updates src, configs/production.yaml, configs/METADATA_SCHEMA.json and pipeline tests. This follow-up adds scripts/{regression,measure_storage,inventory_inputs,download_imagenet}.py, tests/test_download.py, configs/annotations.plan.json, docs/storage, docs/DOWNLOADS.md and updates README, record, dataset card, status and changelog. Resolve its commit with git log -1 --diff-filter=A -- scripts/download_imagenet.py.
+
+Using the existing sibling test research Python environment, pinned upstream and both verified checkpoints, ran these commands from the checkout.
+
+| Command | Observed result |
+| --- | --- |
+| python -m unittest discover -s tests -v | 22 passed in 34.886 s. Loopback includes a new process resuming at byte 4,194,304, byte equality, completed-file reuse, pause, retries, changed validators, ignored or invalid ranges, denial, 416 and corruption. |
+| python -u src/build.py --smoke twice | D:/OSR-Datasets/smoke-v1.2, 5 sources, 7 prompts, 3 passed QC, 4 flagged in 40.34 s. Restart reused 7 with zero new in 7.94 s. |
+| python scripts/regression.py | [All seven matched](storage/regression.json), 51 shared fields and one diagnostic replay checked. 49.01% smaller. Historical smoke-v1.1 preserved. |
+| python scripts/measure_storage.py | [128 sources and 206 instances](storage/sample.json), 34,693,891 logical bytes, 55,128,246 observed peak. |
+| python src/build.py --estimate-storage | [Storage assumptions](storage/README.md). About 161.28 GB steady and 359.61 GB incremental peak with replacement validation archive. |
+| python scripts/inventory_inputs.py --help | CLI checked. Real inventory requires official devkit and training XML. |
+| Get-FileHash, Python tarfile and Pillow checks, Get-PSDrive, metadata-only HEAD and Kaggle inspection | [Archive audit](storage/archive_check.json) and [acquisition notes](DOWNLOADS.md). |
+
+## Blockers and next authorized work
+
+Local validation XML archive is complete by count and matches its reference digest. The 80,477 provisional boxes require official label reconciliation. Eight validation JPEG members failed identification and RGB decoding. The archive checksum differs from reference. Preserve originals and obtain a verified replacement or verified repair before production. No training archive, training XML or devkit found. Official server timed out and byte recovery on a live provider remains unverified.
+
+Await researcher approval only for the two small archives in [phase one](DOWNLOADS.md). No new transfer, enrollment or agreement. Inventory candidates, re-estimate storage, then request separate image authorization. Finalize checksums and counts, run smoke and regression with the production configuration, build both datasets, inspect duplicate conflicts and audit outputs. No method decisions pending. No training, new benchmarks or OSR evaluation.
+
+## Historical v1.1 snapshot, superseded by the checks above
+
 Updated 2026-12-07 · Methodology 1.1 · Production construction blocked
 
 ## Approved scope and implementation
