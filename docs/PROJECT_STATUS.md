@@ -2,6 +2,14 @@
 
 Updated 2026-12-08 | v1.2 verified on local samples | required CLS-LOC acquisition authorized
 
+## Acquisition blocked before the first byte
+
+At preparation checkpoint 837d62f and on exit, the verified state is zero downloaded bytes. Automatic approval review blocked detached Start-Process. The [PowerShell run block](DOWNLOADS.md) ran in a session with Python launcher 29272 and worker 14764. The manager exhausted its initial training XML HEAD attempt and four default retries, exiting 1 with URLError. Confirmed both processes absent, status {}, no manifest yet and no partial or completed files. See D:/OSR-Datasets/downloads/logs/20261208-105340.err and .out. No writer remains active.
+
+Separate urllib HEAD checks timed out for the release page and devkit on the official host, including a devkit check on www. DNS resolved and the training connection was observed in SYN_SENT. Hugging Face ILSVRC/imagenet-1k metadata listed 339 entries with no matching archives. A Kaggle listing API probe returned 404. No access restrictions changed. Files changed for this handoff are PROJECT_STATUS.md and CHANGELOG.md. Checks included Get-Process, Get-NetTCPConnection, Test-Path, Get-ChildItem, manager status and git diff --check.
+
+Restore HTTPS access to image-net.org or supply authorized copies of both plan files under D:/OSR-Datasets/downloads/completed. For a network retry repeat the logged block. For local copies verify both reference MD5s and archive structure before offline inventory, since an unrecorded file can still trigger manager HEAD. Verify both entries individually before relying on manager verify. Reconcile labels and counts, update capacity and prove live recovery before large transfers. Original damaged JPEG tar untouched. No image acquisition, production smoke, construction or final audit has run.
+
 ## Acquisition authorization and checkpoint policy
 
 Fetched origin and checked git status -sb and git log -5. Clean main matched 4c94b56. Updated AGENTS.md, README.md, this status, DOWNLOADS.md, CHANGELOG.md and the acquisition paragraph and history in IMPLEMENTATION_RECORD.md. Reviewed with git diff --check. Scientific v1.2 settings and prior verification stand. Both official hostnames timed out on 18-second curl HEAD probes. Get-PSDrive reported 918.80 GiB free on D. Manager status was empty. Follow [download instructions](DOWNLOADS.md) for independent recovery and controls. Resolve checkpoint IDs with git log --oneline -- docs/PROJECT_STATUS.md.

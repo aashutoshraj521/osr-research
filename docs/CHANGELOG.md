@@ -15,3 +15,7 @@ Completed the aa4f207 handover in afa16b7 with a single Arrow contract, packed f
 ## 2026-12-08 - Acquisition authorization
 
 Recorded authorization for required CLS-LOC resources and mandatory incremental GitHub checkpoints for Codex and Antigravity. Preserved v1.2 processing and integrity rules.
+
+## 2026-12-08 - Official host connection failure
+
+The annotation manager exhausted metadata retries before receiving data. Recorded the empty transfer state and recovery instructions. Existing validation inputs remain untouched.
