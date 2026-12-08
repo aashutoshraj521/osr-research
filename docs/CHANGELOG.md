@@ -11,3 +11,7 @@ Added the source-copy and centred foreground pipeline, reproducibility policy, 6
 ## 2026-12-08 - v1.2
 
 Completed the aa4f207 handover in afa16b7 with a single Arrow contract, packed final masks, SQLite recovery, selective archive reads and production checks. Verified seven unchanged RGB and mask pairs. Added regression, capacity measurement, annotation inventory and resumable transfer tools with loopback tests. Recorded eight unreadable validation members and kept production blocked. No dataset acquisition or scientific parameter changes.
+
+## 2026-12-08 - Acquisition authorization
+
+Recorded authorization for required CLS-LOC resources and mandatory incremental GitHub checkpoints for Codex and Antigravity. Preserved v1.2 processing and integrity rules.

@@ -1,8 +1,12 @@
 # Project status
 
-Updated 2026-12-08 | v1.2 verified on local samples | acquisition awaiting approval
+Updated 2026-12-08 | v1.2 verified on local samples | required CLS-LOC acquisition authorized
 
-## Implementation and evidence
+## Acquisition authorization and checkpoint policy
+
+Fetched origin and checked git status -sb and git log -5. Clean main matched 4c94b56. Updated AGENTS.md, README.md, this status, DOWNLOADS.md, CHANGELOG.md and the acquisition paragraph and history in IMPLEMENTATION_RECORD.md. Reviewed with git diff --check. Scientific v1.2 settings and prior verification stand. Both official hostnames timed out on 18-second curl HEAD probes. Get-PSDrive reported 918.80 GiB free on D. Manager status was empty. Follow [download instructions](DOWNLOADS.md) for independent recovery and controls. Resolve checkpoint IDs with git log --oneline -- docs/PROJECT_STATUS.md.
+
+## Prior implementation and evidence at 4c94b56
 
 Approved scope covers storage optimization, correctness, capacity measurement and acquisition preparation. Inspected main, origin, history and the aa4f207 handover after fetch. Commit afa16b7 updates src, configs/production.yaml, configs/METADATA_SCHEMA.json and pipeline tests. This follow-up adds scripts/{regression,measure_storage,inventory_inputs,download_imagenet}.py, tests/test_download.py, configs/annotations.plan.json, docs/storage, docs/DOWNLOADS.md and updates README, record, dataset card, status and changelog. Resolve its commit with git log -1 --diff-filter=A -- scripts/download_imagenet.py.
 
@@ -22,7 +26,7 @@ Using the existing sibling test research Python environment, pinned upstream and
 
 Local validation XML archive is complete by count and matches its reference digest. The 80,477 provisional boxes require official label reconciliation. Eight validation JPEG members failed identification and RGB decoding. The archive checksum differs from reference. Preserve originals and obtain a verified replacement or verified repair before production. No training archive, training XML or devkit found. Official server timed out and byte recovery on a live provider remains unverified.
 
-Await researcher approval only for the two small archives in [phase one](DOWNLOADS.md). No new transfer, enrollment or agreement. Inventory candidates, re-estimate storage, then request separate image authorization. Finalize checksums and counts, run smoke and regression with the production configuration, build both datasets, inspect duplicate conflicts and audit outputs. No method decisions pending. No training, new benchmarks or OSR evaluation.
+Acquire the two [phase one archives](DOWNLOADS.md), inventory candidates, re-estimate storage and proceed directly to verified image acquisition when checks pass. Finalize checksums and counts, run smoke and regression with the production configuration, build both datasets, inspect duplicate conflicts and audit outputs. No method decisions pending. No training, new benchmarks or OSR evaluation.
 
 ## Historical v1.1 snapshot, superseded by the checks above
 
@@ -50,7 +54,7 @@ No new research decision is required for smoke verification. The implementation 
 
 ## Readiness check · 2026-12-07
 
-Dataset downloads are on hold until the researcher explicitly requests them. At 6fa8be1 the signed-in Kaggle Data page listed 2,025,721 files totaling 167.62 GB. It still required joining and accepting rules. No competition enrollment, terms acceptance, transfer or production run occurred. Kaggle lists mapping and solution files. The current loader requires devkit meta.mat and ILSVRC2012_validation_ground_truth.txt, whose inclusion could not be verified.
+The former download hold ended on 2026-12-08. At 6fa8be1 the signed-in Kaggle Data page listed 2,025,721 files totaling 167.62 GB. It still required joining and accepting rules. No competition enrollment, terms acceptance, transfer or production run occurred. Kaggle lists mapping and solution files. The current loader requires devkit meta.mat and ILSVRC2012_validation_ground_truth.txt, whose inclusion could not be verified.
 
 Rechecked with git status, git ls-remote, Get-PSDrive, nvidia-smi, python -m unittest discover -s tests -v and read-only Python tarfile, SQLite and Parquet checks. The validation tar contained 50,000 distinct JPEG stems. All 36,149 local XML stems matched, leaving 13,851 without local XML. This was an inventory check, not a full decode. The configured train images, train XMLs, extracted validation directory and devkit are absent. CUDA and both weight hashes passed. All seven tests passed. Smoke code and config hashes matched. All seven saved instances passed artifact and pixel checks. Master and final tables contained seven unique IDs each, with 60 and 22 columns respectively. Only docs/PROJECT_STATUS.md changed. No methodology change.
 

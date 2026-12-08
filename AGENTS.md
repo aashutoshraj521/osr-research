@@ -134,3 +134,11 @@ After completing an approved task:
 Do not commit credentials, authentication tokens, model weights, ImageNet datasets, virtual environments, caches or unnecessary generated artifacts.
 
 Do not force-push or overwrite unrelated work.
+
+## Mandatory incremental checkpoints for Codex and Antigravity
+
+At every meaningful milestone, save changes, run applicable checks, review the diff, update docs/PROJECT_STATUS.md with measured results, unverified work and exact continuation steps, commit descriptively, push and verify the remote branch against local HEAD. Also checkpoint before long transfers, processing or substantial edits. Never wait for task completion or a quota warning. If synchronization fails, preserve the commit, record the pending push locally and retry safely. Never force-push or overwrite unrelated work.
+
+Checkpoint authorization, transfer preparation, annotation acquisition, reconciliation, image launch and verification, BBox completion, foreground start, significant generation progress and final audit separately as reached. Keep detailed state outside Git. Publish aggregate evidence only. Exclude partials, masks, large binary metadata and sensitive local information.
+
+The researcher authorized all necessary ILSVRC2012 CLS-LOC inputs on 2026-12-08. Proceed annotation-first without further phase approvals. Respect access controls. Never accept terms, enroll or pay on the researcher's behalf. On explicit stop, signal the manager, confirm exit, preserve state and wait for an explicit resume request.

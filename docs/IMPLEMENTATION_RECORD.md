@@ -399,7 +399,7 @@ Store mask_packed as nullable Arrow binary. Use mask_height, mask_width, mask_en
 
 ### Acquisition and persistence
 
-Obtain explicit approval for each acquisition scope before transfer. Respect provider authentication, terms and access restrictions. Inventory original localization XML and official labels before selecting images. Verify trusted checksums, compute local SHA-256, reject unsafe paths and reconcile split counts and identities. Preserve original bytes and archives. Read eligible originals directly from archives where feasible.
+The researcher authorizes acquisition of all necessary ImageNet-1K ILSVRC2012 CLS-LOC inputs, including official annotations, devkit, training images and verified validation replacement or repair. Exclude unrelated variants and the full ImageNet database. Respect provider authentication, terms and access restrictions. Inventory original localization XML and official labels before selecting images. Verify trusted checksums, compute local SHA-256, reject unsafe paths and reconcile split counts and identities. Preserve original bytes and archives. Read eligible originals directly from archives where feasible.
 
 Use a standalone single-writer manager outside the dataset trees with an atomic local manifest, durable partial files, bounded exponential retries and verified completed-file reuse. Recheck local chunks on relaunch. Append only on matching HTTP 206 ranges, total size and stable remote validator. Preserve partials on changed identity, ignored ranges, authorization errors or HTTP 416. Refresh expired links privately. Finalize by atomic rename after integrity checks. Allow whole-file fallback only for approved small resources. Require demonstrated recovery before large transfers. Never record credentials or signed URLs in reports or Git.
 
@@ -432,6 +432,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.2 / 2026-12-08 | Researcher extended acquisition authorization across all required CLS-LOC phases. No scientific change. |
 | 1.2 / 2026-12-08 | Researcher approved compact final masks, in-memory intermediates, unified metadata and persistent annotation-first recovery. Scientific settings unchanged. |
 | 1.1 / 2026-12-07 | Researcher approved permanent BBox copies, centred square black RGB and aligned masks, separate final manifest and seed provenance. |
 | 1.0 / 2026-12-05 | Initial controlled record. User selects C2 + D_adapt as active method; retains original masks and all accepted preprocessing policies. Exact code details transcribed from supplied archive. |

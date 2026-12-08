@@ -28,7 +28,7 @@ Smoke uses five validation images, an audited CSV and local XML. Class indices a
 python src/build.py --smoke --diagnose-instance ID --diagnose-out D:/OSR-Diagnostics
 ~~~
 
-After authorized acquisition and [inventory verification](docs/DOWNLOADS.md), use one external configuration throughout. Production uses official one-based devkit IDs and validation labels.
+Acquisition of required CLS-LOC inputs is authorized across phases. After acquisition and [inventory verification](docs/DOWNLOADS.md), use one external configuration throughout. Production uses official one-based devkit IDs and validation labels.
 
 ~~~powershell
 python src/build.py --config D:/osr.yaml --smoke
