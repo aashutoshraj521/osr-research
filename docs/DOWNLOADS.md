@@ -28,6 +28,33 @@ Checkpoint 1 verified and registered `ILSVRC2012_devkit_t12.tar.gz` (`2,568,145`
 
 When official `image-net.org` HTTPS probes time out, `scripts/download_torrent.py` provides stdlib-only torrent validation, read-only tracker probing (`numwant=0`, zero upload/seeding), and strict-TLS BEP-19 HTTPS web-seed transfer (`archive.org` / `*.archive.org` / `image-net.org` allowlist) with per-32 KiB piece SHA-1 checkpointing and plan-compatible manifest registration (`start`, `status`, `stop`, `recheck`, `verify`).
 
+### Milestone D observed probes & torrent recovery commands (`ILSVRC2012_bbox_train_v2.tar.gz`)
+
+- Bounded `image-net.org` HTTPS probe (`2026-12-08`): DNS resolved (`171.64.68.16`, `64:ff9b::ab40:4410`, 11.11s), `HEAD` timed out (`URLError`, 24.03s).
+- Read-only torrent probe: `info_hash` `28202f4f8dde5c9b26d406f5522f8763713e605b` (`13,329` bytes, `637` pieces at `32,768` bytes); `academictorrents.com` HTTPS tracker reachable; `tracker.opentrackr.org` UDP tracker reachable (`2` seeders); plaintext `http://www.image-net.org/...` web-seed rejected; `archive.org` HTTPS web-seed returned `206` (`bytes 0-0/20861852`).
+- Exercised live recovery sequence (`5/637` pieces paused at `163,840` bytes -> `recheck` verified `5/637` -> resumed to `637/637` pieces):
+
+~~~powershell
+$py = '../test research/.venv/Scripts/python.exe'
+$torrent = 'D:/OSR-Datasets/downloads/torrents/ILSVRC2012_bbox_train_v2.tar.gz-28202f4f8dde5c9b26d406f5522f8763713e605b.torrent'
+$ih = '28202f4f8dde5c9b26d406f5522f8763713e605b'
+
+# Start, pause cooperatively, inspect status, recheck piece SHA-1s, resume to completion, verify
+& $py scripts/download_torrent.py start --plan configs/annotations.plan.json --torrent $torrent --expected-info-hash $ih
+& $py scripts/download_torrent.py stop
+& $py scripts/download_torrent.py status
+& $py scripts/download_torrent.py recheck --plan configs/annotations.plan.json --torrent $torrent --expected-info-hash $ih
+& $py scripts/download_torrent.py start --plan configs/annotations.plan.json --torrent $torrent --expected-info-hash $ih
+& $py scripts/download_torrent.py verify --plan configs/annotations.plan.json --torrent $torrent --expected-info-hash $ih
+
+# Cross-verify via standalone download manager (reuses both local archives with zero redownload)
+& $py scripts/download_imagenet.py verify
+& $py scripts/download_imagenet.py status
+& $py scripts/download_imagenet.py run --plan configs/annotations.plan.json --approved
+~~~
+
+- Verified `ILSVRC2012_bbox_train_v2.tar.gz`: `20,861,852` bytes, MD5 `9271167e2176350e65cfe4e546f14b17`, SHA-256 `395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7`, `545,546` tar members (`544,546` regular XML files, `1,000` WNID directories, `0` unsafe members). Neither `ILSVRC2012_img_val.tar` nor `ILSVRC2012_img_train.tar` has been started.
+
 ## PowerShell acquisition
 
 Run or resume from the checkout in a separate PowerShell 7 terminal. Keep it open until exit. This uses the existing sibling Python 3.12.10 environment. Restore the variables after reboot. For private replacement URLs use Read-Host -MaskInput instead of literal values. The plan requires image-net.org as the starting host. Redirects outside the allowlist stop the command. Never relaunch after a researcher stop until explicitly requested.

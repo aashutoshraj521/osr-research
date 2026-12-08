@@ -1,6 +1,38 @@
 # Project status
 
-Updated 2026-12-08 | Phase 1 Checkpoint 1 | Devkit verified & registered; torrent tooling ready
+Updated 2026-12-08 | Phase 1 Checkpoint 2 | Devkit & training XML verified; ready for inventory
+
+## Phase 1 Checkpoint 2 — Bounded connectivity check & `ILSVRC2012_bbox_train_v2.tar.gz` acquisition
+
+- **Last updated date**: 2026-12-08
+- **Current research phase**: Phase 1 — ILSVRC2012 CLS-LOC acquisition, annotation inventory, and storage reconciliation (Checkpoint 2 complete; full annotation inventory & storage capacity reconciliation next).
+- **Approved tasks**: Bounded HTTPS connectivity check to `image-net.org`; acquisition and live piece-recovery verification of `ILSVRC2012_bbox_train_v2.tar.gz` (`20,861,852` bytes, MD5 `9271167e2176350e65cfe4e546f14b17`); verification of both Phase 1 archives via `download_imagenet.py`; Checkpoint 2 sync ahead of Milestone E inventory.
+- **Completed implementation**:
+  - Executed bounded HTTPS probe to `https://image-net.org/data/ILSVRC/2012/ILSVRC2012_bbox_train_v2.tar.gz`: DNS resolved (`171.64.68.16`, `64:ff9b::ab40:4410`, 11.11s), `HEAD` timed out (`URLError`, 24.03s).
+  - Verified relocated Academic Torrents descriptor (`13,329` bytes, `info_hash` `28202f4f8dde5c9b26d406f5522f8763713e605b`, `637` pieces at `32,768` bytes, `986.55 GB` free on `D:`), read-only tracker availability (`academictorrents.com` HTTPS reachable; `tracker.opentrackr.org` UDP reachable, 2 seeders), and strict-TLS BEP-19 HTTPS `archive.org` Range `206` probe (`bytes 0-0/20861852`, plaintext `http://www.image-net.org/...` web-seed rejected).
+  - Exercised live recovery on `ILSVRC2012_bbox_train_v2.tar.gz` via `scripts/download_torrent.py`: `start` -> cooperative `stop` mid-transfer (`5/637` pieces, `163,840` bytes paused cleanly with exit 0) -> `status` -> `recheck` (`5/637` pieces verified) -> `start` resume to completion (`637/637` pieces verified), atomic promotion to `D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz`, and registration in `D:/OSR-Datasets/downloads/download_manifest.json` (`acquisition_method: torrent_webseed`).
+  - Confirmed `download_imagenet.py verify`, `download_imagenet.py status`, `download_torrent.py verify`, and `download_imagenet.py run --plan configs/annotations.plan.json --approved` all succeed reusing both verified archives with zero redownloads.
+  - Confirmed neither `ILSVRC2012_img_val.tar` nor `ILSVRC2012_img_train.tar` was started, and `../test research/data/ILSVRC2012_img_val.tar` remains untouched.
+- **Files created or modified**:
+  - `docs/PROJECT_STATUS.md`, `docs/DOWNLOADS.md`, `docs/CHANGELOG.md`
+  - External outputs (outside Git): `D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz`, `D:/OSR-Datasets/downloads/partial/ILSVRC2012_bbox_train_v2.tar.gz.torrent_state.json`, `D:/OSR-Datasets/downloads/download_manifest.json`
+- **Commands executed**:
+  - Bounded `image-net.org` DNS + HTTPS `HEAD` probe (12s timeout) and `Get-PSDrive D`
+  - `scripts/download_torrent.py start` + `stop` + `status` + `recheck` + `start` (resume) + `verify`
+  - `scripts/download_imagenet.py verify`, `status`, and `run --plan configs/annotations.plan.json --approved`
+  - `tarfile` member safety check and MD5 / SHA-256 verification on `ILSVRC2012_bbox_train_v2.tar.gz`
+  - `& "..\test research\.venv\Scripts\python.exe" -m unittest discover -s tests -v` and `git diff --check`
+- **Actual measured results**:
+  - `ILSVRC2012_bbox_train_v2.tar.gz`: `20,861,852` bytes, MD5 `9271167e2176350e65cfe4e546f14b17` (matches reference), SHA-256 `395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7`, `637/637` torrent pieces verified, `545,546` tar members (`544,546` regular XML files, `1,000` WNID directories, `0` unsafe members).
+  - `ILSVRC2012_devkit_t12.tar.gz`: `2,568,145` bytes, MD5 `fa75699e90414af021442c21a62c3abf`, SHA-256 `b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953` (reused without redownload).
+  - Full test suite: `Ran 33 tests — OK`.
+- **Software verification status**: Passed (`33/33` unit and acceptance tests passing; `git diff --check` clean).
+- **Known errors and limitations**: Official `image-net.org` endpoint timed out on HTTPS `HEAD`; training XML acquired via strict-TLS BEP-19 `archive.org` web-seed with Academic Torrents piece verification and trusted reference MD5 validation. Existing `../test research/data/ILSVRC2012_img_val.tar` remains damaged and untouched.
+- **Pending implementation tasks**:
+  1. Milestone E (Checkpoint 3): Extract devkit safely outside Git, run complete training + validation annotation inventory via `scripts/inventory_inputs.py`, reconcile `STORAGE_ESTIMATE.json` against `D:` free space (`986.55 GB` / `918.80 GiB`), export path-sanitized aggregate inventory/storage docs to `docs/storage/`, and stop cleanly ahead of large JPEG acquisition.
+- **Research decisions requiring approval**: None (all required ILSVRC2012 CLS-LOC inputs authorized by researcher on 2026-12-08).
+- **Paths to supporting files**: `configs/annotations.plan.json`, `scripts/download_imagenet.py`, `scripts/download_torrent.py`, `docs/DOWNLOADS.md`, `D:/OSR-Datasets/downloads/download_manifest.json`, `D:/OSR-Datasets/downloads/completed/ILSVRC2012_devkit_t12.tar.gz`, `D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz`, `D:/OSR-Datasets/downloads/partial/ILSVRC2012_bbox_train_v2.tar.gz.torrent_state.json`.
+- **Relevant Git commit identifiers**: Checkpoint 1 at `3a2897b` (Checkpoint 2 commit created immediately following this status update).
 
 ## Phase 1 Checkpoint 1 — Acquisition tooling, torrent relocation, and devkit verification
 
