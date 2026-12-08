@@ -1,0 +1,32 @@
+{
+  "sha256": {
+    "devkit_archive": "b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953",
+    "meta.mat": "e159ee2fe4bcc4d03e7429e7ff35e6ec553b2a901018b559f400a2b0ae117a30",
+    "ILSVRC2012_validation_ground_truth.txt": "88d44095bd81cb785618db8e72eeb025fa1f646adf359d9b0efbf625244e0df3",
+    "train_xml": "395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7",
+    "validation_xml": "994500634aefcd26e188b5d0cb10e062e954abef4edaa263dfbdae9c0f785257"
+  },
+  "official_class_count": 1000,
+  "validation_ground_truth_count": 50000,
+  "train_xml_count": 544546,
+  "train_candidate_eligible_images": 523966,
+  "train_candidate_excluded_images": 20580,
+  "train_candidate_valid_boxes": 593173,
+  "train_candidate_rejected_objects": 21439,
+  "train_candidate_mismatched_label_objects": 21439,
+  "train_candidate_invalid_box_objects": 0,
+  "train_exclusion_reasons": {
+    "NO_VALID_TARGET": 19956,
+    "XML_ID_MISMATCH": 624
+  },
+  "train_represented_wnids": 1000,
+  "validation_xml_count": 50000,
+  "val_candidate_eligible_images": 50000,
+  "val_candidate_excluded_images": 0,
+  "val_candidate_valid_boxes": 80477,
+  "val_candidate_rejected_objects": 0,
+  "val_candidate_mismatched_label_objects": 0,
+  "val_candidate_invalid_box_objects": 0,
+  "val_exclusion_reasons": {},
+  "val_represented_wnids": 1000
+}

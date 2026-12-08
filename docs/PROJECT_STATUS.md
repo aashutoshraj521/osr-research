@@ -1,6 +1,47 @@
 # Project status
 
-Updated 2026-12-08 | Phase 1 Checkpoint 2 | Devkit & training XML verified; ready for inventory
+Updated 2026-12-08 | Phase 1 Checkpoint 3 | Phase 1 complete (inventory & capacity reconciled; stopped cleanly ahead of large JPEG acquisition)
+
+## Phase 1 Checkpoint 3 — Complete Annotation Inventory, Storage Capacity Reconciliation, & Clean Phase 1 Stop
+
+- **Last updated date**: 2026-12-08
+- **Current research phase**: Phase 1 — ILSVRC2012 CLS-LOC acquisition, annotation inventory, and storage reconciliation (Checkpoint 3 / Phase 1 complete; stopped cleanly ahead of large JPEG transfers).
+- **Approved tasks**: Create external Phase 1 config `D:/osr_phase1.yaml`; run complete offline annotation inventory via `scripts/inventory_inputs.py` (safe devkit extraction, 1,000-WNID / 50,000-validation reconciliation, train & validation XML inventory, 1,000-class CSV); run storage capacity reconciliation via `src/build.py --estimate-storage`; export sanitized aggregate artifacts to `docs/storage/`; update status/docs; verify full test suite and Phase 1 stop boundary; commit and push Checkpoint 3.
+- **Completed implementation**:
+  - Created external config `D:/osr_phase1.yaml` outside Git preserving all `configs/production.yaml` methodology/schema defaults with Phase 1 paths (`destination: D:/OSR-Datasets`, `devkit: D:/OSR-Datasets/devkit/data`, `devkit_archive`, `train_xml`, `validation_xml`, `validation_archive_requires_replacement: true`, `download_root`).
+  - Executed `scripts/inventory_inputs.py --config D:/osr_phase1.yaml --aggregate-out D:/OSR-Datasets/inventory/aggregate`: safely extracted `meta.mat` and `ILSVRC2012_validation_ground_truth.txt` into `D:/OSR-Datasets/devkit/data`, verified `1,000` official WNIDs (`1..1000`) and `50,000` ordered validation labels (`ILSVRC2012_val_00000001`..`ILSVRC2012_val_00050000`), inventoried all `544,546` training XMLs and `50,000` validation XMLs, and generated `train.json`, `validation.json`, `candidates.json`, `class_distribution.csv`, and aggregate outputs outside Git.
+  - Executed `src/build.py --config D:/osr_phase1.yaml --estimate-storage --inventory D:/OSR-Datasets/inventory/candidates.json --estimate-out D:/OSR-Datasets/inventory/STORAGE_ESTIMATE.json` and reconciled itemized retained storage and peak simultaneous disk usage against `D:` free space (`986.52 GB` / `918.77 GiB`).
+  - Confirmed `D:/OSR-Datasets/smoke-v1.2/ImageNet-Instance-Foreground/reports/STORAGE_ESTIMATE.json` remained completely untouched (`11,087` bytes, SHA-256 `37A71898D1996B4D89EFE23D5C6859974C4C331653A6746E7F7F4688F9679ED2`).
+  - Exported path-sanitized aggregate files (`docs/storage/STORAGE_ESTIMATE.json`, `docs/storage/candidates_summary.json`, `docs/storage/class_distribution.csv`) without sample-level IDs, user-home paths, or credentials, and updated `docs/storage/README.md`, `docs/PROJECT_STATUS.md`, `docs/DOWNLOADS.md`, and `docs/CHANGELOG.md`.
+  - Verified Phase 1 stop boundary: `../test research/data/ILSVRC2012_img_val.tar` (`6,744,924,160` bytes, mtime `2026-12-04T04:45:07Z`) untouched, `ILSVRC2012_img_train.tar` not downloaded/started, and no `ImageNet-BBox`/`ImageNet-Instance-Foreground` construction or training started.
+- **Files created or modified**:
+  - `docs/storage/STORAGE_ESTIMATE.json` (new, path-sanitized aggregate)
+  - `docs/storage/candidates_summary.json` (new, aggregate-only, no sample-level IDs)
+  - `docs/storage/class_distribution.csv` (new, 1,000-class aggregate counts)
+  - `docs/storage/README.md`, `docs/PROJECT_STATUS.md`, `docs/DOWNLOADS.md`, `docs/CHANGELOG.md`
+  - External outputs (outside Git): `D:/osr_phase1.yaml`, `D:/OSR-Datasets/devkit/data/{meta.mat,ILSVRC2012_validation_ground_truth.txt}`, `D:/OSR-Datasets/inventory/{train.json,validation.json,candidates.json,class_distribution.csv,STORAGE_ESTIMATE.json,aggregate/candidates_summary.json,aggregate/class_distribution.csv}`
+- **Commands executed**:
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/inventory_inputs.py --config D:/osr_phase1.yaml --aggregate-out D:/OSR-Datasets/inventory/aggregate`
+  - `& "..\test research\.venv\Scripts\python.exe" src/build.py --config D:/osr_phase1.yaml --estimate-storage --inventory D:/OSR-Datasets/inventory/candidates.json --estimate-out D:/OSR-Datasets/inventory/STORAGE_ESTIMATE.json`
+  - `Get-PSDrive D`, `Get-Item` / `Get-FileHash` on `smoke-v1.2` `STORAGE_ESTIMATE.json` and `ILSVRC2012_img_val.tar`
+  - `& "..\test research\.venv\Scripts\python.exe" -m unittest discover -s tests -v` and `git diff --check`
+- **Actual measured results**:
+  - **Official metadata**: `1,000` WNIDs (`1..1000`, all `n\d{8}`, `1,000/1,000` represented in both train and validation); `50,000` validation ground-truth labels (`ILSVRC2012_val_00000001`..`ILSVRC2012_val_00050000`). SHA-256: `meta.mat` `e159ee2fe4bcc4d03e7429e7ff35e6ec553b2a901018b559f400a2b0ae117a30`, `ILSVRC2012_validation_ground_truth.txt` `88d44095bd81cb785618db8e72eeb025fa1f646adf359d9b0efbf625244e0df3`.
+  - **Train XML (`ILSVRC2012_bbox_train_v2.tar.gz`)**: `544,546` total XMLs -> `523,966` candidate eligible images, `20,580` excluded (`19,956` `NO_VALID_TARGET`, `624` `XML_ID_MISMATCH`), `593,173` valid candidate boxes (`1.13208`/image), `21,439` rejected objects (`21,439` mismatched labels, `0` invalid boxes).
+  - **Validation XML (`ILSVRC2012_bbox_val_v3.tgz`)**: `50,000` total XMLs -> `50,000` candidate eligible images, `0` excluded, `80,477` valid candidate boxes (`1.60954`/image), `0` rejected objects.
+  - **Combined candidate baseline**: `573,966` candidate eligible sources, `673,650` valid candidate boxes (`1.17368` boxes/source).
+  - **Storage capacity reconciliation (`D:` free space = `986,521,346,048` B / `986.52 GB` / `918.77 GiB`)**:
+    - Final steady-state permanent storage (`ImageNet-BBox` + `ImageNet-Instance-Foreground` + compacted SQLite + NTFS overhead): `135,968,354,513` B (`135.97 GB` / `126.63 GiB`, `91.89%` saved vs v1.1 `1.68 TB`).
+    - Peak simultaneous disk usage (`low_localized.streaming_classwise`, including `154,642,401,280` B required downloads for `ILSVRC2012_img_train.tar` + replacement `ILSVRC2012_img_val.tar`, `2,100,000,000` B streaming temp, `12,358,315,241` B SQLite transient, `20,395,253,177` B 15% safety): `325,464,324,211` B (`325.46 GB` / `303.11 GiB`), leaving `661.06 GB` (`615.66 GiB`) free margin on `D:`. Full extraction peak: `478.46 GB`; all-image stress streaming peak: `610.90 GB` (all fit on `D:`).
+- **Software verification status**: Passed (`33/33` unit and acceptance tests passed in `88.917s` via `unittest discover -s tests -v`; `git diff --check` clean).
+- **Known errors and limitations**: Official `image-net.org` endpoints timed out on HTTPS `HEAD` during Phase 1; training XML was acquired via strict-TLS BEP-19 `archive.org` web-seed fallback. Candidate eligibility reflects XML syntax, WNID membership, and raw box ordering only; final eligibility requires JPEG decoding, EXIF frame validation, and coordinate projection in Phase 2. Existing `../test research/data/ILSVRC2012_img_val.tar` remains damaged and untouched.
+- **Pending implementation tasks (Phase 2 continuation steps)**:
+  1. Acquire verified `ILSVRC2012_img_train.tar` (`147,897,477,120` bytes, MD5 `1d675b47d978889d74fa0da5fadfb00e`) and verified replacement `ILSVRC2012_img_val.tar` (`6,744,924,160` bytes, MD5 `29b22e2961454d5413ddabcf34fc5622`) via `scripts/download_imagenet.py` / `scripts/download_torrent.py` under `D:/OSR-Datasets/downloads/`.
+  2. Run `scripts/inventory_inputs.py --config D:/osr_phase1.yaml --finalize` after setting `train_archive`, `validation_archive`, `train_expected_xml: 544546`, and `validation_expected_xml: 50000` to generate `D:/OSR-Datasets/inventory/verified.json`.
+  3. Set `verified_inventory: D:/OSR-Datasets/inventory/verified.json`, run `src/build.py --smoke` + `scripts/regression.py` against the current config/code, and then launch full `src/build.py --config D:/osr_phase1.yaml` production construction and final audit.
+- **Research decisions requiring approval**: None (all required ILSVRC2012 CLS-LOC inputs authorized by researcher on 2026-12-08; scientific methodology v1.2 unchanged).
+- **Paths to supporting files**: `docs/storage/STORAGE_ESTIMATE.json`, `docs/storage/candidates_summary.json`, `docs/storage/class_distribution.csv`, `docs/storage/README.md`, `docs/DOWNLOADS.md`, `D:/osr_phase1.yaml`, `D:/OSR-Datasets/inventory/{candidates.json,class_distribution.csv,STORAGE_ESTIMATE.json}`, `D:/OSR-Datasets/devkit/data/{meta.mat,ILSVRC2012_validation_ground_truth.txt}`.
+- **Relevant Git commit identifiers**: Checkpoint 2 at `cd4011f` (Checkpoint 3 commit created immediately following verification).
 
 ## Phase 1 Checkpoint 2 — Bounded connectivity check & `ILSVRC2012_bbox_train_v2.tar.gz` acquisition
 

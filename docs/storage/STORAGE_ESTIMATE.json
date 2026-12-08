@@ -1,0 +1,235 @@
+{
+  "schema_version": "1.2.0",
+  "measurement_source": "stratified_validation_sample",
+  "smoke": false,
+  "primary_scenario": "low_localized.streaming_classwise",
+  "destination": "D:\\OSR-Datasets",
+  "disk_probe_path": "D:\\OSR-Datasets",
+  "available_disk_bytes": 986521346048,
+  "fits_on_destination": true,
+  "components": {
+    "existing_source_data_bytes": 7862603701,
+    "required_downloads_bytes": 154642401280,
+    "eligible_source_images_bytes": 71032512047,
+    "xml_annotations_bytes": 358006808,
+    "final_rgb_pngs_bytes": 48869733231,
+    "compressed_final_mask_metadata_bytes": 571575674,
+    "other_metadata_qc_records_bytes": 7441627889,
+    "temporary_processing_extraction_bytes": 2100000000,
+    "resume_db_and_filesystem_overhead_bytes": 20053214105,
+    "safety_allowance_bytes": 20395253177
+  },
+  "steady_state_permanent_bytes": 135968354513,
+  "peak_simultaneous_disk_bytes": 325464324211,
+  "peak_total_across_volumes_bytes": 333326927912,
+  "streaming_vs_full_extraction": {
+    "streaming_classwise_temp_bytes": 2100000000,
+    "full_extraction_temp_bytes": 155100000000,
+    "low_localized_peak_streaming_bytes": 325464324211,
+    "low_localized_peak_full_bytes": 478464324211,
+    "high_upper_bound_peak_streaming_bytes": 610899024846,
+    "high_upper_bound_peak_full_bytes": 763899024846,
+    "low_localized_fits_streaming": true,
+    "low_localized_fits_full": true,
+    "high_upper_bound_fits_streaming": true,
+    "high_upper_bound_fits_full": true
+  },
+  "uncertainty_bounds": {
+    "validation_annotations_measured": true,
+    "validation_candidate_eligible_images": 50000,
+    "validation_candidate_valid_boxes": 80477,
+    "train_annotations_measured": true,
+    "train_candidate_valid_boxes": 593173,
+    "train_annotations_present_locally": true,
+    "low_localized_sources": 573966,
+    "low_localized_instances": 673650,
+    "high_upper_bound_sources": 1331167,
+    "high_upper_bound_instances": 2142567,
+    "sample_confidence_intervals": null,
+    "notes": "Candidate counts measured from complete train (523,966 sources, 593,173 valid boxes) and validation (50,000 sources, 80,477 valid boxes) XML inventories; final eligibility still requires JPEG decode and EXIF/coordinate verification, while stress case uses full 1,331,167 ILSVRC2012 images."
+  },
+  "scenarios": {
+    "low_localized": {
+      "description": "523,966 annotated train (593,173 boxes, 1.13208/image) + 50,000 val sources (80,477 boxes, 1.60954/image) = 573,966 sources, 673,650 boxes (1.17368/image) from measured train + validation XML inventory",
+      "smoke_density_instances": 803552,
+      "streaming_classwise": {
+        "eligible_sources": 573966,
+        "extracted_instances": 673650,
+        "components": {
+          "existing_source_data_bytes": 7862603701,
+          "required_downloads_bytes": 154642401280,
+          "eligible_source_images_bytes": 71032512047,
+          "xml_annotations_bytes": 358006808,
+          "final_rgb_pngs_bytes": 48869733231,
+          "compressed_final_mask_metadata_bytes": 571575674,
+          "other_metadata_qc_records_bytes": 7441627889,
+          "temporary_processing_extraction_bytes": 2100000000,
+          "resume_db_and_filesystem_overhead_bytes": 20053214105,
+          "safety_allowance_bytes": 20395253177
+        },
+        "steady_state_permanent_bytes": 135968354513,
+        "peak_simultaneous_disk_bytes": 325464324211,
+        "peak_total_across_volumes_bytes": 333326927912,
+        "fits_on_destination": true,
+        "detail": {
+          "steady_state_sqlite_bytes": 2098891440,
+          "transient_mask_blob_delta_bytes": 10259423801,
+          "sqlite_vacuum_transient_extra_bytes": 2098891440,
+          "ntfs_mft_bytes": 1865335808,
+          "ntfs_cluster_slack_bytes": 3730671616,
+          "estimated_permanent_file_count": 1821617,
+          "existing_source_data_on_destination_bytes": 23429997
+        }
+      },
+      "full_extraction": {
+        "eligible_sources": 573966,
+        "extracted_instances": 673650,
+        "components": {
+          "existing_source_data_bytes": 7862603701,
+          "required_downloads_bytes": 154642401280,
+          "eligible_source_images_bytes": 71032512047,
+          "xml_annotations_bytes": 358006808,
+          "final_rgb_pngs_bytes": 48869733231,
+          "compressed_final_mask_metadata_bytes": 571575674,
+          "other_metadata_qc_records_bytes": 7441627889,
+          "temporary_processing_extraction_bytes": 155100000000,
+          "resume_db_and_filesystem_overhead_bytes": 20053214105,
+          "safety_allowance_bytes": 20395253177
+        },
+        "steady_state_permanent_bytes": 135968354513,
+        "peak_simultaneous_disk_bytes": 478464324211,
+        "peak_total_across_volumes_bytes": 486326927912,
+        "fits_on_destination": true,
+        "detail": {
+          "steady_state_sqlite_bytes": 2098891440,
+          "transient_mask_blob_delta_bytes": 10259423801,
+          "sqlite_vacuum_transient_extra_bytes": 2098891440,
+          "ntfs_mft_bytes": 1865335808,
+          "ntfs_cluster_slack_bytes": 3730671616,
+          "estimated_permanent_file_count": 1821617,
+          "existing_source_data_on_destination_bytes": 23429997
+        }
+      }
+    },
+    "high_upper_bound": {
+      "description": "1,281,167 train + 50,000 val sources (1,331,167 total); stress case only (1.60954 boxes/source)",
+      "smoke_density_instances": 1863634,
+      "streaming_classwise": {
+        "eligible_sources": 1331167,
+        "extracted_instances": 2142567,
+        "components": {
+          "existing_source_data_bytes": 7862603701,
+          "required_downloads_bytes": 154642401280,
+          "eligible_source_images_bytes": 164741702407,
+          "xml_annotations_bytes": 830305017,
+          "final_rgb_pngs_bytes": 155431867764,
+          "compressed_final_mask_metadata_bytes": 1817916095,
+          "other_metadata_qc_records_bytes": 17257827847,
+          "temporary_processing_extraction_bytes": 2100000000,
+          "resume_db_and_filesystem_overhead_bytes": 59911895896,
+          "safety_allowance_bytes": 54165108540
+        },
+        "steady_state_permanent_bytes": 361100723602,
+        "peak_simultaneous_disk_bytes": 610899024846,
+        "peak_total_across_volumes_bytes": 618761628547,
+        "fits_on_destination": true,
+        "detail": {
+          "steady_state_sqlite_bytes": 6260341080,
+          "transient_mask_blob_delta_bytes": 32630450344,
+          "sqlite_vacuum_transient_extra_bytes": 6260341080,
+          "ntfs_mft_bytes": 4920254464,
+          "ntfs_cluster_slack_bytes": 9840508928,
+          "estimated_permanent_file_count": 4804936,
+          "existing_source_data_on_destination_bytes": 23429997
+        }
+      },
+      "full_extraction": {
+        "eligible_sources": 1331167,
+        "extracted_instances": 2142567,
+        "components": {
+          "existing_source_data_bytes": 7862603701,
+          "required_downloads_bytes": 154642401280,
+          "eligible_source_images_bytes": 164741702407,
+          "xml_annotations_bytes": 830305017,
+          "final_rgb_pngs_bytes": 155431867764,
+          "compressed_final_mask_metadata_bytes": 1817916095,
+          "other_metadata_qc_records_bytes": 17257827847,
+          "temporary_processing_extraction_bytes": 155100000000,
+          "resume_db_and_filesystem_overhead_bytes": 59911895896,
+          "safety_allowance_bytes": 54165108540
+        },
+        "steady_state_permanent_bytes": 361100723602,
+        "peak_simultaneous_disk_bytes": 763899024846,
+        "peak_total_across_volumes_bytes": 771761628547,
+        "fits_on_destination": true,
+        "detail": {
+          "steady_state_sqlite_bytes": 6260341080,
+          "transient_mask_blob_delta_bytes": 32630450344,
+          "sqlite_vacuum_transient_extra_bytes": 6260341080,
+          "ntfs_mft_bytes": 4920254464,
+          "ntfs_cluster_slack_bytes": 9840508928,
+          "estimated_permanent_file_count": 4804936,
+          "existing_source_data_on_destination_bytes": 23429997
+        }
+      }
+    }
+  },
+  "existing_local_inventory": {
+    "val_tar": "<user_home>\\Desktop\\test research\\data\\ILSVRC2012_img_val.tar",
+    "val_tar_bytes": 6744924160,
+    "val_tgz": "<user_home>\\Desktop\\test research\\data\\ILSVRC2012_bbox_val_v3.tgz",
+    "val_tgz_bytes": 2221290,
+    "train_bbox": "D:\\OSR-Datasets\\downloads\\completed\\ILSVRC2012_bbox_train_v2.tar.gz",
+    "train_bbox_bytes": 20861852,
+    "devkit_archive": "D:\\OSR-Datasets\\downloads\\completed\\ILSVRC2012_devkit_t12.tar.gz",
+    "devkit_archive_bytes": 2568145,
+    "extracted_val_xml_dir": null,
+    "extracted_val_xml_count": 0,
+    "extracted_val_xml_bytes": 0,
+    "extracted_val_img_dir": "<user_home>\\Desktop\\test research\\data\\imagenet_val_imgs",
+    "extracted_val_img_count": 7961,
+    "extracted_val_img_bytes": 1092028254,
+    "shared_checkpoints_bytes": {
+      "sam2.1_hq_hiera_large.pt": 898844313,
+      "vit_giant_patch14_dinov2.safetensors": 4545971222
+    },
+    "shared_checkpoints_total_bytes": 5444815535,
+    "missing_selective_downloads": {
+      "ILSVRC2012_img_train.tar": 147897477120,
+      "ILSVRC2012_img_val.tar": 6744924160
+    },
+    "smoke_v1_1_detected": true,
+    "smoke_v1_2_detected": true
+  },
+  "rates": {
+    "bytes_per_jpeg": 123757.3515625,
+    "bytes_per_xml": 623.7421875,
+    "bytes_per_final_rgb_png": 72544.69417475729,
+    "bytes_per_final_mask_row": 848.4757281553398,
+    "bytes_per_mask_blob": 12183.684466019418,
+    "fixed_per_run_bytes": 849252,
+    "linear_qc_per_source": 12963.796875,
+    "linear_qc_per_instance": 0.0
+  },
+  "reduction_vs_v1_1": {
+    "v1_1_naive_projection_bytes": 1675587159328,
+    "v1_1_projected_low_bytes": 375541294849,
+    "v1_1_projected_high_bytes": 1123070702161,
+    "v1_2_low_localized_steady_state_bytes": 135968354513,
+    "v1_2_high_upper_bound_steady_state_bytes": 361100723602,
+    "savings_low_vs_v1_1_naive_bytes": 1539618804815,
+    "savings_low_vs_v1_1_naive_pct": 91.89,
+    "savings_high_vs_v1_1_naive_bytes": 1314486435726,
+    "savings_high_vs_v1_1_naive_pct": 78.45,
+    "savings_low_vs_v1_1_projected_bytes": 239572940336,
+    "savings_low_vs_v1_1_projected_pct": 63.79,
+    "savings_high_vs_v1_1_projected_bytes": 761969978559,
+    "savings_high_vs_v1_1_projected_pct": 67.85,
+    "smoke_measured_comparison": {
+      "smoke_v1_1_bytes": 5034939,
+      "smoke_v1_2_bytes": 2567226,
+      "bytes_saved": 2467713,
+      "reduction_pct": 49.01
+    }
+  }
+}

@@ -22,7 +22,41 @@
 
 Peak samples every 150 ms can miss short spikes. Cluster rounding estimates allocation and excludes filesystem internals. Raw packed masks occupied 2,509,839 bytes before Parquet compression. Peak rows are overlapping observations.
 
-## Production scenarios
+## Reconciled Phase 1 annotation inventory & production storage capacity (8 December 2026)
+
+Complete offline annotation inventory ([candidates summary](candidates_summary.json), [1,000-class distribution](class_distribution.csv), [storage estimate](STORAGE_ESTIMATE.json)) replaced the earlier `544,546 * 1.60954` provisional training proxy with exact counts measured across all official ILSVRC2012 CLS-LOC XMLs and devkit metadata:
+
+| Split | Total XMLs | Candidate eligible images | Excluded images | Valid candidate boxes | Boxes / eligible image | Rejected objects | Represented WNIDs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Train (`ILSVRC2012_bbox_train_v2.tar.gz`) | 544,546 | 523,966 | 20,580 (`19,956` `NO_VALID_TARGET`, `624` `XML_ID_MISMATCH`) | 593,173 | 1.13208 | 21,439 (`21,439` mismatched labels, `0` invalid boxes) | 1,000 / 1,000 |
+| Validation (`ILSVRC2012_bbox_val_v3.tgz`) | 50,000 | 50,000 | 0 | 80,477 | 1.60954 | 0 | 1,000 / 1,000 |
+| **Combined baseline** | **594,546** | **573,966** | **20,580** | **673,650** | **1.17368** | **21,439** | **1,000 / 1,000** |
+
+Devkit verification confirmed `1,000` unique WNIDs (`1..1000`) in `meta.mat` and `50,000` ordered 1-based class IDs (`ILSVRC2012_val_00000001`..`ILSVRC2012_val_00050000`) in `ILSVRC2012_validation_ground_truth.txt`. Final source eligibility still requires JPEG decoding, EXIF orientation checks, and coordinate projection during Phase 2 construction.
+
+### Itemized retained storage & peak simultaneous disk usage (`low_localized.streaming_classwise`)
+
+Using the 128-source / 206-instance empirical rates from [sample.json](sample.json) and the reconciled `573,966` source / `673,650` box counts (decimal GB / binary GiB; `D:` free space measured at `986,521,346,048` bytes = `986.52 GB` / `918.77 GiB`):
+
+| Category | Bytes | Decimal GB | Role |
+| --- | ---: | ---: | --- |
+| Eligible source JPEGs (`ImageNet-BBox`) | 71,032,512,047 | 71.03 GB | Retained |
+| XML annotations (`ImageNet-BBox`) | 358,006,808 | 0.36 GB | Retained |
+| Centred final RGB PNGs (`ImageNet-Instance-Foreground`) | 48,869,733,231 | 48.87 GB | Retained |
+| Bit-packed Zstd Parquet mask column (`metadata.parquet`) | 571,575,674 | 0.57 GB | Retained |
+| Other metadata, Parquet manifests, & QC records | 7,441,627,889 | 7.44 GB | Retained |
+| Compacted `state.sqlite` + NTFS MFT & cluster slack | 7,694,898,864 | 7.69 GB | Retained (`2,098,891,440` + `1,865,335,808` + `3,730,671,616`) |
+| **Final steady-state permanent storage** | **135,968,354,513** | **135.97 GB** | **126.63 GiB** (`91.89%` saved vs v1.1 `1.68 TB` naive) |
+| Required new image downloads (`img_train` + replacement `img_val`) | 154,642,401,280 | 154.64 GB | Transient archive staging (`147,897,477,120` + `6,744,924,160`) |
+| Classwise streaming extraction buffer | 2,100,000,000 | 2.10 GB | Transient (`155.10 GB` if full unpacking) |
+| Transient SQLite mask BLOBs & `VACUUM` overhead | 12,358,315,241 | 12.36 GB | Transient (`10,259,423,801` + `2,098,891,440`) |
+| 15% safety allowance | 20,395,253,177 | 20.40 GB | Buffer |
+| **Peak simultaneous disk usage on `D:` (streaming)** | **325,464,324,211** | **325.46 GB** | **303.11 GiB** (fits `D:` with `661.06 GB` / `615.66 GiB` margin) |
+
+- Existing local inputs across volumes total `7,862,603,701` bytes (`23,429,997` bytes already on `D:` for `ILSVRC2012_devkit_t12.tar.gz` and `ILSVRC2012_bbox_train_v2.tar.gz`, plus `7,839,173,704` bytes on the sibling drive for the damaged validation tar, `ILSVRC2012_bbox_val_v3.tgz`, and `7,961` cached validation JPEGs). Peak total across volumes is `333,326,927,912` bytes (`333.33 GB`).
+- Sensitivity scenarios also fit on `D:`: full extraction of `low_localized` peaks at `478,464,324,211` bytes (`478.46 GB`); the all-`1,331,167`-image `high_upper_bound` stress case requires `361,100,723,602` bytes (`361.10 GB`) steady-state, `610,899,024,846` bytes (`610.90 GB`) streaming peak, or `763,899,024,846` bytes (`763.90 GB`) full-extraction peak.
+
+### Superseded provisional estimate (pre-inventory, 8 December 2026)
 
 Decimal GB. Validation XML provisionally gives 50,000 sources and 80,477 boxes using XML labels. Training annotations are absent. The reference scenario assumes 544,546 training sources and validation density of 1.60954 boxes per image. Training class mix, JPEG size, occupancy, duplicate rates and review volume can differ. This single systematic sample supplies no population confidence interval.
 

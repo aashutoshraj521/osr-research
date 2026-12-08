@@ -55,6 +55,14 @@ $ih = '28202f4f8dde5c9b26d406f5522f8763713e605b'
 
 - Verified `ILSVRC2012_bbox_train_v2.tar.gz`: `20,861,852` bytes, MD5 `9271167e2176350e65cfe4e546f14b17`, SHA-256 `395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7`, `545,546` tar members (`544,546` regular XML files, `1,000` WNID directories, `0` unsafe members). Neither `ILSVRC2012_img_val.tar` nor `ILSVRC2012_img_train.tar` has been started.
 
+### Milestone E observed offline inventory & capacity reconciliation (`2026-12-08`)
+
+- Safe devkit extraction & official label verification (`D:/OSR-Datasets/devkit/data`): `meta.mat` (`1,000` WNIDs, IDs `1..1000`, SHA-256 `e159ee2fe4bcc4d03e7429e7ff35e6ec553b2a901018b559f400a2b0ae117a30`) and `ILSVRC2012_validation_ground_truth.txt` (`50,000` ordered IDs, SHA-256 `88d44095bd81cb785618db8e72eeb025fa1f646adf359d9b0efbf625244e0df3`).
+- Complete XML inventory (`scripts/inventory_inputs.py --config D:/osr_phase1.yaml --aggregate-out D:/OSR-Datasets/inventory/aggregate`):
+  - Train: `544,546` XMLs -> `523,966` candidate eligible images (`1,000/1,000` WNIDs), `593,173` valid boxes, `20,580` excluded images (`19,956` `NO_VALID_TARGET`, `624` `XML_ID_MISMATCH`), `21,439` mismatched-label objects, `0` invalid-box objects.
+  - Validation: `50,000` XMLs -> `50,000` candidate eligible images (`1,000/1,000` WNIDs), `80,477` valid boxes, `0` excluded, `0` rejected objects.
+- Reconciled capacity (`src/build.py --config D:/osr_phase1.yaml --estimate-storage --inventory D:/OSR-Datasets/inventory/candidates.json --estimate-out D:/OSR-Datasets/inventory/STORAGE_ESTIMATE.json`): `135.97 GB` (`135,968,354,513` B) final steady-state permanent storage and `325.46 GB` (`325,464,324,211` B) streaming peak on `D:` (including `154.64 GB` for `ILSVRC2012_img_train.tar` + replacement `ILSVRC2012_img_val.tar`), fitting comfortably within `986.52 GB` (`986,521,346,048` B) free on `D:`. Phase 1 stopped cleanly ahead of large JPEG acquisition.
+
 ## PowerShell acquisition
 
 Run or resume from the checkout in a separate PowerShell 7 terminal. Keep it open until exit. This uses the existing sibling Python 3.12.10 environment. Restore the variables after reboot. For private replacement URLs use Read-Host -MaskInput instead of literal values. The plan requires image-net.org as the starting host. Redirects outside the allowlist stop the command. Never relaunch after a researcher stop until explicitly requested.
