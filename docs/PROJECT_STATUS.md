@@ -6,6 +6,10 @@ Updated 2026-12-08 | v1.2 verified on local samples | required CLS-LOC acquisiti
 
 Fetched origin and checked git status -sb and git log -5. Clean main matched 4c94b56. Updated AGENTS.md, README.md, this status, DOWNLOADS.md, CHANGELOG.md and the acquisition paragraph and history in IMPLEMENTATION_RECORD.md. Reviewed with git diff --check. Scientific v1.2 settings and prior verification stand. Both official hostnames timed out on 18-second curl HEAD probes. Get-PSDrive reported 918.80 GiB free on D. Manager status was empty. Follow [download instructions](DOWNLOADS.md) for independent recovery and controls. Resolve checkpoint IDs with git log --oneline -- docs/PROJECT_STATUS.md.
 
+## Transfer preparation after 4068fab
+
+Verified the policy push with git ls-remote origin refs/heads/main. Reviewed scripts/download_imagenet.py and scripts/inventory_inputs.py. Python 3.12.10 plan assertions passed for two distinct official-host entries, 16-byte MD5 values and a combined 29,000,000-byte cap. Get-FileHash -Algorithm MD5 reconfirmed f4cd18b5ea29fe6bbea62ec9c20d80f0 on the existing validation XML. Reuse prior loopback evidence below. No provider range proof yet. Updated this status and [exact PowerShell commands](DOWNLOADS.md). Run git diff --check before commit.
+
 ## Prior implementation and evidence at 4c94b56
 
 Approved scope covers storage optimization, correctness, capacity measurement and acquisition preparation. Inspected main, origin, history and the aa4f207 handover after fetch. Commit afa16b7 updates src, configs/production.yaml, configs/METADATA_SCHEMA.json and pipeline tests. This follow-up adds scripts/{regression,measure_storage,inventory_inputs,download_imagenet}.py, tests/test_download.py, configs/annotations.plan.json, docs/storage, docs/DOWNLOADS.md and updates README, record, dataset card, status and changelog. Resolve its commit with git log -1 --diff-filter=A -- scripts/download_imagenet.py.

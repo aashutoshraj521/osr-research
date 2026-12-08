@@ -15,26 +15,29 @@ Official host metadata probes timed out on 8 December 2026. Live Range and valid
 
 ## PowerShell acquisition
 
-Run in a separate PowerShell 7 terminal from the repository with Python 3.12. Use actual authorized HTTPS archive URLs on image-net.org, without embedded credentials. Input is masked to keep URLs out of command history. Restore these environment variables after reboot or expiration. A redirect to an unapproved host stops the command.
+Run or resume from the checkout in a separate PowerShell 7 terminal. Keep it open until exit. This uses the existing sibling Python 3.12.10 environment. Restore the variables after reboot. For private replacement URLs use Read-Host -MaskInput instead of literal values. The plan requires image-net.org as the starting host. Redirects outside the allowlist stop the command. Never relaunch after a researcher stop until explicitly requested.
 
 ~~~powershell
-$env:OSR_TRAIN_XML_URL = Read-Host 'Authorized training annotation URL' -MaskInput
-$env:OSR_DEVKIT_URL = Read-Host 'Authorized devkit URL' -MaskInput
-python scripts/download_imagenet.py run --plan configs/annotations.plan.json --approved
+$env:OSR_TRAIN_XML_URL = 'https://image-net.org/data/ILSVRC/2012/ILSVRC2012_bbox_train_v2.tar.gz'
+$env:OSR_DEVKIT_URL = 'https://image-net.org/data/ILSVRC/2012/ILSVRC2012_devkit_t12.tar.gz'
+$logs = 'D:/OSR-Datasets/downloads/logs'
+New-Item -ItemType Directory -Force $logs | Out-Null
+$tag = Get-Date -Format yyyyMMdd-HHmmss
+& '../test research/.venv/Scripts/python.exe' -u scripts/download_imagenet.py run --plan configs/annotations.plan.json --approved 1> "$logs/$tag.out" 2> "$logs/$tag.err"
+$LASTEXITCODE
+Get-Content "$logs/$tag.err"
 ~~~
 
-In a second terminal from the same checkout, use the appropriate command individually.
+In a second terminal from the same checkout, define $py and run the desired command individually. To resume use the complete block above. Confirm the original process has exited first. A zero exit on cooperative stop does not imply completion.
 
 ~~~powershell
-python scripts/download_imagenet.py status
-python scripts/download_imagenet.py stop
-# After the writer exits, resume the same approved plan in the first terminal
-python scripts/download_imagenet.py run --plan configs/annotations.plan.json --approved
-# Once all entries are complete
-python scripts/download_imagenet.py verify
+$py = '../test research/.venv/Scripts/python.exe'
+& $py scripts/download_imagenet.py status
+& $py scripts/download_imagenet.py stop
+& $py scripts/download_imagenet.py verify
 ~~~
 
-Default root is D:/OSR-Datasets/downloads. A single writer owns the lock. The atomic download_manifest.json tracks partial/ and completed/ paths, size, identity, progress, hashes, retries, error and UTC update. The logs directory is reserved. An initial HEAD obtains a bounded length. A stop is cooperative and can wait for network timeout, checkpoint or verification. Wait for exit before shutdown if possible. No startup service is installed. A chat session is unnecessary. After reboot reopen the terminal, set the URLs and repeat run. Verified complete files are checked locally and skipped.
+Default root is D:/OSR-Datasets/downloads. A single writer owns the lock. The atomic download_manifest.json tracks partial/ and completed/ paths, size, identity, progress, hashes, retries, error and UTC update. Timestamped logs are under logs/. Initial HEAD failures precede manifest creation. Empty status can mean the writer is still probing. Check both plan filenames are present and complete because verify only checks recorded entries. An initial HEAD obtains a bounded length. A stop is cooperative and can wait for network timeout, checkpoint or verification. Wait for exit before shutdown if possible. No startup service is installed. A chat session is unnecessary. After reboot reopen the terminal, set the URLs and repeat run. Verified complete files are checked locally and skipped.
 
 The manager flushes up to 4 MiB per checkpoint. On restart it rehashes recorded chunks, isolates any uncommitted tail and sends Range with If-Range. It requires HTTP 206, exact Content-Range, length and stable strong ETag or Last-Modified. Transient errors get four retries by default with exponential delays. A changed identity, HTTP 200 on continuation, HTTP 416 or digest failure preserves the partial and blocks append. For authentication errors refresh the authorized URL for the same artifact and rerun. Investigate mismatches before recovery. A valid length and trusted digest plus archive checks are required before promotion.
 
@@ -48,6 +51,6 @@ Verify the downloaded devkit, then copy only its regular data/meta.mat and data/
 python scripts/inventory_inputs.py --config D:/osr.yaml
 ~~~
 
-Review inventory/train.json, validation.json and candidates.json under destination. Reconcile missing labels, exclusions, counts and IDs. Recalculate space before acquiring images. Image acquisition may require ILSVRC2012_img_train.tar (about 147.90 GB) and a trustworthy ILSVRC2012_img_val.tar (about 6.75 GB) if local repair cannot be verified. Preserve existing archives. Direct nested tar reads avoid a second full image extraction. Copy only eligible source JPEGs and matching XML. Allow for XML staging under .staging_xml and retain it while resuming.
+Review inventory/train.json, validation.json and candidates.json under destination. Reconcile missing labels, exclusions, counts and IDs. Recalculate space before acquiring images. For validation, require the trusted whole-tar checksum even after repair. Check exactly 50,000 unique expected IDs against XML and devkit, safe regular JPEG members, Pillow verification and full RGB decoding of every image. Preserve and report any failures. Never substitute the damaged archive. Image acquisition may require ILSVRC2012_img_train.tar (about 147.90 GB) and a trustworthy ILSVRC2012_img_val.tar (about 6.75 GB) if local repair cannot be verified. Preserve existing archives. Direct nested tar reads avoid a second full image extraction. Copy only eligible source JPEGs and matching XML. Allow for XML staging under .staging_xml and retain it while resuming.
 
 After successful acquisition, set train_archive and validation_archive to verified files. Set train_expected_xml and validation_expected_xml from reconciled counts and verified_inventory to the absolute destination/inventory/verified.json path. Run inventory_inputs.py with --config D:/osr.yaml --finalize to check both reference image digests. Keep the configuration fixed. Place a copy of the preserved smoke-v1.1 baseline under the fresh destination. Run smoke, regression, capacity checks and production as documented in the [README](../README.md). Inspect full audit results before use. Never delete originals or archives without an approved retention policy.
