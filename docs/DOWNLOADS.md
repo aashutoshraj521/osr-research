@@ -13,6 +13,21 @@ Allow 29 MB for these two archives plus manifest and filesystem space. Caps appl
 
 Official host metadata probes timed out on 8 December 2026. Live Range and validator support remain unconfirmed. The signed-in [Kaggle data page](https://www.kaggle.com/competitions/imagenet-object-localization-challenge/data) showed 167.62 GB across 2,025,721 files, including CLS-LOC annotations, images, ImageSets, solution CSVs and synset mapping. The listing alone cannot prove full XML coverage, canonical devkit ordering or reliable resume. Competition downloads by filename would require many requests. No verified provider tool or selective JPEG endpoint is assumed. No Kaggle transfer is in this plan.
 
+## Local registration and BEP-19 HTTPS torrent fallback
+
+Verified local archives can be validated and registered into `D:/OSR-Datasets/downloads/completed/` without remote `HEAD` requests:
+
+~~~powershell
+$py = '../test research/.venv/Scripts/python.exe'
+& $py scripts/download_imagenet.py register --plan configs/annotations.plan.json --file <local_archive> --move
+& $py scripts/download_imagenet.py status
+& $py scripts/download_imagenet.py verify
+~~~
+
+Checkpoint 1 verified and registered `ILSVRC2012_devkit_t12.tar.gz` (`2,568,145` bytes, MD5 `fa75699e90414af021442c21a62c3abf`, SHA-256 `b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953`, 18 safe tar members) under `D:/OSR-Datasets/downloads/completed/ILSVRC2012_devkit_t12.tar.gz` and relocated `ILSVRC2012_bbox_train_v2.tar.gz-28202f4f8dde5c9b26d406f5522f8763713e605b.torrent` (`13,329` bytes) to `D:/OSR-Datasets/downloads/torrents/`.
+
+When official `image-net.org` HTTPS probes time out, `scripts/download_torrent.py` provides stdlib-only torrent validation, read-only tracker probing (`numwant=0`, zero upload/seeding), and strict-TLS BEP-19 HTTPS web-seed transfer (`archive.org` / `*.archive.org` / `image-net.org` allowlist) with per-32 KiB piece SHA-1 checkpointing and plan-compatible manifest registration (`start`, `status`, `stop`, `recheck`, `verify`).
+
 ## PowerShell acquisition
 
 Run or resume from the checkout in a separate PowerShell 7 terminal. Keep it open until exit. This uses the existing sibling Python 3.12.10 environment. Restore the variables after reboot. For private replacement URLs use Read-Host -MaskInput instead of literal values. The plan requires image-net.org as the starting host. Redirects outside the allowlist stop the command. Never relaunch after a researcher stop until explicitly requested.

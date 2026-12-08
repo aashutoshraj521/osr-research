@@ -10,7 +10,7 @@ import tarfile
 import warnings
 import xml.etree.ElementTree as ET
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -369,16 +369,25 @@ def _iter_xml_sources(xml_source: Path) -> tuple[str, list[tuple[str, bytes]]]:
         seen = set()
         with tarfile.open(xml_source, "r:*") as tf:
             for member in tf:
-                if not member.isfile() or not member.name.lower().endswith(".xml"):
+                clean = member.name.replace("\\", "/")
+                if not clean or clean.startswith("/") or ":" in clean or ".." in Path(clean).parts:
+                    raise ValueError(f"Unsafe tar member path: {member.name!r}")
+                if member.isdir():
                     continue
-                stem = Path(member.name).stem
+                if not member.isfile():
+                    raise ValueError(f"Unsafe tar member type: {member.name!r}")
+                fname = _safe_member_filename(member.name)
+                if not fname.lower().endswith(".xml"):
+                    continue
+                stem = Path(fname).stem
                 if stem in seen:
                     raise ValueError(f"Duplicate XML stem {stem!r} in {xml_source}")
                 seen.add(stem)
                 f = tf.extractfile(member)
                 if f is None:
                     continue
-                entries.append((stem, f.read()))
+                with f:
+                    entries.append((stem, f.read()))
         entries.sort(key=lambda item: item[0])
         return "tar_archive", entries
     raise FileNotFoundError(f"XML source not found or unsupported: {xml_source}")
@@ -386,7 +395,7 @@ def _iter_xml_sources(xml_source: Path) -> tuple[str, list[tuple[str, bytes]]]:
 
 def inventory_annotations(
     xml_source: Path | str,
-    classes: Mapping[str, Any],
+    classes: Collection[str] | Mapping[str, Any],
     split: str,
     expected_labels: Mapping[str, str] | None = None,
     *,
@@ -414,8 +423,10 @@ def inventory_annotations(
     exclusion_reasons: Counter[str] = Counter()
     candidate_stems: list[str] = []
     candidate_wnid_counts: Counter[str] = Counter()
+    candidate_wnid_box_counts: Counter[str] = Counter()
     candidate_valid_boxes = 0
-    candidate_rejected_objects = 0
+    candidate_mismatched_label_objects = 0
+    candidate_invalid_box_objects = 0
     candidate_excluded = 0
 
     for stem, raw_bytes in entries:
@@ -433,7 +444,7 @@ def inventory_annotations(
 
         try:
             dims = tuple(int(root.findtext("size/" + k, "0")) for k in ("width", "height"))
-        except ValueError:
+        except (ValueError, TypeError):
             candidate_excluded += 1
             exclusion_reasons["INVALID_XML_DIMENSIONS"] += 1
             continue
@@ -463,25 +474,31 @@ def inventory_annotations(
         valid_for_image = 0
         for obj in root.findall("object"):
             if obj.findtext("name") != wnid:
-                candidate_rejected_objects += 1
+                candidate_mismatched_label_objects += 1
                 continue
             try:
-                xmin, ymin, xmax, ymax = [int(obj.findtext("bndbox/" + k, "")) for k in ("xmin", "ymin", "xmax", "ymax")]
-            except ValueError:
-                candidate_rejected_objects += 1
+                xmin, ymin, xmax, ymax = [
+                    int((obj.findtext("bndbox/" + k) or "").strip())
+                    for k in ("xmin", "ymin", "xmax", "ymax")
+                ]
+            except (ValueError, TypeError):
+                candidate_invalid_box_objects += 1
                 continue
             if xmax <= xmin or ymax <= ymin:
-                candidate_rejected_objects += 1
+                candidate_invalid_box_objects += 1
                 continue
             valid_for_image += 1
 
         if valid_for_image > 0:
             candidate_stems.append(stem)
             candidate_wnid_counts[wnid] += 1
+            candidate_wnid_box_counts[wnid] += valid_for_image
             candidate_valid_boxes += valid_for_image
         else:
             candidate_excluded += 1
             exclusion_reasons["NO_VALID_TARGET"] += 1
+
+    candidate_rejected_objects = candidate_mismatched_label_objects + candidate_invalid_box_objects
 
     return {
         "split": split,
@@ -493,9 +510,12 @@ def inventory_annotations(
         "candidate_excluded_images": candidate_excluded,
         "candidate_valid_boxes": candidate_valid_boxes,
         "candidate_rejected_objects": candidate_rejected_objects,
+        "candidate_mismatched_label_objects": candidate_mismatched_label_objects,
+        "candidate_invalid_box_objects": candidate_invalid_box_objects,
         "exclusion_reasons": dict(exclusion_reasons),
         "candidate_stems": candidate_stems,
         "candidate_wnid_counts": dict(candidate_wnid_counts),
+        "candidate_wnid_box_counts": dict(candidate_wnid_box_counts),
         "final_eligibility_verified": False,
         "notes": (
             "Candidate eligibility reflects XML syntax, WNID validity, and raw box ordering only. "

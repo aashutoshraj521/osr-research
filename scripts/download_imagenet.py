@@ -211,6 +211,8 @@ def execute(args):
         return
     if args.action=="run":
         require(args.approved and args.plan,"Require approved resource plan")
+    if args.action=="register":
+        require(args.plan and args.file,"Require resource plan and local file")
     root.mkdir(parents=True,exist_ok=True)
     with lock(root):
         states=json.loads(manifest.read_text()) if manifest.exists() else {}
@@ -219,6 +221,63 @@ def execute(args):
             for key,s in states.items():
                 require(s["status"]=="complete","Incomplete resource")
                 print(key,validate(Path(s["final_path"]),s))
+            return
+        if args.action=="register":
+            src=args.file
+            require(src.is_file(),"Missing local source file")
+            name=src.name
+            require(re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*",name),"Invalid filename")
+            plan=json.loads(args.plan.read_text(encoding="utf-8-sig"))
+            matches=[e for e in plan["resources"] if e.get("filename")==name]
+            require(len(matches)==1,"Filename not found in plan")
+            entry=matches[0]
+            size=src.stat().st_size
+            require(size>0,"Empty source file")
+            if entry.get("expected_bytes") is not None:
+                require(size==entry["expected_bytes"],"Length mismatch")
+            if "maximum_bytes" in entry and entry["maximum_bytes"] is not None:
+                require(size<=entry["maximum_bytes"],"Resource exceeds approved size")
+            part=root/"partial"/(name+".part")
+            final=root/"completed"/name
+            require(part.resolve().is_relative_to(root) and final.resolve().is_relative_to(root),"Unsafe output")
+            fixed=dict(resource_id=name,dataset_version="ILSVRC2012 CLS-LOC",provider=entry["provider"],
+                       filename=name,expected_bytes=int(size),sha256=entry.get("sha256"),
+                       md5=entry.get("md5"),partial_path=str(part),final_path=str(final))
+            require(fixed["expected_bytes"]>0 and (re.fullmatch("[a-f0-9]{64}",fixed["sha256"] or "")
+                    or re.fullmatch("[a-f0-9]{32}",fixed["md5"] or "")),"Missing verified size or checksum")
+            require(fixed["provider"] in ALLOWED | {"127.0.0.1"},"Unknown provider")
+            actual_sha256=validate(src,fixed)
+            if name in states:
+                require(all(states[name].get(k)==v for k,v in fixed.items()),
+                        "Resource plan changed. Preserve existing state.")
+            for folder in ("partial","completed","logs"):
+                (root/folder).mkdir(exist_ok=True)
+            reuse_final=False
+            if final.exists():
+                try:
+                    reuse_final=(validate(final,fixed)==actual_sha256)
+                except (Unsafe,OSError,EOFError,tarfile.TarError,gzip.BadGzipFile):
+                    reuse_final=False
+            if not reuse_final:
+                tmp=final.with_name(f".{name}.{os.getpid()}.{time.time_ns()}.part")
+                try:
+                    with src.open("rb") as rf,tmp.open("wb") as wf:
+                        while buf:=rf.read(CHUNK):
+                            wf.write(buf)
+                        wf.flush()
+                        os.fsync(wf.fileno())
+                    require(validate(tmp,fixed)==actual_sha256,"Staged file verification mismatch")
+                    os.replace(tmp,final)
+                finally:
+                    tmp.unlink(missing_ok=True)
+            s=states.setdefault(name,dict(**fixed,current_bytes=int(size),chunks=[],validator=None,
+                                          retry_count=0,last_error=None,verified_sha256=actual_sha256))
+            s.update(current_bytes=int(size),status="complete",last_error=None,
+                     verified_sha256=actual_sha256,updated=now(),acquisition_method="local_register")
+            save(manifest,states)
+            if args.move and src.resolve()!=final.resolve():
+                src.unlink()
+            print(name,"registered",actual_sha256)
             return
         stop.unlink(missing_ok=True)
         for folder in ("partial","completed","logs"):
@@ -232,8 +291,10 @@ def execute(args):
             part=root/"partial"/(name+".part")
             final=root/"completed"/name
             require(part.resolve().is_relative_to(root) and final.resolve().is_relative_to(root),"Unsafe output")
+            completed_local=(final.exists() and name in states and bool(states[name].get("expected_bytes"))
+                             and states[name].get("status")=="complete")
             size = entry.get("expected_bytes") or states.get(name,{}).get("expected_bytes")
-            if not size:
+            if not size and not completed_local:
                 url = os.environ.get(entry.get("url_env",""),"") or entry.get("url","")
                 require(check_url(url)==entry["provider"],"Unexpected provider")
                 request = urllib.request.Request(url,method="HEAD",headers={"Accept-Encoding":"identity"})
@@ -317,9 +378,11 @@ def execute(args):
 
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=["run","status","stop","verify"])
+    parser.add_argument("action",choices=["run","status","stop","verify","register"])
     parser.add_argument("--root",type=Path,default=DEFAULT)
     parser.add_argument("--plan",type=Path)
+    parser.add_argument("--file",type=Path)
+    parser.add_argument("--move",action="store_true")
     parser.add_argument("--approved",action="store_true")
     parser.add_argument("--retries",type=int,choices=range(0,9),default=4)
     try:

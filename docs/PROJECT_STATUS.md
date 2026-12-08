@@ -1,6 +1,52 @@
 # Project status
 
-Updated 2026-12-08 | v1.2 verified on local samples | required CLS-LOC acquisition authorized
+Updated 2026-12-08 | Phase 1 Checkpoint 1 | Devkit verified & registered; torrent tooling ready
+
+## Phase 1 Checkpoint 1 — Acquisition tooling, torrent relocation, and devkit verification
+
+- **Last updated date**: 2026-12-08
+- **Current research phase**: Phase 1 — ILSVRC2012 CLS-LOC acquisition, annotation inventory, and storage reconciliation (Checkpoint 1 complete; `ILSVRC2012_bbox_train_v2.tar.gz` acquisition next).
+- **Approved tasks**: Implement Phase 1 acquisition/registration/torrent tooling and inventory/capacity reconciliation code; relocate `.torrent` descriptor outside Git; verify and register locally placed `ILSVRC2012_devkit_t12.tar.gz`; checkpoint progress to GitHub before bounded connectivity check and `ILSVRC2012_bbox_train_v2.tar.gz` acquisition.
+- **Completed implementation**:
+  - Updated `.gitignore` with `*.tgz` and `*.torrent` defense-in-depth rules.
+  - Added `register` action (`--plan`, `--file`, `--move` without requiring `--approved`) and local-complete `HEAD`-skipping reuse to `scripts/download_imagenet.py`.
+  - Added stdlib-only `scripts/download_torrent.py` (`start`, `status`, `stop`, `recheck`, `verify`) with strict bencode parsing, raw-slice `info_hash` check, read-only tracker probe (`numwant=0`, zero upload/seeding), strict-TLS BEP-19 HTTPS `url-list` allowlist (`archive.org` / `*.archive.org`, `image-net.org` / `www.image-net.org`), per-32 KiB piece SHA-1 checkpointing, full MD5 + archive validation, and plan-compatible `download_manifest.json` registration.
+  - Updated `src/storage.py`, `scripts/inventory_inputs.py`, `src/capacity.py`, `src/build.py`, and `src/reports.py` for safe devkit extraction, 1,000-WNID / 50,000-validation reconciliation, class distribution output, and inventory-backed storage capacity estimation.
+  - Relocated `ILSVRC2012_bbox_train_v2.tar.gz-28202f4f8dde5c9b26d406f5522f8763713e605b.torrent` (`13,329` bytes) from repository root to `D:/OSR-Datasets/downloads/torrents/`.
+  - Verified and registered `ILSVRC2012_devkit_t12.tar.gz` into `D:/OSR-Datasets/downloads/completed/ILSVRC2012_devkit_t12.tar.gz` and `D:/OSR-Datasets/downloads/download_manifest.json` (`acquisition_method: local_register`); repo root contains zero archives or `.torrent` files.
+- **Files created or modified**:
+  - `.gitignore`
+  - `scripts/download_imagenet.py`
+  - `scripts/download_torrent.py` (new)
+  - `scripts/inventory_inputs.py`
+  - `src/storage.py`
+  - `src/capacity.py`
+  - `src/build.py`
+  - `src/reports.py`
+  - `tests/test_download.py`
+  - `tests/test_pipeline.py`
+  - `tests/test_phase1_acceptance.py` (new)
+  - `docs/PROJECT_STATUS.md`, `docs/DOWNLOADS.md`, `docs/CHANGELOG.md`
+- **Commands executed**:
+  - `git status -sb` and `git fetch origin`
+  - `scripts/download_imagenet.py register --plan configs/annotations.plan.json --file ILSVRC2012_devkit_t12.tar.gz --move`
+  - `scripts/download_imagenet.py status` and `scripts/download_imagenet.py verify`
+  - Tar safety check (`tarfile.open(..., "r:gz")`) and SHA-256 / MD5 digest check on registered devkit
+  - `& "..\test research\.venv\Scripts\python.exe" -m unittest discover -s tests -v`
+  - `git diff --check`
+- **Actual measured results**:
+  - `ILSVRC2012_devkit_t12.tar.gz`: `2,568,145` bytes, MD5 `fa75699e90414af021442c21a62c3abf`, SHA-256 `b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953`; tar inspection: `18` members (`15` regular files, `3` directories, `0` unsafe members).
+  - Relocated `.torrent` descriptor: `13,329` bytes at `D:/OSR-Datasets/downloads/torrents/ILSVRC2012_bbox_train_v2.tar.gz-28202f4f8dde5c9b26d406f5522f8763713e605b.torrent`.
+  - Existing `../test research/data/ILSVRC2012_bbox_val_v3.tgz` (`2,221,290` bytes) and `../test research/data/ILSVRC2012_img_val.tar` (`6,744,924,160` bytes, damaged) verified untouched.
+  - Full test suite: `Ran 33 tests in 79.652s — OK` (`test_archives`: 2, `test_download`: 10, `test_phase1_acceptance`: 3, `test_pipeline`: 18).
+- **Software verification status**: Passed (`33/33` unit and acceptance tests passing; `git diff --check` clean).
+- **Known errors and limitations**: `ILSVRC2012_bbox_train_v2.tar.gz` has not yet been acquired; live connectivity to `image-net.org` and Academic Torrents web-seed remains to be checked in Milestone D. Existing `../test research/data/ILSVRC2012_img_val.tar` remains damaged and untouched.
+- **Pending implementation tasks**:
+  1. Milestone D (Checkpoint 2): Bounded connectivity check to `image-net.org`, acquisition of `ILSVRC2012_bbox_train_v2.tar.gz` (`20,861,852` bytes, MD5 `9271167e2176350e65cfe4e546f14b17`) via HTTPS or `scripts/download_torrent.py` (exercising `stop`, `recheck`, `start`, and `verify`), and manifest registration.
+  2. Milestone E (Checkpoint 3): Full annotation inventory (`scripts/inventory_inputs.py`), `STORAGE_ESTIMATE.json` reconciliation, and sanitized aggregate export to `docs/storage/`, stopping cleanly ahead of large JPEG transfers.
+- **Research decisions requiring approval**: None (all required ILSVRC2012 CLS-LOC inputs authorized by researcher on 2026-12-08).
+- **Paths to supporting files**: `configs/annotations.plan.json`, `scripts/download_imagenet.py`, `scripts/download_torrent.py`, `scripts/inventory_inputs.py`, `docs/DOWNLOADS.md`, `D:/OSR-Datasets/downloads/download_manifest.json`, `D:/OSR-Datasets/downloads/completed/ILSVRC2012_devkit_t12.tar.gz`, `D:/OSR-Datasets/downloads/torrents/ILSVRC2012_bbox_train_v2.tar.gz-28202f4f8dde5c9b26d406f5522f8763713e605b.torrent`.
+- **Relevant Git commit identifiers**: Prior `origin/main` at `ee3ef89` (Checkpoint 1 commit created immediately following this status update).
 
 ## Acquisition blocked before the first byte
 

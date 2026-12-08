@@ -152,7 +152,20 @@ def estimate_storage(
     available_disk_bytes = int(shutil.disk_usage(probe).free)
 
     candidate_data_dirs: list[Path] = []
-    for key in ("validation_xml", "smoke_images", "smoke_labels"):
+    if cfg.get("download_root"):
+        completed_dir = (Path(cfg["download_root"]) / "completed").resolve()
+        if completed_dir not in candidate_data_dirs:
+            candidate_data_dirs.append(completed_dir)
+    for key in (
+        "validation_xml",
+        "smoke_images",
+        "smoke_labels",
+        "validation_archive",
+        "validation_xml_archive",
+        "devkit_archive",
+        "train_archive",
+        "train_xml",
+    ):
         if cfg.get(key):
             p = Path(cfg[key]).resolve()
             parent = p.parent
@@ -171,9 +184,17 @@ def estimate_storage(
     devkit_path = _find_existing_file([d / "ILSVRC2012_devkit_t12.tar.gz" for d in candidate_data_dirs])
 
     if cfg.get("train_archive") and Path(cfg["train_archive"]).is_file():
-        train_tar_path = Path(cfg["train_archive"])
+        train_tar_path = Path(cfg["train_archive"]).resolve()
     if cfg.get("train_xml") and Path(cfg["train_xml"]).is_file():
-        train_bbox_path = Path(cfg["train_xml"])
+        train_bbox_path = Path(cfg["train_xml"]).resolve()
+    if cfg.get("devkit_archive") and Path(cfg["devkit_archive"]).is_file():
+        devkit_path = Path(cfg["devkit_archive"]).resolve()
+    if cfg.get("validation_xml_archive") and Path(cfg["validation_xml_archive"]).is_file():
+        val_tgz_path = Path(cfg["validation_xml_archive"]).resolve()
+    if cfg.get("validation_xml") and Path(cfg["validation_xml"]).is_file():
+        val_tgz_path = Path(cfg["validation_xml"]).resolve()
+    if cfg.get("validation_archive") and Path(cfg["validation_archive"]).is_file():
+        val_tar_path = Path(cfg["validation_archive"]).resolve()
     val_xml_dir = Path(cfg["validation_xml"]).resolve() if cfg.get("validation_xml") else (default_data_dir / "val")
     val_img_dir = Path(cfg["smoke_images"]).resolve() if cfg.get("smoke_images") else (default_data_dir / "imagenet_val_imgs")
     val_xml_bytes, val_xml_count = _dir_size_and_count(val_xml_dir)
@@ -220,7 +241,9 @@ def estimate_storage(
         missing_downloads["ILSVRC2012_bbox_train_v2.tar.gz"] = 21_000_000
     if not (devkit_path and devkit_path.is_file()) and not (devkit_dir and (devkit_dir / "meta.mat").is_file()):
         missing_downloads["ILSVRC2012_devkit_t12.tar.gz"] = 2_568_145
-    if not (val_tar_path and val_tar_path.is_file()) and extracted_val_count < 50_000:
+    if bool(cfg.get("validation_archive_requires_replacement")) or (
+        not (val_tar_path and val_tar_path.is_file()) and extracted_val_count < 50_000
+    ):
         missing_downloads["ILSVRC2012_img_val.tar"] = 6_744_924_160
     if not (val_tgz_path and val_tgz_path.is_file()) and val_xml_count < 50_000:
         missing_downloads["ILSVRC2012_bbox_val_v3.tgz"] = 2_221_290
@@ -234,6 +257,10 @@ def estimate_storage(
     measured_v11 = _measure_smoke_v11(smoke_v11_dir)
 
     profile = Path(cfg.get("capacity_profile", "docs/storage/sample.json"))
+    if not profile.is_file() and not profile.is_absolute():
+        repo_profile = Path(__file__).resolve().parents[1] / profile
+        if repo_profile.is_file():
+            profile = repo_profile
     if not smoke and sample_rates is None and profile.is_file():
         profile_data = __import__("json").loads(profile.read_text(encoding="utf8"))
         sample_rates = profile_data["rates"]
@@ -380,10 +407,24 @@ def estimate_storage(
     train_annotated = int((annotation_counts or {}).get("train_candidate_eligible_images", 544_546))
 
     low_sources = train_annotated + val_eligible
-    if annotation_counts and "train_candidate_valid_boxes" in annotation_counts:
-        low_instances = int(annotation_counts["train_candidate_valid_boxes"]) + val_boxes
+    has_train_boxes = bool(annotation_counts and "train_candidate_valid_boxes" in annotation_counts)
+    train_boxes = int(annotation_counts["train_candidate_valid_boxes"]) if has_train_boxes else None
+    if has_train_boxes and train_boxes is not None:
+        low_instances = train_boxes + val_boxes
+        train_boxes_per_source = train_boxes / max(1, train_annotated)
+        combined_boxes_per_source = low_instances / max(1, low_sources)
+        low_description = (
+            f"{train_annotated:,} annotated train ({train_boxes:,} boxes, {train_boxes_per_source:.5f}/image) + "
+            f"{val_eligible:,} val sources ({val_boxes:,} boxes, {val_boxes_per_source:.5f}/image) = "
+            f"{low_sources:,} sources, {low_instances:,} boxes ({combined_boxes_per_source:.5f}/image) "
+            f"from measured train + validation XML inventory"
+        )
     else:
         low_instances = val_boxes + round(train_annotated * val_boxes_per_source)
+        low_description = (
+            f"{train_annotated:,} annotated train + {val_eligible:,} val sources ({low_sources:,} total); "
+            f"{val_boxes_per_source:.5f} boxes/image from validation XML inventory"
+        )
     low_instances_smoke_density = round(low_sources * 1.40)
 
     high_sources = 1_281_167 + 50_000  # sensitivity case only
@@ -397,10 +438,7 @@ def estimate_storage(
 
     scenarios: dict[str, Any] = {
         "low_localized": {
-            "description": (
-                f"{train_annotated:,} annotated train + {val_eligible:,} val sources ({low_sources:,} total); "
-                f"{val_boxes_per_source:.5f} boxes/image from validation XML inventory"
-            ),
+            "description": low_description,
             "smoke_density_instances": low_instances_smoke_density,
             "streaming_classwise": low_streaming,
             "full_extraction": low_full,
@@ -472,6 +510,8 @@ def estimate_storage(
             "validation_annotations_measured": annotation_counts is not None,
             "validation_candidate_eligible_images": val_eligible,
             "validation_candidate_valid_boxes": val_boxes,
+            "train_annotations_measured": has_train_boxes,
+            "train_candidate_valid_boxes": train_boxes,
             "train_annotations_present_locally": train_xml_count >= 544_546 or bool(train_bbox_path),
             "low_localized_sources": low_sources,
             "low_localized_instances": low_instances,
@@ -479,8 +519,17 @@ def estimate_storage(
             "high_upper_bound_instances": high_instances,
             "sample_confidence_intervals": (sample_rates or {}).get("confidence_intervals"),
             "notes": (
-                "Planning proxy only, pending verified inventory. Reference scenario uses 544,546 train "
-                "images + measured validation box density, while stress case uses full 1,331,167 ILSVRC2012 images."
+                (
+                    f"Candidate counts measured from complete train ({train_annotated:,} sources, {train_boxes:,} valid boxes) "
+                    f"and validation ({val_eligible:,} sources, {val_boxes:,} valid boxes) XML inventories; "
+                    f"final eligibility still requires JPEG decode and EXIF/coordinate verification, "
+                    f"while stress case uses full 1,331,167 ILSVRC2012 images."
+                )
+                if has_train_boxes and train_boxes is not None
+                else (
+                    "Planning proxy only, pending verified inventory. Reference scenario uses 544,546 train "
+                    "images + measured validation box density, while stress case uses full 1,331,167 ILSVRC2012 images."
+                )
             ),
         },
         "scenarios": scenarios,
@@ -489,6 +538,10 @@ def estimate_storage(
             "val_tar_bytes": val_tar_path.stat().st_size if val_tar_path and val_tar_path.is_file() else 0,
             "val_tgz": str(val_tgz_path) if val_tgz_path else None,
             "val_tgz_bytes": val_tgz_path.stat().st_size if val_tgz_path and val_tgz_path.is_file() else 0,
+            "train_bbox": str(train_bbox_path) if train_bbox_path else None,
+            "train_bbox_bytes": train_bbox_path.stat().st_size if train_bbox_path and train_bbox_path.is_file() else 0,
+            "devkit_archive": str(devkit_path) if devkit_path else None,
+            "devkit_archive_bytes": devkit_path.stat().st_size if devkit_path and devkit_path.is_file() else 0,
             "extracted_val_xml_dir": str(val_xml_dir) if val_xml_count else None,
             "extracted_val_xml_count": val_xml_count,
             "extracted_val_xml_bytes": val_xml_bytes,

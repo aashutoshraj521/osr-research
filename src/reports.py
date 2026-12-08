@@ -452,7 +452,17 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
 
     est_cfg = dict(cfg) if cfg is not None else {}
     est_cfg.setdefault("destination", str(b.parent.parent if prov.get("smoke") else b.parent))
-    storage_est = estimate_storage(est_cfg, smoke=bool(prov.get("smoke", False)), destination=b.parent)
+    annotation_counts = None
+    if not prov.get("smoke", False) and est_cfg.get("verified_inventory"):
+        inv_path = Path(est_cfg["verified_inventory"])
+        if inv_path.is_file():
+            annotation_counts = json.loads(inv_path.read_text(encoding="utf8"))
+    storage_est = estimate_storage(
+        est_cfg,
+        smoke=bool(prov.get("smoke", False)),
+        destination=b.parent,
+        annotation_counts=annotation_counts,
+    )
     write(rep / "STORAGE_ESTIMATE.json", json.dumps(storage_est, indent=2).encode("utf8"))
 
     dir_a_bytes = sum(p.stat().st_size for p in a.rglob("*") if p.is_file())

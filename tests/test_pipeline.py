@@ -1,9 +1,11 @@
 import csv
 import hashlib
+import io
 import json
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,6 +41,7 @@ from storage import (  # noqa: E402
     decode,
     estimate_storage,
     ingest,
+    inventory_annotations,
     load_instance_rgb_and_mask,
     pack_mask,
     parse,
@@ -49,6 +52,7 @@ from storage import (  # noqa: E402
 
 import pyarrow as pa  # noqa: E402
 import pyarrow.parquet as pq  # noqa: E402
+from scipy.io import savemat  # noqa: E402
 import yaml  # noqa: E402
 from PIL import Image  # noqa: E402
 
@@ -894,6 +898,358 @@ class Tests(unittest.TestCase):
             cli_comp = cli_est.get("components", cli_est)
             for key in EXPECTED_STORAGE_COMPONENTS:
                 self.assertIn(key, cli_comp)
+
+    def test_inventory_annotations_counts_and_tar_safety(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            xml_tar = tmp / "train_xml.tar.gz"
+            xml_valid_multi = (
+                "<annotation><filename>n01440764_1.JPEG</filename>"
+                "<size><width>100</width><height>80</height></size>"
+                "<object><name>n01440764</name><bndbox><xmin>10</xmin><ymin>10</ymin><xmax>50</xmax><ymax>60</ymax></bndbox></object>"
+                "<object><name>n01440764</name><bndbox><xmin>20</xmin><ymin>20</ymin><xmax>40</xmax><ymax>50</ymax></bndbox></object>"
+                "<object><name>n02000001</name><bndbox><xmin>1</xmin><ymin>1</ymin><xmax>10</xmax><ymax>10</ymax></bndbox></object>"
+                "<object><name>n01440764</name><bndbox><xmin>30</xmin><ymin>10</ymin><xmax>30</xmax><ymax>40</ymax></bndbox></object>"
+                "<object><name>n01440764</name><bndbox><xmin>abc</xmin><ymin>10</ymin><xmax>40</xmax><ymax>40</ymax></bndbox></object>"
+                "</annotation>"
+            )
+            xml_excluded_no_valid = (
+                "<annotation><filename>n01440764_2.JPEG</filename>"
+                "<size><width>100</width><height>80</height></size>"
+                "<object><name>n02000001</name><bndbox><xmin>1</xmin><ymin>1</ymin><xmax>10</xmax><ymax>10</ymax></bndbox></object>"
+                "<object><name>n01440764</name><bndbox><xmin>10</xmin><ymin>20</ymin><xmax>10</xmax><ymax>10</ymax></bndbox></object>"
+                "</annotation>"
+            )
+            xml_second_class = (
+                "<annotation><filename>n01443537_1.JPEG</filename>"
+                "<size><width>50</width><height>50</height></size>"
+                "<object><name>n01443537</name><bndbox><xmin>2</xmin><ymin>2</ymin><xmax>25</xmax><ymax>25</ymax></bndbox></object>"
+                "</annotation>"
+            )
+            with tarfile.open(xml_tar, "w:gz") as tf:
+                for rel, payload in (
+                    ("Annotation/n01440764/n01440764_1.xml", xml_valid_multi.encode("utf8")),
+                    ("Annotation/n01440764/n01440764_2.xml", xml_excluded_no_valid.encode("utf8")),
+                    ("Annotation/n01443537/n01443537_1.xml", xml_second_class.encode("utf8")),
+                ):
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(payload)
+                    tf.addfile(info, io.BytesIO(payload))
+
+            classes_set = {"n01440764", "n01443537", "n02000001"}
+            classes_map = {w: [i, w] for i, w in enumerate(sorted(classes_set), 1)}
+            res_set = inventory_annotations(xml_tar, classes_set, "train")
+            res_map = inventory_annotations(xml_tar, classes_map, "train")
+            self.assertEqual(res_set, res_map)
+            self.assertEqual(res_set["total_xml_files"], 3)
+            self.assertEqual(res_set["candidate_eligible_images"], 2)
+            self.assertEqual(res_set["candidate_excluded_images"], 1)
+            self.assertEqual(res_set["candidate_valid_boxes"], 3)
+            self.assertEqual(res_set["candidate_mismatched_label_objects"], 2)
+            self.assertEqual(res_set["candidate_invalid_box_objects"], 3)
+            self.assertEqual(
+                res_set["candidate_rejected_objects"],
+                res_set["candidate_mismatched_label_objects"] + res_set["candidate_invalid_box_objects"],
+            )
+            self.assertEqual(res_set["exclusion_reasons"], {"NO_VALID_TARGET": 1})
+            self.assertEqual(res_set["candidate_wnid_counts"], {"n01440764": 1, "n01443537": 1})
+            self.assertEqual(res_set["candidate_wnid_box_counts"], {"n01440764": 2, "n01443537": 1})
+
+            # Unsafe path traversal and symlink members must be rejected
+            bad_path_tar = tmp / "bad_path.tar.gz"
+            with tarfile.open(bad_path_tar, "w:gz") as tf:
+                payload = xml_second_class.encode("utf8")
+                info = tarfile.TarInfo("../evil.xml")
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            with self.assertRaises(ValueError):
+                inventory_annotations(bad_path_tar, classes_set, "train")
+
+            bad_sym_tar = tmp / "bad_sym.tar.gz"
+            with tarfile.open(bad_sym_tar, "w:gz") as tf:
+                sym = tarfile.TarInfo("link.xml")
+                sym.type = tarfile.SYMTYPE
+                sym.linkname = "/etc/passwd"
+                tf.addfile(sym)
+            with self.assertRaises(ValueError):
+                inventory_annotations(bad_sym_tar, classes_set, "train")
+
+    def test_inventory_inputs_devkit_extraction_and_reconciliation(self):
+        def make_synsets(wnid_overrides: dict[int, str] | None = None) -> np.ndarray:
+            dtype = np.dtype([("ILSVRC2012_ID", "O"), ("WNID", "O"), ("num_children", "O")])
+            rows = []
+            for idx in range(1, 1001):
+                wnid = (wnid_overrides or {}).get(idx, f"n{idx:08d}")
+                rows.append((idx, wnid, 0))
+            return np.array(rows, dtype=dtype)
+
+        def write_tar_gz(path: Path, members: list[tuple[str, bytes]]) -> str:
+            with tarfile.open(path, "w:gz") as tf:
+                for name, data in members:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+            return hashlib.md5(path.read_bytes()).hexdigest()
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            mat_buf = io.BytesIO()
+            savemat(mat_buf, {"synsets": make_synsets()})
+            mat_bytes = mat_buf.getvalue()
+            gt_lines = [str(1 if i == 1 else (2 if i == 2 else 3)) for i in range(1, 50001)]
+            gt_bytes = ("\n".join(gt_lines) + "\n").encode("utf8")
+
+            devkit_tar = tmp / "ILSVRC2012_devkit_t12.tar.gz"
+            devkit_md5 = write_tar_gz(
+                devkit_tar,
+                [
+                    ("ILSVRC2012_devkit_t12/data/meta.mat", mat_bytes),
+                    ("ILSVRC2012_devkit_t12/data/ILSVRC2012_validation_ground_truth.txt", gt_bytes),
+                ],
+            )
+
+            tr_xml_1 = (
+                "<annotation><filename>n00000001_10.JPEG</filename>"
+                "<size><width>40</width><height>40</height></size>"
+                "<object><name>n00000001</name><bndbox><xmin>2</xmin><ymin>2</ymin><xmax>20</xmax><ymax>20</ymax></bndbox></object>"
+                "<object><name>n00000002</name><bndbox><xmin>5</xmin><ymin>5</ymin><xmax>15</xmax><ymax>15</ymax></bndbox></object>"
+                "<object><name>n00000001</name><bndbox><xmin>10</xmin><ymin>10</ymin><xmax>10</xmax><ymax>20</ymax></bndbox></object>"
+                "</annotation>"
+            ).encode("utf8")
+            tr_xml_2 = (
+                "<annotation><filename>n00000001_11.JPEG</filename>"
+                "<size><width>40</width><height>40</height></size>"
+                "<object><name>n00000002</name><bndbox><xmin>1</xmin><ymin>1</ymin><xmax>10</xmax><ymax>10</ymax></bndbox></object>"
+                "</annotation>"
+            ).encode("utf8")
+            val_xml_1 = (
+                "<annotation><filename>ILSVRC2012_val_00000001.JPEG</filename>"
+                "<size><width>50</width><height>50</height></size>"
+                "<object><name>n00000001</name><bndbox><xmin>4</xmin><ymin>4</ymin><xmax>30</xmax><ymax>30</ymax></bndbox></object>"
+                "<object><name>n00000001</name><bndbox><xmin>5</xmin><ymin>5</ymin><xmax>25</xmax><ymax>25</ymax></bndbox></object>"
+                "</annotation>"
+            ).encode("utf8")
+            val_xml_2 = (
+                "<annotation><filename>ILSVRC2012_val_00000002.JPEG</filename>"
+                "<size><width>50</width><height>50</height></size>"
+                "<object><name>n00000001</name><bndbox><xmin>4</xmin><ymin>4</ymin><xmax>20</xmax><ymax>20</ymax></bndbox></object>"
+                "</annotation>"
+            ).encode("utf8")
+
+            train_xml_tar = tmp / "ILSVRC2012_bbox_train_v2.tar.gz"
+            train_xml_md5 = write_tar_gz(
+                train_xml_tar,
+                [("n00000001/n00000001_10.xml", tr_xml_1), ("n00000001/n00000001_11.xml", tr_xml_2)],
+            )
+            val_xml_tar = tmp / "ILSVRC2012_bbox_val_v3.tgz"
+            val_xml_md5 = write_tar_gz(
+                val_xml_tar,
+                [("val/ILSVRC2012_val_00000001.xml", val_xml_1), ("val/ILSVRC2012_val_00000002.xml", val_xml_2)],
+            )
+
+            dest = tmp / "out"
+            devkit_dir = tmp / "devkit" / "data"
+            agg_dir = tmp / "agg"
+            cfg = {
+                "destination": str(dest),
+                "devkit": str(devkit_dir),
+                "devkit_archive": str(devkit_tar),
+                "devkit_md5": devkit_md5,
+                "train_xml": str(train_xml_tar),
+                "train_xml_md5": train_xml_md5,
+                "validation_xml": str(val_xml_tar),
+                "validation_xml_md5": val_xml_md5,
+            }
+            cfg_path = tmp / "inv_cfg.yaml"
+            cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf8")
+
+            proc = subprocess.run(
+                [sys.executable, "scripts/inventory_inputs.py", "--config", str(cfg_path), "--aggregate-out", str(agg_dir)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual((devkit_dir / "meta.mat").read_bytes(), mat_bytes)
+            self.assertEqual((devkit_dir / "ILSVRC2012_validation_ground_truth.txt").read_bytes(), gt_bytes)
+
+            cand = json.loads((dest / "inventory" / "candidates.json").read_text(encoding="utf8"))
+            self.assertEqual(cand["official_class_count"], 1000)
+            self.assertEqual(cand["validation_ground_truth_count"], 50000)
+            self.assertEqual(cand["train_candidate_eligible_images"], 1)
+            self.assertEqual(cand["train_candidate_excluded_images"], 1)
+            self.assertEqual(cand["train_candidate_valid_boxes"], 1)
+            self.assertEqual(cand["train_candidate_mismatched_label_objects"], 2)
+            self.assertEqual(cand["train_candidate_invalid_box_objects"], 1)
+            self.assertEqual(cand["train_exclusion_reasons"], {"NO_VALID_TARGET": 1})
+            self.assertEqual(cand["val_candidate_eligible_images"], 1)
+            self.assertEqual(cand["val_candidate_excluded_images"], 1)
+            self.assertEqual(cand["val_candidate_valid_boxes"], 2)
+            self.assertEqual(cand["val_candidate_mismatched_label_objects"], 1)
+            self.assertEqual(cand["val_candidate_invalid_box_objects"], 0)
+            self.assertEqual(cand["val_exclusion_reasons"], {"NO_VALID_TARGET": 1})
+
+            with (dest / "inventory" / "class_distribution.csv").open(newline="", encoding="utf8") as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 1000)
+            by_wnid = {r["wnid"]: r for r in rows}
+            self.assertEqual(by_wnid["n00000001"]["train_images"], "1")
+            self.assertEqual(by_wnid["n00000001"]["train_boxes"], "1")
+            self.assertEqual(by_wnid["n00000001"]["val_images"], "1")
+            self.assertEqual(by_wnid["n00000001"]["val_boxes"], "2")
+            self.assertEqual(by_wnid["n00001000"]["train_images"], "0")
+            self.assertEqual(by_wnid["n00001000"]["val_boxes"], "0")
+
+            agg_text = (agg_dir / "candidates_summary.json").read_text(encoding="utf8")
+            self.assertNotIn("candidate_stems", agg_text)
+            self.assertNotIn("C:\\Users\\", agg_text)
+            self.assertTrue((agg_dir / "class_distribution.csv").is_file())
+
+            # Outside-repo guard for devkit
+            bad_repo_cfg = dict(cfg)
+            bad_repo_cfg["devkit"] = str(REPO_ROOT / "results" / "bad_devkit")
+            bad_cfg_path = tmp / "bad_repo_cfg.yaml"
+            bad_cfg_path.write_text(yaml.safe_dump(bad_repo_cfg), encoding="utf8")
+            proc_bad = subprocess.run(
+                [sys.executable, "scripts/inventory_inputs.py", "--config", str(bad_cfg_path)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_bad.returncode, 0)
+            self.assertFalse((REPO_ROOT / "results" / "bad_devkit").exists())
+
+            # Unsafe devkit tar member rejected
+            bad_devkit_tar = tmp / "bad_devkit.tar.gz"
+            with tarfile.open(bad_devkit_tar, "w:gz") as tf:
+                sym = tarfile.TarInfo("ILSVRC2012_devkit_t12/data/evil")
+                sym.type = tarfile.SYMTYPE
+                sym.linkname = "/etc/passwd"
+                tf.addfile(sym)
+            bad_dk_cfg = dict(cfg)
+            bad_dk_cfg["devkit"] = str(tmp / "devkit_unused")
+            bad_dk_cfg["devkit_archive"] = str(bad_devkit_tar)
+            bad_dk_cfg["devkit_md5"] = hashlib.md5(bad_devkit_tar.read_bytes()).hexdigest()
+            bad_dk_path = tmp / "bad_dk_cfg.yaml"
+            bad_dk_path.write_text(yaml.safe_dump(bad_dk_cfg), encoding="utf8")
+            proc_sym = subprocess.run(
+                [sys.executable, "scripts/inventory_inputs.py", "--config", str(bad_dk_path)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_sym.returncode, 0)
+
+            # Invalid validation ground truth count (!= 50000) rejected
+            bad_gt_tar = tmp / "bad_gt.tar.gz"
+            bad_gt_md5 = write_tar_gz(
+                bad_gt_tar,
+                [
+                    ("ILSVRC2012_devkit_t12/data/meta.mat", mat_bytes),
+                    ("ILSVRC2012_devkit_t12/data/ILSVRC2012_validation_ground_truth.txt", b"1\n2\n"),
+                ],
+            )
+            bad_gt_cfg = dict(cfg)
+            bad_gt_cfg["devkit"] = str(tmp / "devkit_bad_gt")
+            bad_gt_cfg["devkit_archive"] = str(bad_gt_tar)
+            bad_gt_cfg["devkit_md5"] = bad_gt_md5
+            bad_gt_path = tmp / "bad_gt_cfg.yaml"
+            bad_gt_path.write_text(yaml.safe_dump(bad_gt_cfg), encoding="utf8")
+            proc_gt = subprocess.run(
+                [sys.executable, "scripts/inventory_inputs.py", "--config", str(bad_gt_path)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_gt.returncode, 0)
+
+    def test_storage_reconciliation_with_inventory_and_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            completed = tmp / "downloads" / "completed"
+            completed.mkdir(parents=True)
+            devkit_arc = completed / "ILSVRC2012_devkit_t12.tar.gz"
+            train_bbox_arc = completed / "ILSVRC2012_bbox_train_v2.tar.gz"
+            val_xml_arc = tmp / "ILSVRC2012_bbox_val_v3.tgz"
+            val_img_arc = tmp / "ILSVRC2012_img_val.tar"
+            devkit_arc.write_bytes(b"dk" * 100)
+            train_bbox_arc.write_bytes(b"tb" * 200)
+            val_xml_arc.write_bytes(b"vx" * 150)
+            val_img_arc.write_bytes(b"vi" * 300)
+
+            prod_cfg = yaml.safe_load((REPO_ROOT / "configs" / "production.yaml").read_text(encoding="utf8"))
+            cfg = dict(prod_cfg)
+            cfg.update(
+                {
+                    "destination": str(tmp / "dest"),
+                    "download_root": str(tmp / "downloads"),
+                    "devkit": str(tmp / "devkit"),
+                    "devkit_archive": str(devkit_arc),
+                    "train_xml": str(train_bbox_arc),
+                    "validation_xml": str(val_xml_arc),
+                    "validation_xml_archive": str(val_xml_arc),
+                    "validation_archive": str(val_img_arc),
+                    "validation_archive_requires_replacement": True,
+                }
+            )
+            inv = {
+                "train_candidate_eligible_images": 544546,
+                "train_candidate_valid_boxes": 640000,
+                "val_candidate_eligible_images": 50000,
+                "val_candidate_valid_boxes": 80477,
+            }
+            inv_path = tmp / "candidates.json"
+            inv_path.write_text(json.dumps(inv), encoding="utf8")
+
+            est = estimate_storage(cfg, smoke=False, annotation_counts=inv)
+            local_inv = est["existing_local_inventory"]
+            self.assertEqual(local_inv["train_bbox"], str(train_bbox_arc.resolve()))
+            self.assertEqual(local_inv["train_bbox_bytes"], 400)
+            self.assertEqual(local_inv["devkit_archive"], str(devkit_arc.resolve()))
+            self.assertEqual(local_inv["devkit_archive_bytes"], 200)
+            self.assertIn("ILSVRC2012_img_val.tar", local_inv["missing_selective_downloads"])
+            self.assertEqual(local_inv["missing_selective_downloads"]["ILSVRC2012_img_val.tar"], 6_744_924_160)
+            self.assertNotIn("ILSVRC2012_devkit_t12.tar.gz", local_inv["missing_selective_downloads"])
+            self.assertNotIn("ILSVRC2012_bbox_train_v2.tar.gz", local_inv["missing_selective_downloads"])
+            self.assertIn("measured train + validation XML inventory", est["scenarios"]["low_localized"]["description"])
+            self.assertTrue(est["uncertainty_bounds"]["train_annotations_measured"])
+            self.assertEqual(est["uncertainty_bounds"]["train_candidate_valid_boxes"], 640000)
+            self.assertEqual(est["uncertainty_bounds"]["low_localized_instances"], 640000 + 80477)
+
+            cfg_path = tmp / "prod_est.yaml"
+            cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf8")
+            out_path = tmp / "inventory" / "STORAGE_ESTIMATE.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "src/build.py",
+                    "--config",
+                    str(cfg_path),
+                    "--estimate-storage",
+                    "--inventory",
+                    str(inv_path),
+                    "--estimate-out",
+                    str(out_path),
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertTrue(out_path.is_file())
+            written_est = json.loads(out_path.read_text(encoding="utf8"))
+            stdout_est = json.loads(proc.stdout)
+            self.assertEqual(written_est, stdout_est)
+            self.assertEqual(written_est["uncertainty_bounds"]["train_candidate_valid_boxes"], 640000)
+            self.assertEqual(
+                written_est["existing_local_inventory"]["missing_selective_downloads"]["ILSVRC2012_img_val.tar"],
+                6_744_924_160,
+            )
 
 
 if __name__ == "__main__":

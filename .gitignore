@@ -27,6 +27,8 @@ checkpoints/
 *.zip
 *.tar
 *.tar.gz
+*.tgz
+*.torrent
 *.parquet
 *.sqlite
 *.sqlite*

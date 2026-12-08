@@ -19,3 +19,7 @@ Recorded authorization for required CLS-LOC resources and mandatory incremental 
 ## 2026-12-08 - Official host connection failure
 
 The annotation manager exhausted metadata retries before receiving data. Recorded the empty transfer state and recovery instructions. Existing validation inputs remain untouched.
+
+## 2026-12-08 - Phase 1 Checkpoint 1 (Acquisition tooling, torrent relocation, & devkit registration)
+
+Added `*.tgz` and `*.torrent` rules to `.gitignore`, implemented local archive `register` and cached-complete reuse in `scripts/download_imagenet.py`, added stdlib-only `scripts/download_torrent.py` (`start`, `status`, `stop`, `recheck`, `verify`) with strict bencode validation and strict-TLS BEP-19 HTTPS transport, and updated inventory/capacity modules (`src/storage.py`, `scripts/inventory_inputs.py`, `src/capacity.py`, `src/build.py`, `src/reports.py`). Relocated the `ILSVRC2012_bbox_train_v2.tar.gz` `.torrent` descriptor to `D:/OSR-Datasets/downloads/torrents/` and registered verified `ILSVRC2012_devkit_t12.tar.gz` (`2,568,145` bytes, MD5 `fa75699e90414af021442c21a62c3abf`, SHA-256 `b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953`) in `D:/OSR-Datasets/downloads/download_manifest.json`. All 33 unit and acceptance tests passed.

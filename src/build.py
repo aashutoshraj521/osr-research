@@ -315,6 +315,8 @@ def main():
     parser.add_argument("--config", type=Path, default=Path("configs/production.yaml"))
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--estimate-storage", action="store_true")
+    parser.add_argument("--inventory", type=Path, default=None)
+    parser.add_argument("--estimate-out", type=Path, default=None)
     parser.add_argument("--diagnose-instance", type=str, default=None)
     parser.add_argument("--dataset-root", type=Path, default=None)
     parser.add_argument("--diagnose-out", type=Path, default=None)
@@ -328,8 +330,16 @@ def main():
     if sha(cfg["schema_path"]) != sha(DEFAULT_SCHEMA_PATH):
         raise ValueError("Invalid schema path")
     if args.estimate_storage:
-        est = estimate_storage(cfg, smoke=bool(args.smoke))
-        print(json.dumps(est, indent=2))
+        inv_path = args.inventory
+        if inv_path is None:
+            inv_raw = cfg.get("candidate_inventory") or cfg.get("verified_inventory")
+            inv_path = Path(inv_raw) if inv_raw else None
+        counts = json.loads(Path(inv_path).read_text(encoding="utf8")) if inv_path is not None else None
+        est = estimate_storage(cfg, smoke=bool(args.smoke), annotation_counts=counts)
+        payload = json.dumps(est, indent=2)
+        print(payload)
+        if args.estimate_out is not None:
+            write(args.estimate_out, (payload + "\n").encode("utf8"))
         return
 
     if args.diagnose_instance:
