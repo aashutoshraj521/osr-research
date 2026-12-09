@@ -28,3 +28,37 @@ def rectangle(canvas, record):
     if min(w, h) < 1 or canvas.shape[:2] != (s, s) or (t, l) != ((s-h)//2, (s-w)//2):
         raise ValueError("Invalid native geometry")
     return canvas[t:t+h, l:l+w].copy()
+
+
+def composite(foreground, mask, background):
+    if (foreground.shape != background.shape or foreground.shape != mask.shape + (3,)
+            or mask.ndim != 2 or mask.dtype != np.bool_
+            or foreground.dtype != np.uint8 or background.dtype != np.uint8):
+        raise ValueError("Expected aligned uint8 RGB and boolean mask")
+    return np.where(mask[..., None], foreground, background)
+
+
+def matched(source, record, foreground, mask):
+    """Source is EXIF-normalized RGB from storage.decode."""
+    x, y = record["crop_x0"], record["crop_y0"]
+    w, h = record["crop_w"], record["crop_h"]
+    t, l = record["pad_top"], record["pad_left"]
+    if min(x, y) < 0 or x+w > source.shape[1] or y+h > source.shape[0]:
+        raise ValueError("Crop outside source")
+    rectangle(foreground, record)
+    natural = np.zeros_like(foreground)
+    natural[t:t+h, l:l+w] = source[y:y+h, x:x+w]
+    if not np.array_equal(composite(natural, mask, np.zeros_like(natural)), foreground):
+        raise ValueError("Foreground or background mismatch")
+    return natural
+
+
+def exposure(records):
+    groups, seen = {}, set()
+    for r in records:
+        iid = r["instance_id"]
+        if iid in seen:
+            raise ValueError("Duplicate instance")
+        seen.add(iid)
+        groups.setdefault((r["split"], r["source_image_id"]), []).append(iid)
+    return groups

@@ -13,3 +13,26 @@ class Geometry(unittest.TestCase):
         out = letterbox(rgb, (5,5), resample=0)
         np.testing.assert_equal(rectangle(out, dict(crop_w=5,crop_h=2,pad_top=1,pad_left=0)), rgb)
         self.assertEqual(out.sum(), 30)
+
+    def test_views(self):
+        from ablation import matched, composite, exposure
+        r = dict(crop_x0=1,crop_y0=1,crop_w=3,crop_h=1,pad_top=1,pad_left=0,
+                 split="train",source_image_id="a",instance_id="1")
+        src = np.full((3,5,3), 17, np.uint8)
+        src[1,1] = 0
+        m = np.zeros((3,3), bool)
+        m[1,::2] = True
+        fg = np.zeros_like(src[:,:3])
+        fg[1,2] = 17
+        natural = matched(src,r,fg,m)
+        np.testing.assert_equal(natural[1], src[1,1:4])
+        noisy = composite(fg,m,np.full_like(fg,99))
+        for view in (natural, noisy):
+            np.testing.assert_equal(view[m],fg[m])
+        self.assertTrue((noisy[~m]==99).all())
+        for view in (natural, fg, noisy):
+            np.testing.assert_equal(letterbox(view,(7,7),resample=0)[letterbox(m,(7,7),resample=0)],
+                                    letterbox(fg,(7,7),resample=0)[letterbox(m,(7,7),resample=0)])
+        with self.assertRaises(ValueError):
+            composite(fg,m.astype(int),natural)
+        self.assertEqual(exposure([r,dict(r,instance_id="2")])[("train","a")],["1","2"])
