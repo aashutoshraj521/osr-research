@@ -375,3 +375,6 @@ PowerShell ZipFile.OpenRead and XML traversal extracted word/document.xml. Order
 ## Git provenance
 
 Base commit `ceb7cb50099ec9084353481c48ddf0cd28f510bd`. Git was outside PATH, so use the local Programs/Git/cmd/git.exe. Setup workflow uses git status, git add, git diff --cached --check, git commit and git push origin main. Resolve the setup commit with `git log -1 --diff-filter=A --format=%H -- docs/IMPLEMENTATION_RECORD.md`.
+
+### 2026-12-09 Phase A — Reconcile clean recovery and empty training transfer (parent 793902a)
+Preparation only. No acquisition, production or training. See PRE_DATASET_READINESS.md for evidence and outstanding gates.

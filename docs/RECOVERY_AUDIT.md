@@ -121,3 +121,6 @@ Every significant Phase 2 and recent-session task below is assigned strictly one
 2. **Phase 2D finalization**: Update `D:\osr_phase1.yaml` (`validation_archive`, `train_archive`, `train_expected_xml: 544546`, `validation_expected_xml: 50000`) and run `scripts/inventory_inputs.py --config D:\osr_phase1.yaml --finalize` to produce `D:\OSR-Datasets\inventory\verified.json`.
 3. **Phase 3 construction & audit**: Configure `verified_inventory`, run `src/build.py --config D:\osr_phase1.yaml --smoke`, `scripts/regression.py`, full production construction of `ImageNet-BBox` and `ImageNet-Instance-Foreground`, duplicate review, and final dataset audit.
 4. **Methodological review before Phase 4 training**: Finalize the four pending items in `docs/EXPERIMENT_PLAN.md` prior to implementing any `E1`–`E5` training or diagnostic pipelines.
+
+## Phase A recovery, 9 December 2026
+Fetched main matched clean 793902a, no pending work. No Python writer at startup, empty lock file and training logs, initialized manifest and zero-length training partial. No stop marker. Inventory candidates match both splits. The production template still points to the damaged validation tar and lacks final counts. Correct the template and bind production to canonical inputs before use.
