@@ -73,6 +73,8 @@ The image acquisition plan `configs/images.plan.json` covers the two authorized 
 
 ### Validation archive (`ILSVRC2012_img_val.tar`) PowerShell commands
 
+- **R4 Verified Acquisition Result (`2026-12-09`)**: Acquired and promoted to `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar` via `scripts/download_torrent.py` (`acquisition_method: torrent_peer_wire`, `3,217/3,217` pieces @ `2,097,152` B, `retry_count: 1`), `6,744,924,160` bytes, MD5 `29b22e2961454d5413ddabcf34fc5622`, SHA-256 `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`, `50,000` unique IDs (`ILSVRC2012_val_00000001..00050000.JPEG`), `50,000/50,000` Pillow `Image.verify()` + RGB decode pass, `decoder_warning_count: 0`, `decode_failures: []`. Verified via `inventory_inputs.py --verify-validation-archive`, `download_torrent.py verify`, `download_imagenet.py verify`, and `status`. Historical damaged `..\test research\data\ILSVRC2012_img_val.tar` remains untouched.
+
 ~~~powershell
 $py = '../test research/.venv/Scripts/python.exe'
 $plan = 'configs/images.plan.json'

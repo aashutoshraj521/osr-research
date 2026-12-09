@@ -1,6 +1,45 @@
 # Project status
 
-Updated 2026-12-08 | Phase 2C Checkpoint 1 | Pre-download preparation, R3 recovery & lock verification complete (ahead of full `ILSVRC2012_img_val.tar` acquisition and standalone `ILSVRC2012_img_train.tar` launch)
+Updated 2026-12-09 | Phase 2C Checkpoint 2 | `ILSVRC2012_img_val.tar` acquired, fully verified (`50,000/50,000` JPEGs), and promoted cleanly (ahead of standalone `ILSVRC2012_img_train.tar` launch)
+
+## Phase 2C Checkpoint 2 — Validation Archive (`ILSVRC2012_img_val.tar`) Acquisition & Full Verification
+
+- **Last updated date**: 2026-12-09
+- **Current research phase**: Phase 2C — Image acquisition preparation, validation archive verification, and standalone training transfer launch (Checkpoint 2 complete; standalone `ILSVRC2012_img_train.tar` launch next).
+- **Approved tasks**: Resume `ILSVRC2012_img_val.tar` from R3's verified partial (`1/3217` pieces, `2,097,152` B) via `scripts/download_torrent.py`; pass pre-promotion `verify_validation_archive()` (`6,744,924,160` B, MD5 `29b22e2961454d5413ddabcf34fc5622`, SHA-256 provenance, flat `r:` TAR structure, `50,000` unique IDs, Pillow `Image.verify()` + full RGB decode); promote atomically to `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`; run standalone `inventory_inputs.py --verify-validation-archive`, `download_torrent.py verify`, `download_imagenet.py verify`, and `status`; confirm damaged archive untouched; push Checkpoint 2 before R5 training launch.
+- **Completed implementation**:
+  - Resumed and completed `ILSVRC2012_img_val.tar` via `scripts/download_torrent.py` (`acquisition_method: torrent_peer_wire`, `3,217/3,217` pieces verified, `retry_count: 1`, `last_error: null`), passed pre-promotion `verify_validation_archive()`, atomically promoted `ILSVRC2012_img_val.tar.torrent.part` to `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`, and recorded `status: "complete"` in `D:/OSR-Datasets/downloads/download_manifest.json`.
+  - Executed standalone `scripts/inventory_inputs.py --verify-validation-archive D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`, `scripts/download_torrent.py verify`, `scripts/download_imagenet.py verify`, and `status` checks ahead of any `ILSVRC2012_img_train.tar` initialization or launch.
+  - Confirmed `ILSVRC2012_img_val.tar.torrent.part` was cleanly removed upon atomic promotion, `..\test research\data\ILSVRC2012_img_val.tar` remains untouched (`6,744,924,160` B, UTC `2026-12-04T04:45:07`), and `ILSVRC2012_img_train.tar` has not yet been initialized or started.
+- **Files created or modified**:
+  - `docs/PROJECT_STATUS.md`, `docs/DOWNLOADS.md`, `docs/CHANGELOG.md`
+  - External outputs (outside Git): `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar` (`6,744,924,160` B), `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_val.tar.torrent_state.json` (`3,217/3,217` pieces, `status: "complete"`), `D:/OSR-Datasets/downloads/download_manifest.json`.
+- **Commands executed**:
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/inventory_inputs.py --verify-validation-archive D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/download_torrent.py verify --plan configs/images.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_val.tar-5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5.torrent --expected-info-hash 5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/download_imagenet.py verify`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/download_imagenet.py status` and `scripts/download_torrent.py status`
+  - `Get-ChildItem "D:\OSR-Datasets\downloads\partial"`, `Get-Item "D:\OSR-Datasets\downloads\completed\ILSVRC2012_img_val.tar"`, `Get-Item "..\test research\data\ILSVRC2012_img_val.tar"`, `Get-PSDrive D`, and `git diff --check`
+- **Actual measured results**:
+  - **`ILSVRC2012_img_val.tar` (`inventory_inputs.py --verify-validation-archive`)**:
+    - `filename`: `"ILSVRC2012_img_val.tar"`, `bytes`: `6,744,924,160` (exact match)
+    - `md5`: `"29b22e2961454d5413ddabcf34fc5622"` (matches reference)
+    - `sha256`: `"c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0"`
+    - `tar_member_files`: `50,000`, `unique_ids`: `50,000` (`ILSVRC2012_val_00000001..00050000.JPEG`), `verified_jpeg_count`: `50,000`, `decoder_warning_count`: `0`, `decode_failures`: `[]`
+  - **`download_torrent.py verify`**: Passed (`3,217/3,217` pieces @ `2,097,152` B, `acquisition_method: torrent_peer_wire`, `retry_count: 1`, SHA-256 `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`).
+  - **`download_imagenet.py verify`**: All 3 completed manifest entries verified:
+    - `ILSVRC2012_devkit_t12.tar.gz`: `b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953`
+    - `ILSVRC2012_bbox_train_v2.tar.gz`: `395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7`
+    - `ILSVRC2012_img_val.tar`: `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`
+  - **Disk & historical baseline integrity**: `D:` free space = `979,774,390,272` B (`979.77 GB` / `912.49 GiB`), `Used = 20,411,920,384` B; `..\test research\data\ILSVRC2012_img_val.tar` untouched (`6,744,924,160` B, UTC `2026-12-04T04:45:07`).
+- **Software verification status**: Passed (`inventory_inputs.py --verify-validation-archive`, `download_torrent.py verify`, `download_imagenet.py verify`, `status`, and `git diff --check` all exited `0`; `50/50` unit/integration tests verified at Checkpoint 1 `1e7ca10` with zero code/config/test modifications since).
+- **Known errors and limitations**: `ILSVRC2012_img_train.tar` (`147,897,477,120` B) has not yet been launched; official `image-net.org` endpoints remain timed out, so R5 will launch `ILSVRC2012_img_train.tar` via `scripts/download_torrent.py` (`archive.org` strict-TLS BEP-19 web-seed). Existing `..\test research\data\ILSVRC2012_img_val.tar` remains damaged and untouched.
+- **Pending implementation tasks**:
+  1. **R5 (`ILSVRC2012_img_train.tar` standalone launch)**: Launch `ILSVRC2012_img_train.tar` (`147,897,477,120` B, info hash `a306397ccf9c2ead27155983c254227c0fd938e2`) via standalone PowerShell process (or lock-protected `init` fallback), push Checkpoint 3, and stop Phase 2C immediately.
+  2. **Post-Phase 2C (Phase 2D / 3)**: Complete & verify `ILSVRC2012_img_train.tar`, run `scripts/inventory_inputs.py --finalize`, smoke + regression, and production dataset construction.
+- **Research decisions requiring approval**: None (all required ILSVRC2012 CLS-LOC inputs authorized on 2026-12-08; scientific methodology v1.2 unchanged).
+- **Paths to supporting files**: `configs/images.plan.json`, `docs/DOWNLOADS.md`, `D:/OSR-Datasets/downloads/download_manifest.json`, `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`, `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_val.tar.torrent_state.json`.
+- **Relevant Git commit identifiers**: Checkpoint 1 at `1e7ca10` (Phase 2C Checkpoint 2 commit created immediately following this status update).
 
 ## Phase 2C Checkpoint 1 — Image Acquisition Plan, Script Compatibility, R3 Multi-Provider Probes, & Live Recovery Verification
 
