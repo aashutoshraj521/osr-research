@@ -1,0 +1,52 @@
+{
+  "plan_version": "1.0",
+  "dataset_version": "ILSVRC2012 CLS-LOC",
+  "resources": [
+    {
+      "filename": "ILSVRC2012_img_train.tar",
+      "dataset_version": "ILSVRC2012 CLS-LOC",
+      "provider": "image-net.org",
+      "approved_providers": ["image-net.org", "academictorrents.com"],
+      "official_url": "https://image-net.org/data/ILSVRC/2012/ILSVRC2012_img_train.tar",
+      "url_env": "OSR_TRAIN_IMG_URL",
+      "expected_bytes": 147897477120,
+      "maximum_bytes": 147897477120,
+      "md5": "1d675b47d978889d74fa0da5fadfb00e",
+      "torrent_info_hash": "a306397ccf9c2ead27155983c254227c0fd938e2",
+      "torrent_details_url": "https://academictorrents.com/details/a306397ccf9c2ead27155983c254227c0fd938e2",
+      "allowed_hosts": ["image-net.org", "www.image-net.org"],
+      "allowed_redirect_hosts": ["image-net.org", "www.image-net.org"],
+      "allowed_webseed_hosts": ["archive.org", "*.archive.org", "image-net.org", "www.image-net.org"],
+      "allowed_webseed_redirect_hosts": ["archive.org", "*.archive.org", "image-net.org", "www.image-net.org"],
+      "require_tls": true,
+      "require_range_resume": true,
+      "allow_small_whole": false,
+      "allow_peer_wire": false,
+      "archive_layout": "nested_tar_1000_wnids"
+    },
+    {
+      "filename": "ILSVRC2012_img_val.tar",
+      "dataset_version": "ILSVRC2012 CLS-LOC",
+      "provider": "image-net.org",
+      "approved_providers": ["image-net.org", "academictorrents.com"],
+      "official_url": "https://image-net.org/data/ILSVRC/2012/ILSVRC2012_img_val.tar",
+      "url_env": "OSR_VAL_IMG_URL",
+      "expected_bytes": 6744924160,
+      "maximum_bytes": 6744924160,
+      "md5": "29b22e2961454d5413ddabcf34fc5622",
+      "torrent_info_hash": "5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5",
+      "torrent_details_url": "https://academictorrents.com/details/5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5",
+      "allowed_hosts": ["image-net.org", "www.image-net.org"],
+      "allowed_redirect_hosts": ["image-net.org", "www.image-net.org"],
+      "allowed_webseed_hosts": ["archive.org", "*.archive.org", "image-net.org", "www.image-net.org"],
+      "allowed_webseed_redirect_hosts": ["archive.org", "*.archive.org", "image-net.org", "www.image-net.org"],
+      "require_tls": true,
+      "require_range_resume": true,
+      "allow_small_whole": false,
+      "allow_peer_wire": true,
+      "archive_layout": "flat_jpeg_50000",
+      "expected_image_count": 50000,
+      "verify_jpegs": true
+    }
+  ]
+}

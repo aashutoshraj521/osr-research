@@ -55,6 +55,73 @@ $ih = '28202f4f8dde5c9b26d406f5522f8763713e605b'
 
 - Verified `ILSVRC2012_bbox_train_v2.tar.gz`: `20,861,852` bytes, MD5 `9271167e2176350e65cfe4e546f14b17`, SHA-256 `395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7`, `545,546` tar members (`544,546` regular XML files, `1,000` WNID directories, `0` unsafe members). Neither `ILSVRC2012_img_val.tar` nor `ILSVRC2012_img_train.tar` has been started.
 
+## Phase 2C JPEG image acquisition (`configs/images.plan.json`)
+
+The image acquisition plan `configs/images.plan.json` covers the two authorized ILSVRC2012 CLS-LOC JPEG archives with exact hard caps (`expected_bytes == maximum_bytes`), `require_tls: true`, `require_range_resume: true`, `allow_small_whole: false`, resource-specific hostname/redirect allowlists, and zero embedded credentials or query tokens:
+
+| Archive | Expected / max bytes | Reference MD5 | Academic Torrents info hash | Transport / fallback |
+| --- | ---: | --- | --- | --- |
+| `ILSVRC2012_img_val.tar` | `6,744,924,160` | `29b22e2961454d5413ddabcf34fc5622` | `5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5` | `allow_peer_wire: true` (`torrent_peer_wire`, zero upload, per-piece SHA-1 + pre-promotion `verify_jpegs`) |
+| `ILSVRC2012_img_train.tar` | `147,897,477,120` | `1d675b47d978889d74fa0da5fadfb00e` | `a306397ccf9c2ead27155983c254227c0fd938e2` | `allow_peer_wire: false` (strict-TLS BEP-19 `archive.org` / `*.archive.org` HTTPS web-seed) |
+
+### Phase 2C R3 observed probes & live recovery (`2026-12-08`)
+
+- **Official `image-net.org` probe**: DNS resolved (`64:ff9b::ab40:4410:443`, `171.64.68.16:443`); strict-TLS HTTPS `HEAD` (12s timeout, no retries) timed out on both `ILSVRC2012_img_val.tar` and `ILSVRC2012_img_train.tar` (`URLError(TimeoutError('timed out'))`, `24.031s`).
+- **`ILSVRC2012_img_val.tar` `.torrent` (`5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5`, `64,933` B)**: `3,217` pieces @ `2,097,152` B, single-file layout. `url-list` contained two plaintext `http://www.image-net.org/...` entries and `https://s3.amazonaws.com/yaroslavvb/ILSVRC2012_img_val.tar` (`0` approved HTTPS web-seeds, `3` rejected, `archive.org` absent, `s3.amazonaws.com` `403`/unapproved). Trackers `https://academictorrents.com/announce.php` and `udp://tracker.opentrackr.org:1337/announce` (`11` complete / `17` incomplete at probe) were reachable. Live download-only BEP-3 peer-wire recovery (`start` -> `stop` -> `status` -> `recheck`) verified `1/3217` pieces (`2,097,152` B) preserved on disk (`status: "paused"`).
+- **`ILSVRC2012_img_train.tar` `.torrent` (`a306397ccf9c2ead27155983c254227c0fd938e2`, `1,410,941` B)**: `70,524` pieces @ `2,097,152` B, single-file layout. Approved HTTPS web-seed `https://archive.org/download/ILSVRC2012_img_train.tar/ILSVRC2012_img_train.tar` (`0` rejected) redirected to `dn720002.ca.archive.org` and returned HTTP `206` (`Content-Range: bytes 0-0/147897477120`, `Content-Length: 1`). Trackers `https://academictorrents.com/announce.php` and `udp://tracker.opentrackr.org:1337/announce` (`8` complete / `16` incomplete) were reachable.
+- **Duplicate-writer protection**: Concurrent `download_torrent.py start` while `D:/OSR-Datasets/downloads/writer.lock` was held exited `1` with `"Another writer holds this directory"` leaving `download_manifest.json` and `partial/` untouched.
+
+### Validation archive (`ILSVRC2012_img_val.tar`) PowerShell commands
+
+~~~powershell
+$py = '../test research/.venv/Scripts/python.exe'
+$plan = 'configs/images.plan.json'
+$valTorrent = 'D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_val.tar-5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5.torrent'
+$valIh = '5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5'
+
+# Initialize manifest/state (lock-protected, no transfer), start/resume, monitor, stop, recheck, verify
+& $py scripts/download_torrent.py init --plan $plan --torrent $valTorrent --expected-info-hash $valIh
+& $py -u scripts/download_torrent.py start --plan $plan --torrent $valTorrent --expected-info-hash $valIh
+& $py scripts/download_torrent.py status
+& $py scripts/download_torrent.py stop
+& $py scripts/download_torrent.py recheck --plan $plan --torrent $valTorrent --expected-info-hash $valIh
+& $py scripts/download_torrent.py verify --plan $plan --torrent $valTorrent --expected-info-hash $valIh
+
+# Standalone full validation archive audit (6,744,924,160 B, MD5, SHA-256, 50,000 unique IDs & RGB JPEG decode)
+& $py scripts/inventory_inputs.py --verify-validation-archive D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar
+& $py scripts/download_imagenet.py verify
+& $py scripts/download_imagenet.py status
+~~~
+
+### Training archive (`ILSVRC2012_img_train.tar`) PowerShell commands
+
+Run in a standalone researcher-controlled PowerShell terminal (redirecting stdout/stderr to `D:/OSR-Datasets/downloads/logs/`). Do **not** run `verify` while `ILSVRC2012_img_train.tar` is still incomplete; monitor via lock-free `status`.
+
+~~~powershell
+$py = '../test research/.venv/Scripts/python.exe'
+$plan = 'configs/images.plan.json'
+$trainTorrent = 'D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent'
+$trainIh = 'a306397ccf9c2ead27155983c254227c0fd938e2'
+$logs = 'D:/OSR-Datasets/downloads/logs'
+New-Item -ItemType Directory -Force $logs | Out-Null
+$tag = Get-Date -Format yyyyMMdd-HHmmss
+
+# Optional pre-registration (safe without starting transfer)
+& $py scripts/download_torrent.py init --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh
+
+# Start or resume standalone transfer (16 MiB checkpoint batching, strict-TLS archive.org BEP-19)
+& $py -u scripts/download_torrent.py start --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh 1> "$logs/train-$tag.out" 2> "$logs/train-$tag.err"
+
+# Monitor, cooperative stop, recheck verified pieces, resume, and final verify (after completion)
+& $py scripts/download_torrent.py status
+& $py scripts/download_torrent.py stop
+& $py scripts/download_torrent.py recheck --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh
+& $py scripts/download_torrent.py verify --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh
+& $py scripts/download_imagenet.py verify
+~~~
+
+When official `image-net.org` HTTPS becomes reachable and direct URLs are provided at runtime via `$env:OSR_VAL_IMG_URL` / `$env:OSR_TRAIN_IMG_URL`, `scripts/download_imagenet.py run --plan configs/images.plan.json --approved` also enforces the same resource allowlists, 16 MiB checkpoints, HTTP `206` Range resume, and pre-promotion validation checks (refusing to overwrite incomplete torrent partials).
+
 ### Milestone E observed offline inventory & capacity reconciliation (`2026-12-08`)
 
 - Safe devkit extraction & official label verification (`D:/OSR-Datasets/devkit/data`): `meta.mat` (`1,000` WNIDs, IDs `1..1000`, SHA-256 `e159ee2fe4bcc4d03e7429e7ff35e6ec553b2a901018b559f400a2b0ae117a30`) and `ILSVRC2012_validation_ground_truth.txt` (`50,000` ordered IDs, SHA-256 `88d44095bd81cb785618db8e72eeb025fa1f646adf359d9b0efbf625244e0df3`).

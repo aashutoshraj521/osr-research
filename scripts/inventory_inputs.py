@@ -12,7 +12,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from storage import _safe_member_filename, inventory_annotations, loadmat, sha, write  # noqa: E402
+from storage import _safe_member_filename, inventory_annotations, loadmat, sha, verify_validation_archive, write  # noqa: E402
 
 OFFICIAL_DEVKIT_MD5 = "fa75699e90414af021442c21a62c3abf"
 OFFICIAL_XML_MD5 = {
@@ -115,10 +115,35 @@ def _build_class_distribution_csv(
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--finalize", action="store_true")
     parser.add_argument("--aggregate-out", type=Path, default=None)
+    parser.add_argument("--verify-validation-archive", type=Path, default=None)
+    parser.add_argument("--expected-count", type=int, default=50000)
+    parser.add_argument("--expected-bytes", type=int, default=6744924160)
+    parser.add_argument("--expected-md5", type=str, default="29b22e2961454d5413ddabcf34fc5622")
+    parser.add_argument("--expected-sha256", type=str, default=None)
+    parser.add_argument("--allow-noncanonical-filename", action="store_true")
     args = parser.parse_args()
+
+    if args.verify_validation_archive is not None:
+        try:
+            summary = verify_validation_archive(
+                args.verify_validation_archive,
+                expected_bytes=args.expected_bytes,
+                expected_md5=args.expected_md5 or None,
+                expected_sha256=args.expected_sha256 or None,
+                expected_count=args.expected_count,
+                strict_filename=not args.allow_noncanonical_filename,
+            )
+        except (OSError, ValueError, tarfile.TarError) as exc:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(summary, indent=2))
+        return
+
+    if args.config is None:
+        parser.error("--config is required unless --verify-validation-archive is provided")
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf8"))
     repo_root = Path(__file__).resolve().parents[1]

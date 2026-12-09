@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from vision import np, sha
@@ -531,6 +531,174 @@ def _safe_member_filename(name: str) -> str:
     if not clean or ".." in Path(clean).parts:
         raise ValueError(f"Unsafe tar member path: {name!r}")
     return Path(clean).name
+
+
+_VAL_JPEG_RE = re.compile(r"ILSVRC2012_val_(\d{8})\.JPEG")
+
+
+def verify_validation_archive(
+    archive_path: Path | str,
+    *,
+    expected_filename: str | None = "ILSVRC2012_img_val.tar",
+    expected_bytes: int = 6744924160,
+    expected_md5: str | None = "29b22e2961454d5413ddabcf34fc5622",
+    expected_sha256: str | None = None,
+    expected_count: int = 50000,
+    strict_filename: bool = True,
+) -> dict[str, Any]:
+    """Stream-verify ILSVRC2012 validation TAR archive, hashes, IDs, and every JPEG decode."""
+    archive = Path(archive_path)
+    if not archive.is_file():
+        raise FileNotFoundError(f"Validation archive not found: {archive}")
+    if strict_filename and expected_filename and archive.name != expected_filename:
+        raise ValueError(f"Unexpected validation archive filename {archive.name!r}, expected {expected_filename!r}")
+    if isinstance(expected_count, bool) or int(expected_count) < 1:
+        raise ValueError(f"expected_count must be >= 1, got {expected_count!r}")
+    expected_count = int(expected_count)
+    if isinstance(expected_bytes, bool) or int(expected_bytes) < 0:
+        raise ValueError(f"expected_bytes must be >= 0, got {expected_bytes!r}")
+    expected_bytes = int(expected_bytes)
+    if expected_md5 is None and expected_sha256 is None:
+        raise ValueError("At least one of expected_md5 or expected_sha256 must be provided")
+
+    actual_bytes = archive.stat().st_size
+    if actual_bytes != expected_bytes:
+        raise ValueError(f"Validation archive size mismatch for {archive}: {actual_bytes} != {expected_bytes}")
+
+    md5_hasher = hashlib.md5()
+    sha256_hasher = hashlib.sha256()
+    chunk_size = 4 * 1024 * 1024
+    with archive.open("rb") as f:
+        while True:
+            buf = f.read(chunk_size)
+            if not buf:
+                break
+            md5_hasher.update(buf)
+            sha256_hasher.update(buf)
+
+    actual_md5 = md5_hasher.hexdigest()
+    actual_sha256 = sha256_hasher.hexdigest()
+    if expected_md5 is not None and actual_md5 != expected_md5.lower():
+        raise ValueError(f"Validation archive MD5 mismatch for {archive}: {actual_md5} != {expected_md5.lower()}")
+    if expected_sha256 is not None and actual_sha256 != expected_sha256.lower():
+        raise ValueError(f"Validation archive SHA-256 mismatch for {archive}: {actual_sha256} != {expected_sha256.lower()}")
+
+    tar_member_files = 0
+    verified_jpeg_count = 0
+    decoder_warning_count = 0
+    seen_ids: set[str] = set()
+    duplicate_ids: list[str] = []
+    decode_failures: list[dict[str, str]] = []
+
+    with tarfile.open(archive, "r:") as tf:
+        while (member := tf.next()) is not None:
+            clean = member.name.replace("\\", "/")
+            posix = PurePosixPath(clean)
+            if not clean or clean.startswith("/") or ":" in clean or ".." in posix.parts:
+                raise ValueError(f"Unsafe tar member path: {member.name!r}")
+            if member.isdir():
+                tf.members.clear()
+                continue
+            if not member.isfile():
+                raise ValueError(f"Unsafe tar member type: {member.name!r}")
+            if len(posix.parts) != 1:
+                raise ValueError(f"Expected flat archive layout, got nested member: {member.name!r}")
+
+            fname = _safe_member_filename(member.name)
+            match = _VAL_JPEG_RE.fullmatch(fname)
+            if match is None:
+                raise ValueError(f"Unexpected validation archive member filename: {member.name!r}")
+            idx = int(match.group(1))
+            if not (1 <= idx <= expected_count):
+                raise ValueError(f"Validation image index out of range 1..{expected_count}: {member.name!r}")
+
+            tar_member_files += 1
+            stem = Path(fname).stem
+            if stem in seen_ids:
+                duplicate_ids.append(member.name)
+            seen_ids.add(stem)
+
+            stream = tf.extractfile(member)
+            if stream is None:
+                decode_failures.append({"member": member.name, "error": "extractfile returned None"})
+                tf.members.clear()
+                continue
+            with stream:
+                data = stream.read()
+            if len(data) != member.size:
+                decode_failures.append({
+                    "member": member.name,
+                    "error": f"Short tar member read: {len(data)} != {member.size}",
+                })
+                tf.members.clear()
+                continue
+
+            with warnings.catch_warnings(record=True) as ws:
+                warnings.simplefilter("always")
+                try:
+                    with Image.open(io.BytesIO(data)) as im:
+                        im.verify()
+                    with Image.open(io.BytesIO(data)) as im:
+                        if im.format != "JPEG" or im.size[0] <= 0 or im.size[1] <= 0:
+                            raise ValueError(
+                                f"Invalid JPEG metadata: format={im.format!r}, size={im.size!r}"
+                            )
+                        rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+                        if (
+                            rgb.ndim != 3
+                            or rgb.shape[2] != 3
+                            or rgb.dtype != np.uint8
+                            or rgb.shape[0] <= 0
+                            or rgb.shape[1] <= 0
+                        ):
+                            raise ValueError(
+                                f"Invalid decoded RGB array: shape={rgb.shape!r}, dtype={rgb.dtype!r}"
+                            )
+                except (
+                    OSError,
+                    EOFError,
+                    SyntaxError,
+                    ValueError,
+                    Image.DecompressionBombError,
+                    Image.UnidentifiedImageError,
+                ) as exc:
+                    decode_failures.append({"member": member.name, "error": repr(exc)})
+                else:
+                    verified_jpeg_count += 1
+                finally:
+                    if ws:
+                        decoder_warning_count += len(ws)
+            tf.members.clear()
+
+    expected_ids = {f"ILSVRC2012_val_{i:08d}" for i in range(1, expected_count + 1)}
+    missing_ids = sorted(expected_ids - seen_ids)
+    extra_ids = sorted(seen_ids - expected_ids)
+
+    if decode_failures or duplicate_ids or missing_ids or extra_ids or len(seen_ids) != expected_count:
+        problems: list[str] = []
+        if decode_failures:
+            problems.append(f"decode_failures={len(decode_failures)} sample={decode_failures[:5]!r}")
+        if duplicate_ids:
+            problems.append(f"duplicate_ids={len(duplicate_ids)} sample={duplicate_ids[:5]!r}")
+        if missing_ids:
+            problems.append(f"missing_ids={len(missing_ids)} sample={missing_ids[:5]!r}")
+        if extra_ids:
+            problems.append(f"extra_ids={len(extra_ids)} sample={extra_ids[:5]!r}")
+        if len(seen_ids) != expected_count:
+            problems.append(f"unique_ids={len(seen_ids)} != expected_count={expected_count}")
+        raise ValueError(f"Validation archive verification failed for {archive}: " + "; ".join(problems))
+
+    return {
+        "filename": archive.name,
+        "bytes": actual_bytes,
+        "md5": actual_md5,
+        "sha256": actual_sha256,
+        "tar_member_files": tar_member_files,
+        "unique_ids": len(seen_ids),
+        "verified_jpeg_count": verified_jpeg_count,
+        "decoder_warning_count": decoder_warning_count,
+        "decode_failures": [],
+    }
 
 
 def selective_extract_from_tar(
