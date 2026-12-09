@@ -390,3 +390,8 @@ Preparation only. No acquisition, production or training. See PRE_DATASET_READIN
 
 ### 2026-12-09 Phase A — Verify production gates and replay seven stored foreground instances (parent a9bb0f8)
 Preparation only. No acquisition, production or training. See PRE_DATASET_READINESS.md for evidence and outstanding gates.
+
+Phase A closeout on 2026-12-09 covers recovery, readiness, in-memory ablation preparation and synthetic geometry checks only. Production commits 6e9317d, 83c80b6, c40b4f4, a9bb0f8 and 8e1d853 cover configs/production.yaml, src/build.py, readiness.py, ablation.py, scripts/check_ablation.py and focused tests. Experimental 70cc605 and 985613a cover candidate search, batching and metrics. Ran unittest discovery (54/54 production and 2/2 experimental), check_ablation.py (7/7) and local digest and inventory checks. See [readiness](PRE_DATASET_READINESS.md) for commands, measurements and gates, [audit](RECOVERY_AUDIT.md) for corrected failures and [plan](EXPERIMENT_PLAN.md) for pending geometry, noise, model and partition approvals. Training input 0/70524 pieces. Await researcher standalone transfer and Phase B. Resolve this report commit with git log -1 --diff-filter=A --format=%H -- docs/PRE_DATASET_READINESS.md.
+
+### 2026-12-09 Phase A — Record Phase A evidence, experimental boundaries and blocked handoff (parent 8e1d853)
+Preparation only. No acquisition, production or training. See PRE_DATASET_READINESS.md for evidence and outstanding gates.

@@ -47,3 +47,6 @@ Acquired and verified `ILSVRC2012_img_val.tar` into `D:/OSR-Datasets/downloads/c
 ## 2026-12-09 - Phase 2C Checkpoint 3 (Standalone training archive handoff & Phase 2C stop)
 
 Attempted detached `Start-Process` launch (`PID 8580`) for `ILSVRC2012_img_train.tar` (`147,897,477,120` B, info hash `a306397ccf9c2ead27155983c254227c0fd938e2`), confirmed tracker probe (`academictorrents.com` HTTPS, `tracker.opentrackr.org` UDP `7` complete / `1` incomplete) and job-object termination on runner shell exit, and cleanly registered `ILSVRC2012_img_train.tar` via `scripts/download_torrent.py init` (`status: "initialized"`, `0/70,524` pieces, `acquisition_method: "torrent_webseed"`, `webseed_hosts: ["archive.org"]`, `writer.lock` free, zero active downloaders). Documented exact researcher-controlled standalone PowerShell launch, monitoring, stop, recheck, resume, and verify commands (`979.77 GB` / `912.49 GiB` remaining on `D:`) and stopped Phase 2C cleanly ahead of full training archive completion and downstream dataset construction.
+
+## 2026-12-09 — Phase A preparation
+Corrected archive routing, added production preflight and reusable geometry, mask and exposure checks. Verified seven stored instances. Experimental bucket fitting and sampling remain in test-research. See [readiness](PRE_DATASET_READINESS.md).

@@ -1,7 +1,7 @@
 # OSR Research — Approved Experimental Plan (`E1`–`E5`)
 
 - **Status**: Approved experimental scope recorded (`2026-12-09`)
-- **Execution Boundary**: **NOT implemented or trained in the current phase.** Production dataset construction (`ImageNet-BBox` and `ImageNet-Instance-Foreground`) and pending methodological reviews must complete before any `E1`–`E5` training or ablation execution.
+- **Execution Boundary**: Phase A covers in-memory utilities and synthetic checks only. Production dataset construction (`ImageNet-BBox` and `ImageNet-Instance-Foreground`) and pending methodological reviews must complete before any `E1`–`E5` training or ablation execution.
 
 ---
 
@@ -27,16 +27,16 @@ The total number of primary training preprocessing conditions per selected archi
 
 > **Primary Hypothesis**: Suppressing natural background shortcuts improves semantic feature learning and rejection of semantically adjacent unknown objects in Open Set Recognition (OSR).
 
-By progressively isolating framing (`E1 → E2`), localization (`E2 → E3`), background removal (`E3 → E4`), and background replacement (`E4 → E5`), the five conditions separate background-shortcut reliance from spatial framing and foreground-boundary artifacts.
+E1 to E2 can change visible content and scale together. E2 to E3 can change context, framing and enlargement. These contrasts cannot identify a single cause. A secondary hypothesis is that class-independent noise reduces reliance on constant-background cues. Neither hypothesis has been established.
 
 ---
 
 ## 3. Six Intended Experimental Comparisons
 
-1. **`E1 vs E2`** — Isolates the effect of aspect-ratio-preserving square padding vs conventional architecture-specific crop/resize preprocessing on original full images.
-2. **`E2 vs E3`** — Isolates the effect of object localization (cropping to the foreground-matched region) while retaining natural local background.
-3. **`E3 vs E4`** — Isolates the effect of removing natural local background in favor of a black background under identical foreground geometry.
-4. **`E4 vs E5`** — Isolates the effect of a constant black background vs a class-independent synthetic noise background under identical foreground geometry and mask membership.
+1. **`E1 vs E2`** — Compares outcomes after changing aspect-ratio-preserving square padding vs conventional architecture-specific crop/resize preprocessing on original full images.
+2. **`E2 vs E3`** — Compares outcomes after changing localization, framing and apparent object scale while retaining natural local background.
+3. **`E3 vs E4`** — Compares outcomes after changing removing natural local background in favor of a black background under identical foreground geometry.
+4. **`E4 vs E5`** — Compares outcomes after changing a constant black background vs a class-independent synthetic noise background under identical foreground geometry and mask membership.
 5. **`E1 vs E4`** — End-to-end comparison between conventional full-image preprocessing and extracted black-background foregrounds (`ImageNet-Instance-Foreground`).
 6. **`E1 vs E5`** — End-to-end comparison between conventional full-image preprocessing and foregrounds composited on class-independent synthetic noise.
 
@@ -64,7 +64,7 @@ Across all `E1`–`E5` training and comparison runs for a given architecture, th
 ### Padding-Geometry Shortcuts and Model Capacity Allocation
 
 - Aspect-ratio-preserving square padding (`E2`, `E3`, `E4`, `E5`) introduces deterministic rectangular border regions whose dimensions reflect original image or tight-crop aspect ratios. Models can potentially exploit border/padding geometry as a spurious cue or allocate convolutional/attention capacity differently across foreground pixels vs zeroed/padded borders.
-- Separating `E1 vs E2` and `E2 vs E3` explicitly measures padding-geometry effects independently of background suppression, while keeping `E3`, `E4`, and `E5` geometrically identical isolates natural background vs black canvas vs synthetic noise.
+- Interpret E1–E3 jointly with framing, scale and context measurements. For E3–E5 check identical masks, foreground pixels and sampling geometry before attributing changes to backgrounds.
 - Preserve genuinely black foreground pixels using explicit `packbits_v1` mask membership rather than nonzero-RGB heuristics (per [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) §06A).
 
 ### Diagnostic Inference Experiments
@@ -97,6 +97,18 @@ The following four design decisions are **NOT finalized** and are **explicitly m
 
 ---
 
-## 8. Non-Implementation Boundary
+## 8. Phase A review queue
 
-This document records approved experimental scope and pending methodological boundaries only. **No `E1`–`E5` data loaders, synthetic noise pipelines, model training scripts, or OSR evaluation/ablation runs are implemented or executed in the current acquisition/recovery phase.**
+Square padding and control 7 remain in force. Variable rectangular batches conflict with fixed resolution even at equal pixel count. Adoption requires explicit review, including matched E3–E5 assignments based on the same native rectangle. Keep E1 conventional. Use only observable dimensions at inference, including unknowns. Never fit on validation, unknown or test samples. Freeze on known training data after partitions are approved. Mixed classes are permitted. Audit class diversity and geometry shortcuts descriptively.
+
+The separate test-research prototype compares deterministic log-ratio K-means and direct grid search with a square baseline. See [readiness](PRE_DATASET_READINESS.md). No additional condition or permanent geometry change follows. Compare source-balanced rotation of one instance per epoch against repeating E1/E2 once per eligible instance, with explicit source weights and exposure counts. Neither policy is selected.
+
+Compare shared foreground resampling against mask-aware resampling before choosing interpolation. Independent RGB filtering can mix background colors at boundaries. E5 distribution, channel dependence, refresh schedule, seeds and train/evaluation backgrounds remain open.
+
+### Architecture checks pending selection
+
+For CNNs trace strides and minimum feature maps through downsampling, check adaptive pooling versus fixed heads and BatchNorm behavior on partial batches. For ViTs check divisibility, rectangular patch grids, absolute position interpolation, relative offsets, attention masks and token cost. For windowed models inspect shifted windows, alignment, internal padding and resolution-dependent cost. Acceptance of a tensor does not establish accuracy. No forward pass was performed.
+
+### Inference diagnostics pending trained models
+
+Test background-only recognition, silhouette, padding geometry, scale and position sensitivity, background swaps, separate foreground/background occlusions and suitable attribution methods. Distinguish meaningful shape from artificial borders. Removing easy cues does not establish semantic learning or how spare capacity is used.
