@@ -58,7 +58,7 @@ Every significant Phase 2 and recent-session task below is assigned strictly one
 
 ### 4.1 Software Test Suite (`1e7ca10`–`c48bb88`)
 - **Command**: `& "..\test research\.venv\Scripts\python.exe" -m unittest discover -s tests -v`
-- **Result**: `Ran 50 tests in 105.353s` — **`OK`** (exit code `0`).
+- **Result**: `Ran 50 tests in 116.616s` — **`OK`** (exit code `0`, independently re-verified post-sync on `98a2660`; baseline pre-edit run on `c48bb88` passed 50/50 in `105.353s`).
   - `tests/test_archives.py`: 2 passed
   - `tests/test_download.py`: 22 passed
   - `tests/test_phase1_acceptance.py`: 3 passed
@@ -101,7 +101,7 @@ Every significant Phase 2 and recent-session task below is assigned strictly one
 1. **Global `verify` subcommands reject while `ILSVRC2012_img_train.tar` is `"initialized"`**:
    - In `scripts/download_imagenet.py` (lines 299–304) and `scripts/download_torrent.py` without `--torrent` (lines 1229–1232), `verify` iterates over **every** entry in `download_manifest.json` and enforces `require(s["status"] == "complete", "Incomplete resource")`. Because `ILSVRC2012_img_train.tar` is registered as `"status": "initialized"`, global `verify` fails with `Unsafe("Incomplete resource")`. Completed resources must be verified individually via `download_torrent.py verify --plan ... --torrent ... --expected-info-hash ...` or `inventory_inputs.py --verify-validation-archive ...` until `ILSVRC2012_img_train.tar` completes.
 2. **Configuration pointers still reference the historical damaged validation archive**:
-   - Both `D:\osr_phase1.yaml` (lines 21–26) and `configs/production.yaml` (lines 26–34) still set `validation_archive: ../test research/data/ILSVRC2012_img_val.tar` and `verified_inventory: null`. Updating `D:\osr_phase1.yaml` to `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar` (and verifying `train_archive` once complete) is deferred to Phase 2D `--finalize`.
+   - Both `D:\osr_phase1.yaml` (lines 26 and 31) and `configs/production.yaml` (lines 21 and 26) still set `validation_archive: ../test research/data/ILSVRC2012_img_val.tar` and `verified_inventory: null`. Updating `D:\osr_phase1.yaml` to `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar` (and verifying `train_archive` once complete) is deferred to Phase 2D `--finalize`.
 3. **Runner job-object containment terminates detached transfers**:
    - `Start-Process` child `PID 8580` created `0`-byte `ILSVRC2012_img_train.tar.torrent.part` and populated `tracker_probe` in `ILSVRC2012_img_train.tar.torrent_state.json`, then exited upon runner shell exit before writing any log bytes (`train_20261209-132859.{out,err}` = `0` B). Independent standalone PowerShell execution by the researcher is required.
 4. **Top-level `README.md` status line lags behind Phase 2C completion**:

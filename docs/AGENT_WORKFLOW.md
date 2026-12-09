@@ -29,7 +29,7 @@ Every session and task must begin by executing the **11-step mandatory startup p
 8. Inspect relevant `configs/` and `scripts/` / `src/` / `tests/` files for the requested scope.
 9. Inspect active processes (`Win32_Process` / Python), lock files (`D:/OSR-Datasets/downloads/writer.lock`), drive capacity (`Get-PSDrive`), and external download/dataset state without mutating healthy ongoing processes or data.
 10. Confirm task scope and authorization strictly from the researcher's prompt and recorded approvals, reporting conflicts before altering methodology.
-11. Maintain **continuous adherence throughout the task without relying on previous AI session history** — treat repository files, Git history, and verified disk state as the sole ground truth across sessions and interruptions.
+11. Maintain **continuous adherence throughout the task without relying on previous AI conversation history, account identity, or session memory** — treat repository files, Git history, and verified disk state as the sole ground truth across sessions and interruptions.
 
 ## 3. Safe Git Synchronization
 

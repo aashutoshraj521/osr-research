@@ -27,7 +27,7 @@ Execute these steps in order at the start of every task and session before editi
 8. **Inspect task-relevant code & configs**: Read relevant `configs/`, `src/`, `scripts/`, and `tests/` files for the requested scope.
 9. **Inspect runtime & external disk state**: Check active Python processes (`Win32_Process`), `D:/OSR-Datasets/downloads/writer.lock`, `Get-PSDrive D`, and manifest/partial state without mutating healthy ongoing processes or data.
 10. **Confirm prompt authorization**: Verify exact task scope solely from the researcher's prompt (plus recorded standing approvals); report any conflict before changing methodology or scope.
-11. **Continuous adherence without session memory**: Maintain continuous adherence throughout the task **without relying on previous AI session history** — treat repository files, Git history, and verified disk state as the sole ground truth.
+11. **Continuous adherence without session memory**: Maintain continuous adherence throughout the task **without relying on previous AI conversation history, account identity, or session memory** — treat repository files, Git history, and verified disk state as the sole ground truth.
 
 ## Authoritative Documentation Index
 

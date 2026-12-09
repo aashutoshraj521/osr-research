@@ -29,7 +29,7 @@ Updated 2026-12-09 | Phase 2 Recovery Audit & Permanent Workflow | Read-only Pha
   - `& "..\test research\.venv\Scripts\python.exe" scripts/download_torrent.py verify --plan configs/annotations.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_bbox_train_v2.tar.gz-28202f4f8dde5c9b26d406f5522f8763713e605b.torrent --expected-info-hash 28202f4f8dde5c9b26d406f5522f8763713e605b`
   - Read-only Python checks for `ILSVRC2012_devkit_t12.tar.gz` (MD5/SHA-256/`tarfile`), `ILSVRC2012_img_train.tar.torrent.part` (`GetCompressedFileSizeW`), `*.torrent_state.json` bitmasks, `..\test research\data\ILSVRC2012_img_val.tar`, `Get-PSDrive D`, `Get-CimInstance Win32_Process`, `git log`, `git status -uall`, `git diff --check`.
 - **Actual measured results**:
-  - **Unit & integration tests**: `Ran 50 tests in 105.353s` — `OK` (exit `0`).
+  - **Unit & integration tests**: `Ran 50 tests in 116.616s` — `OK` (exit `0`).
   - **Verified completed resources (`D:\OSR-Datasets\downloads\completed\`)**:
     - `ILSVRC2012_devkit_t12.tar.gz`: `2,568,145` B, MD5 `fa75699e90414af021442c21a62c3abf`, SHA-256 `b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953`, `18` tar members (`15` files, `3` dirs, `0` unsafe).
     - `ILSVRC2012_bbox_train_v2.tar.gz`: `20,861,852` B, MD5 `9271167e2176350e65cfe4e546f14b17`, SHA-256 `395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7`, `637/637` pieces verified (`download_torrent.py verify` exit `0`).
@@ -49,7 +49,7 @@ Updated 2026-12-09 | Phase 2 Recovery Audit & Permanent Workflow | Read-only Pha
   4. Finalize the four pending methodological review items in `docs/EXPERIMENT_PLAN.md` ahead of any `E1`–`E5` training implementation.
 - **Research decisions requiring approval**: Four downstream training/evaluation items in `docs/EXPERIMENT_PLAN.md` (`synthetic noise distribution`, `sampling policy`, `evaluation transformations`, `sample-matching strategy`) remain pending ChatGPT methodological review and researcher approval; scientific preprocessing methodology v1.2 (`C2 + D_adapt`) is unchanged.
 - **Paths to supporting files**: `AGENTS.md`, `docs/AGENT_WORKFLOW.md`, `docs/IMPLEMENTATION_RECORD.md`, `docs/EXPERIMENT_PLAN.md`, `docs/RECOVERY_AUDIT.md`, `docs/DOWNLOADS.md`, `docs/DATASET_CARD.md`, `docs/CHANGELOG.md`, `configs/images.plan.json`, `D:/OSR-Datasets/downloads/download_manifest.json`.
-- **Relevant Git commit identifiers**: Audited baseline `c48bb88` (`1e7ca10`, `e28567b`, `c48bb88`; Phase 2 recovery audit, permanent workflow, and experimental plan checkpoint created immediately following this status update).
+- **Relevant Git commit identifiers**: Audited Phase 2C baseline `c48bb88` (`1e7ca10`, `e28567b`, `c48bb88`); initial recovery/workflow/plan sync at `98a2660` (line-reference & wording verification refinement committed immediately following this update).
 
 ## Phase 2C Checkpoint 3 — Standalone Training Archive Handoff (`ILSVRC2012_img_train.tar`) & Clean Phase 2C Stop
 
