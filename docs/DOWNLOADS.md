@@ -97,7 +97,9 @@ $valIh = '5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5'
 
 ### Training archive (`ILSVRC2012_img_train.tar`) PowerShell commands
 
-Run in a standalone researcher-controlled PowerShell terminal (redirecting stdout/stderr to `D:/OSR-Datasets/downloads/logs/`). Do **not** run `verify` while `ILSVRC2012_img_train.tar` is still incomplete; monitor via lock-free `status`.
+- **R5 Initialization & Standalone Handoff State (`2026-12-09`)**: Detached `Start-Process` (`PID 8580`, logs `D:/OSR-Datasets/downloads/logs/train_20261209-132859.{out,err}`) started inside the runner subshell, confirmed tracker reachability (`academictorrents.com` HTTPS; `tracker.opentrackr.org` UDP `7` complete / `1` incomplete), and created `0`-byte `ILSVRC2012_img_train.tar.torrent.part` before job-object containment terminated the child on runner shell exit. Lock-protected `scripts/download_torrent.py init` then cleanly registered `ILSVRC2012_img_train.tar` in `D:/OSR-Datasets/downloads/download_manifest.json` (`status: "initialized"`, `verified_pieces: 0/70524`, `current_bytes: 0`, `expected_bytes: 147,897,477,120`, `piece_length: 2,097,152`, `acquisition_method: "torrent_webseed"`, `torrent_info_hash: "a306397ccf9c2ead27155983c254227c0fd938e2"`, `webseed_hosts: ["archive.org"]`, `last_error: null`, `writer.lock` free, zero active downloaders). Remaining `D:` free capacity: `979,774,304,256` bytes (`979.77 GB` / `912.49 GiB`).
+
+Run in an independent researcher-controlled PowerShell terminal (redirecting stdout/stderr to `D:/OSR-Datasets/downloads/logs/`). Do **not** run `verify` while `ILSVRC2012_img_train.tar` is still incomplete; monitor via lock-free `status`.
 
 ~~~powershell
 $py = '../test research/.venv/Scripts/python.exe'
@@ -108,13 +110,21 @@ $logs = 'D:/OSR-Datasets/downloads/logs'
 New-Item -ItemType Directory -Force $logs | Out-Null
 $tag = Get-Date -Format yyyyMMdd-HHmmss
 
-# Optional pre-registration (safe without starting transfer)
-& $py scripts/download_torrent.py init --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh
-
 # Start or resume standalone transfer (16 MiB checkpoint batching, strict-TLS archive.org BEP-19)
-& $py -u scripts/download_torrent.py start --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh 1> "$logs/train-$tag.out" 2> "$logs/train-$tag.err"
+& $py -u scripts/download_torrent.py start --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh 1> "$logs/train_$tag.out" 2> "$logs/train_$tag.err"
+$LASTEXITCODE
+Get-Content "$logs/train_$tag.err"
+~~~
 
-# Monitor, cooperative stop, recheck verified pieces, resume, and final verify (after completion)
+In a second PowerShell terminal from the repository root, monitor progress, stop cooperatively, recheck verified pieces, resume (by re-running the `start` command above), or verify after completion:
+
+~~~powershell
+$py = '../test research/.venv/Scripts/python.exe'
+$plan = 'configs/images.plan.json'
+$trainTorrent = 'D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent'
+$trainIh = 'a306397ccf9c2ead27155983c254227c0fd938e2'
+
+# Monitor (lock-free), cooperative stop, recheck verified pieces, and final verify (after completion only)
 & $py scripts/download_torrent.py status
 & $py scripts/download_torrent.py stop
 & $py scripts/download_torrent.py recheck --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh

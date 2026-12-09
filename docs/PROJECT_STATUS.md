@@ -1,6 +1,42 @@
 # Project status
 
-Updated 2026-12-09 | Phase 2C Checkpoint 2 | `ILSVRC2012_img_val.tar` acquired, fully verified (`50,000/50,000` JPEGs), and promoted cleanly (ahead of standalone `ILSVRC2012_img_train.tar` launch)
+Updated 2026-12-09 | Phase 2C Checkpoint 3 | Phase 2C complete (R5 `ILSVRC2012_img_train.tar` initialized & standalone launch handoff documented; stopped immediately ahead of 147.90 GB transfer completion)
+
+## Phase 2C Checkpoint 3 — Standalone Training Archive Handoff (`ILSVRC2012_img_train.tar`) & Clean Phase 2C Stop
+
+- **Last updated date**: 2026-12-09
+- **Current research phase**: Phase 2C — Image acquisition preparation, validation archive verification, and standalone training transfer launch (Checkpoint 3 / Phase 2C complete; stopped immediately at standalone training handoff).
+- **Approved tasks**: Attempt detached standalone `Start-Process` launch for `ILSVRC2012_img_train.tar` (`147,897,477,120` B, info hash `a306397ccf9c2ead27155983c254227c0fd938e2`); persist clean initialized manifest state via lock-protected `scripts/download_torrent.py init` when job-object containment terminates detached processes on runner shell exit; record exact researcher-controlled standalone PowerShell launch/status/stop/recheck/resume/verify commands and remaining `D:` capacity; push Phase 2C Checkpoint 3 and stop immediately without waiting for the 147.90 GB download to finish or running downstream dataset construction.
+- **Completed implementation**:
+  - Attempted detached `Start-Process` for `ILSVRC2012_img_train.tar` (`PID 8580`, logs `D:/OSR-Datasets/downloads/logs/train_20261209-132859.{out,err}`): confirmed `HAS_EXITED=False` within the subshell, probed trackers (`academictorrents.com` HTTPS reachable; `tracker.opentrackr.org` UDP `complete: 7, incomplete: 1`), and created initial `0`-byte `ILSVRC2012_img_train.tar.torrent.part`; observed process termination upon runner shell exit due to job-object containment (matching Phase 1 findings).
+  - Executed lock-protected `scripts/download_torrent.py init --plan configs/images.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent --expected-info-hash a306397ccf9c2ead27155983c254227c0fd938e2` (exit `0`), cleanly registering `ILSVRC2012_img_train.tar` in `D:/OSR-Datasets/downloads/download_manifest.json` and `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_train.tar.torrent_state.json` (`status: "initialized"`, `writer.lock` free, zero active downloaders).
+  - Documented exact standalone PowerShell terminal execution, monitoring (`status`), cooperative `stop`, `recheck`, resume, and post-completion `verify` commands in `docs/DOWNLOADS.md` and `docs/PROJECT_STATUS.md`.
+  - Confirmed Phase 2C stop boundary: `ILSVRC2012_img_train.tar` transfer not awaited or verified; no archive extraction, `inventory_inputs.py --finalize`, `src/build.py`, foreground extraction, segmentation, classifier training, or OSR evaluation executed; `..\test research\data\ILSVRC2012_img_val.tar` untouched.
+- **Files created or modified**:
+  - `docs/PROJECT_STATUS.md`, `docs/DOWNLOADS.md`, `docs/CHANGELOG.md`
+  - External outputs (outside Git): `D:/OSR-Datasets/downloads/download_manifest.json`, `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_train.tar.torrent_state.json`, `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_train.tar.torrent.part` (`0` B), `D:/OSR-Datasets/downloads/logs/train_20261209-132859.{out,err}`.
+- **Commands executed**:
+  - Detached `Start-Process` attempt (`PID 8580`) for `scripts/download_torrent.py start` on `ILSVRC2012_img_train.tar`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/download_torrent.py init --plan configs/images.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent --expected-info-hash a306397ccf9c2ead27155983c254227c0fd938e2`
+  - `git diff --check`, `git status --short`, `git commit`, `git push origin main`, `git rev-parse HEAD` / `origin/main`
+- **Actual measured results**:
+  - **`ILSVRC2012_img_train.tar` manifest/state registration**: `status: "initialized"`, `verified_pieces: 0/70524`, `current_bytes: 0`, `expected_bytes: 147,897,477,120`, `piece_length: 2,097,152`, `acquisition_method: "torrent_webseed"`, `torrent_info_hash: "a306397ccf9c2ead27155983c254227c0fd938e2"`, `webseed_hosts: ["archive.org"]`, `last_error: null`, `writer.lock` free, zero active downloaders.
+  - **Standalone researcher launch & control commands (run in an independent PowerShell terminal)**:
+    - Launch / resume: `& '../test research/.venv/Scripts/python.exe' -u scripts/download_torrent.py start --plan configs/images.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent --expected-info-hash a306397ccf9c2ead27155983c254227c0fd938e2 1> "D:/OSR-Datasets/downloads/logs/train-$((Get-Date -Format yyyyMMdd-HHmmss)).out" 2> "D:/OSR-Datasets/downloads/logs/train-$((Get-Date -Format yyyyMMdd-HHmmss)).err"`
+    - Monitor (lock-free): `& '../test research/.venv/Scripts/python.exe' scripts/download_torrent.py status`
+    - Cooperative stop: `& '../test research/.venv/Scripts/python.exe' scripts/download_torrent.py stop`
+    - Recheck partial pieces: `& '../test research/.venv/Scripts/python.exe' scripts/download_torrent.py recheck --plan configs/images.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent --expected-info-hash a306397ccf9c2ead27155983c254227c0fd938e2`
+    - Verify (only after completion): `& '../test research/.venv/Scripts/python.exe' scripts/download_torrent.py verify --plan configs/images.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent --expected-info-hash a306397ccf9c2ead27155983c254227c0fd938e2` and `& '../test research/.venv/Scripts/python.exe' scripts/download_imagenet.py verify`
+  - **Remaining `D:` capacity**: `979,774,304,256` bytes (`979.77 GB` / `912.49 GiB`).
+- **Software verification status**: Passed (`download_torrent.py init` exited `0`; `git diff --check` clean; Checkpoint 1 `1e7ca10` verified `50/50` unit/integration tests and Checkpoint 2 `e28567b` verified `ILSVRC2012_img_val.tar` `50,000/50,000` JPEGs with zero code/config/test changes since).
+- **Known errors and limitations**: Runner shell job-object containment terminates detached `Start-Process` children (`PID 8580`) when the runner session exits; therefore, the researcher executes the `147.90 GB` `ILSVRC2012_img_train.tar` transfer in an independent PowerShell terminal using the documented command above (persisting state safely in `download_manifest.json` and `ILSVRC2012_img_train.tar.torrent_state.json`). Existing `..\test research\data\ILSVRC2012_img_val.tar` remains damaged and untouched.
+- **Pending implementation tasks**:
+  1. Complete `ILSVRC2012_img_train.tar` (`147,897,477,120` B, MD5 `1d675b47d978889d74fa0da5fadfb00e`) in a standalone PowerShell terminal and verify via `download_torrent.py verify` + `download_imagenet.py verify`.
+  2. Set `validation_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar` and `train_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_train.tar` (plus `train_expected_xml: 544546`, `validation_expected_xml: 50000`) in `D:/osr_phase1.yaml`, then run `scripts/inventory_inputs.py --config D:/osr_phase1.yaml --finalize`.
+  3. Set `verified_inventory: D:/OSR-Datasets/inventory/verified.json` and execute Phase 3 (`src/build.py --smoke`, `scripts/regression.py`, full `src/build.py --config D:/osr_phase1.yaml` production construction, and final audit).
+- **Research decisions requiring approval**: None (all required ILSVRC2012 CLS-LOC inputs authorized on 2026-12-08; scientific methodology v1.2 unchanged).
+- **Paths to supporting files**: `configs/images.plan.json`, `docs/DOWNLOADS.md`, `D:/OSR-Datasets/downloads/download_manifest.json`, `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_train.tar.torrent_state.json`, `D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-a306397ccf9c2ead27155983c254227c0fd938e2.torrent`, `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`.
+- **Relevant Git commit identifiers**: Checkpoint 1 at `1e7ca10`, Checkpoint 2 at `e28567b` (Phase 2C Checkpoint 3 commit created immediately following this status update).
 
 ## Phase 2C Checkpoint 2 — Validation Archive (`ILSVRC2012_img_val.tar`) Acquisition & Full Verification
 
