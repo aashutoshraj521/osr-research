@@ -378,3 +378,6 @@ Base commit `ceb7cb50099ec9084353481c48ddf0cd28f510bd`. Git was outside PATH, so
 
 ### 2026-12-09 Phase A — Reconcile clean recovery and empty training transfer (parent 793902a)
 Preparation only. No acquisition, production or training. See PRE_DATASET_READINESS.md for evidence and outstanding gates.
+
+### 2026-12-09 Phase A — Point production at canonical archives and pin replacement SHA256 (parent 6e9317d)
+Preparation only. No acquisition, production or training. See PRE_DATASET_READINESS.md for evidence and outstanding gates.

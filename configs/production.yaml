@@ -1,9 +1,9 @@
 destination: D:/OSR-Datasets
 train_images: D:/ILSVRC2012/train
-train_xml: D:/ILSVRC2012/Annotations/train
+train_xml: D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz
 validation_images: D:/ILSVRC2012/validation
-validation_xml: ../test research/data/val
-devkit: D:/ILSVRC2012/ILSVRC2012_devkit_t12/data
+validation_xml: ../test research/data/ILSVRC2012_bbox_val_v3.tgz
+devkit: D:/OSR-Datasets/devkit/data
 weights: ../test research/checkpoints
 repo: ../test research/repos/sam-hq/sam-hq2
 smoke_images: ../test research/data/imagenet_val_imgs
@@ -18,10 +18,12 @@ diagnostic_mode: false
 source_link_mode: "copy"
 reproducibility:
   master_seed: 42
-validation_archive: ../test research/data/ILSVRC2012_img_val.tar
+validation_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar
 validation_xml_archive: ../test research/data/ILSVRC2012_bbox_val_v3.tgz
 capacity_profile: docs/storage/sample.json
 download_root: D:/OSR-Datasets/downloads
 train_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_train.tar
-verified_inventory: null
+train_expected_xml: 544546
+validation_expected_xml: 50000
+verified_inventory: D:/OSR-Datasets/inventory/verified.json
 smoke_xml: ../test research/data/val

@@ -416,6 +416,8 @@ def main():
         for key in ("train", "validation"):
             if verified[key+"_xml_count"] != cfg[key+"_expected_xml"]:
                 raise ValueError("Unexpected XML inventory")
+        if verified["sha256"]["validation_archive"] != "c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0":
+            raise ValueError("Noncanonical validation archive")
         for key in ("train_archive","validation_archive","train_xml","validation_xml"):
             if sha(cfg[key]) != verified["sha256"][key]:
                 raise ValueError(f"Input mismatch: {key}")
