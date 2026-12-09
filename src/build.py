@@ -348,6 +348,9 @@ def main():
 
     if cfg["reproducibility"]["master_seed"] != 42:
         raise ValueError("Master seed")
+    if not args.smoke:
+        from readiness import preflight
+        verified = preflight(cfg)
     initialize()
     base = Path(cfg["destination"]).resolve()
     if base.is_relative_to(Path.cwd()) or any(
@@ -410,14 +413,6 @@ def main():
         regression = json.loads((smoke_root / "regression.json").read_text())
         if regression["matched"] != 7 or regression["run_id"] != proof["run_id"]:
             raise ValueError("Smoke regression required")
-        if not cfg.get("verified_inventory"):
-            raise ValueError("Production requires verified annotation counts and input fingerprints")
-        verified = json.loads(Path(cfg["verified_inventory"]).read_text(encoding="utf8"))
-        for key in ("train", "validation"):
-            if verified[key+"_xml_count"] != cfg[key+"_expected_xml"]:
-                raise ValueError("Unexpected XML inventory")
-        if verified["sha256"]["validation_archive"] != "c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0":
-            raise ValueError("Noncanonical validation archive")
         for key in ("train_archive","validation_archive","train_xml","validation_xml"):
             if sha(cfg[key]) != verified["sha256"][key]:
                 raise ValueError(f"Input mismatch: {key}")

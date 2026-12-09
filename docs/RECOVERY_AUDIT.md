@@ -124,3 +124,6 @@ Every significant Phase 2 and recent-session task below is assigned strictly one
 
 ## Phase A recovery, 9 December 2026
 Fetched main matched clean 793902a, no pending work. No Python writer at startup, empty lock file and training logs, initialized manifest and zero-length training partial. No stop marker. Inventory candidates match both splits. The production template still points to the damaged validation tar and lacks final counts. Correct the template and bind production to canonical inputs before use.
+
+### Phase A regression follow-up
+The initial production template change exposed two failures in 52 tests. A premature verified inventory path broke pre-inventory use and fixed XML counts can conflict with small fixture configs. Leave the path null and supply counts only in the external final config. Enforce them in production preflight. A 52-test rerun passed, followed by 54/54 in 105.703 s with gate tests. The first real smoke read exposed split versus source_split in the new helper. Corrected the helper and its fixture, then verified both focused tests and seven instances across five sources. No recovered artifacts changed. FileStandardInfo allocation figures in PRE_DATASET_READINESS.md supersede earlier logical-length estimates.

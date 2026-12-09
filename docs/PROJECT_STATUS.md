@@ -387,3 +387,6 @@ Preparation only. No acquisition, production or training. See PRE_DATASET_READIN
 
 ### 2026-12-09 Phase A — Match natural crops to native masks and preserve exposure identities (parent c40b4f4)
 Preparation only. No acquisition, production or training. See PRE_DATASET_READINESS.md for evidence and outstanding gates.
+
+### 2026-12-09 Phase A — Verify production gates and replay seven stored foreground instances (parent a9bb0f8)
+Preparation only. No acquisition, production or training. See PRE_DATASET_READINESS.md for evidence and outstanding gates.

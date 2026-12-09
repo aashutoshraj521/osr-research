@@ -60,5 +60,5 @@ def exposure(records):
         if iid in seen:
             raise ValueError("Duplicate instance")
         seen.add(iid)
-        groups.setdefault((r["split"], r["source_image_id"]), []).append(iid)
+        groups.setdefault((r["source_split"], r["source_image_id"]), []).append(iid)
     return groups

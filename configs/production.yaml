@@ -23,7 +23,5 @@ validation_xml_archive: ../test research/data/ILSVRC2012_bbox_val_v3.tgz
 capacity_profile: docs/storage/sample.json
 download_root: D:/OSR-Datasets/downloads
 train_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_train.tar
-train_expected_xml: 544546
-validation_expected_xml: 50000
-verified_inventory: D:/OSR-Datasets/inventory/verified.json
+verified_inventory: null
 smoke_xml: ../test research/data/val
