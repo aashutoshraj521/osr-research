@@ -1,6 +1,55 @@
 # Project status
 
-Updated 2026-12-09 | Phase 2C Checkpoint 3 | Phase 2C complete (R5 `ILSVRC2012_img_train.tar` initialized & standalone launch handoff documented; stopped immediately ahead of 147.90 GB transfer completion)
+Updated 2026-12-09 | Phase 2 Recovery Audit & Permanent Workflow | Read-only Phase 2 audit complete (`50/50` tests OK, validation archive verified, `ILSVRC2012_img_train.tar` `0/70,524` pieces awaiting standalone launch); permanent workflow and 5-condition experimental plan recorded
+
+## Phase 2 Recovery Audit, Permanent Agent Workflow, & Experimental Plan (2026-12-09)
+
+- **Last updated date**: 2026-12-09
+- **Current research phase**: Phase 2 — Session recovery audit, permanent workflow formalization, and approved experimental plan documentation (Phase 2C Checkpoint 3 verified; stopped cleanly ahead of standalone `ILSVRC2012_img_train.tar` execution, Phase 2D `--finalize`, Phase 3 dataset construction, and `E1`–`E5` training).
+- **Approved tasks**: Perform read-only session recovery and Phase 2 audit across commits `1e7ca10`, `e28567b`, and `c48bb88` without modifying recovered code, configs, or tests and without starting/resuming downloads, dataset construction, training, or ablations; execute read-only test suite, archive verifiers, disk/process checks, and baseline immutability checks; record `docs/RECOVERY_AUDIT.md`, `docs/AGENT_WORKFLOW.md`, `docs/EXPERIMENT_PLAN.md`, and concise `AGENTS.md` entry point; update `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`; verify hygiene and synchronize verified documentation to GitHub.
+- **Completed implementation**:
+  - Executed full read-only Phase 2 verification and session recovery audit grounded in `c48bb88` (`origin/main`), `D:\OSR-Datasets\downloads\`, `D:\OSR-Datasets\inventory\`, and `..\test research\data\`.
+  - Created [`docs/AGENT_WORKFLOW.md`](AGENT_WORKFLOW.md) consolidating all 20 approved operational workflow topics and the 9-file Documentation Separation Matrix without duplicating frozen methodology or experimental matrices.
+  - Updated [`AGENTS.md`](../AGENTS.md) to a concise entry point featuring agent role, repository identity (`osr-research` vs `test-research`), 11-step mandatory startup procedure (including GitHub-unavailable fallback and continuous no-session-history adherence), documentation index, instruction precedence, mandatory compliance, and 2026-12-08 CLS-LOC authorization reference.
+  - Created [`docs/EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md) recording the approved 5-condition preprocessing design (`E1`–`E5` per selected architecture), replacement-only rule, primary hypothesis, 6 intended comparisons, 10 controlled variables, padding-geometry/capacity note, diagnostic inference allowance, dataset provenance preservation, and 4 explicitly pending-review items (without implementing or training any condition).
+  - Created [`docs/RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md) assigning one of the 6 allowed status labels to every Phase 2 and recent-session task, presenting the 4-way byte/allocation/verified-bytes/full-verification table, recording all measured test/archive/disk/process outputs, confirming v1.2 methodology and historical output immutability, and logging observed code/config limitations without modifying recovered code.
+- **Files created or modified**:
+  - `AGENTS.md` (updated concise entry point)
+  - `docs/AGENT_WORKFLOW.md` (new)
+  - `docs/EXPERIMENT_PLAN.md` (new)
+  - `docs/RECOVERY_AUDIT.md` (new)
+  - `docs/PROJECT_STATUS.md` (new top checkpoint prepended)
+  - `docs/CHANGELOG.md` (new entry prepended)
+  - Unmodified by policy: `docs/IMPLEMENTATION_RECORD.md` (v1.2, `4068fab`), `docs/smoke/*` (`6fa8be1`), `docs/storage/*` (`4c94b56`/`fe0d36e`), `src/*`, `scripts/*`, `configs/*`, `tests/*`, `docs/DOWNLOADS.md`, `docs/DATASET_CARD.md`, `D:\OSR-Datasets\*`, `..\test research\*`.
+- **Commands executed**:
+  - `& "..\test research\.venv\Scripts\python.exe" -m unittest discover -s tests -v`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/download_torrent.py status` and `scripts/download_imagenet.py status`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/inventory_inputs.py --verify-validation-archive D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/download_torrent.py verify --plan configs/images.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_val.tar-5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5.torrent --expected-info-hash 5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5`
+  - `& "..\test research\.venv\Scripts\python.exe" scripts/download_torrent.py verify --plan configs/annotations.plan.json --torrent D:/OSR-Datasets/downloads/torrents/ILSVRC2012_bbox_train_v2.tar.gz-28202f4f8dde5c9b26d406f5522f8763713e605b.torrent --expected-info-hash 28202f4f8dde5c9b26d406f5522f8763713e605b`
+  - Read-only Python checks for `ILSVRC2012_devkit_t12.tar.gz` (MD5/SHA-256/`tarfile`), `ILSVRC2012_img_train.tar.torrent.part` (`GetCompressedFileSizeW`), `*.torrent_state.json` bitmasks, `..\test research\data\ILSVRC2012_img_val.tar`, `Get-PSDrive D`, `Get-CimInstance Win32_Process`, `git log`, `git status -uall`, `git diff --check`.
+- **Actual measured results**:
+  - **Unit & integration tests**: `Ran 50 tests in 105.353s` — `OK` (exit `0`).
+  - **Verified completed resources (`D:\OSR-Datasets\downloads\completed\`)**:
+    - `ILSVRC2012_devkit_t12.tar.gz`: `2,568,145` B, MD5 `fa75699e90414af021442c21a62c3abf`, SHA-256 `b59243268c0d266621fd587d2018f69e906fb22875aca0e295b48cafaa927953`, `18` tar members (`15` files, `3` dirs, `0` unsafe).
+    - `ILSVRC2012_bbox_train_v2.tar.gz`: `20,861,852` B, MD5 `9271167e2176350e65cfe4e546f14b17`, SHA-256 `395504df384abb02bc48b0ae53fbed9cffe7a0920fd900cdbb73aa8fbcc34fd7`, `637/637` pieces verified (`download_torrent.py verify` exit `0`).
+    - `ILSVRC2012_img_val.tar`: `6,744,924,160` B, MD5 `29b22e2961454d5413ddabcf34fc5622`, SHA-256 `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`, `3,217/3,217` pieces verified, `50,000` tar members, `50,000` unique IDs, `50,000/50,000` JPEGs decoded (`0` warnings, `0` failures).
+  - **Incomplete resource (`ILSVRC2012_img_train.tar`)**: `status: "initialized"`, `0/70,524` pieces, `0` verified bytes downloaded, `0` B actual size / `0` B NTFS allocation on `ILSVRC2012_img_train.tar.torrent.part` (`147,897,477,120` B expected).
+  - **Disk, process, & baseline state**: `D:` free `979,774,304,256` B (`979.77 GB` / `912.49 GiB`), Used `20,412,006,400` B; **0** active Python processes; `writer.lock` `0` B (unlocked); `..\test research\data\ILSVRC2012_img_val.tar` (`6,744,924,160` B, `2026-12-04T04:45:07Z`) and `docs/IMPLEMENTATION_RECORD.md` (`4068fab`) untouched.
+- **Software verification status**: Passed (`50/50` unit/integration tests, read-only archive verifiers, `status` checks, and `git diff --check` all exited `0`; global `download_imagenet.py verify` intentionally not executed while `ILSVRC2012_img_train.tar` is `"initialized"`, as documented in `docs/RECOVERY_AUDIT.md`).
+- **Known errors and limitations**:
+  - `download_imagenet.py verify` (and `download_torrent.py verify` without `--torrent`) enforces `status == "complete"` across all manifest entries and therefore fails with `Unsafe("Incomplete resource")` while `ILSVRC2012_img_train.tar` is `"initialized"`.
+  - `D:\osr_phase1.yaml` and `configs/production.yaml` still point `validation_archive` to `../test research/data/ILSVRC2012_img_val.tar` and `verified_inventory: null` pending Phase 2D `--finalize`.
+  - Runner job-object containment terminates detached `Start-Process` downloads (`PID 8580`, leaving `train_20261209-132859.{out,err}` at `0` B); researcher must run `ILSVRC2012_img_train.tar` in an independent PowerShell terminal.
+  - Four experimental design items in `docs/EXPERIMENT_PLAN.md` (`synthetic noise distribution`, `sampling policy`, `evaluation transformations`, `sample-matching strategy`) are pending final methodological review.
+- **Pending implementation tasks**:
+  1. Complete `ILSVRC2012_img_train.tar` (`147,897,477,120` B, MD5 `1d675b47d978889d74fa0da5fadfb00e`) in an independent PowerShell terminal using the commands in `docs/DOWNLOADS.md` and verify via `download_torrent.py verify` + `download_imagenet.py verify`.
+  2. Update `D:/osr_phase1.yaml` (`validation_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar`, `train_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_train.tar`, `train_expected_xml: 544546`, `validation_expected_xml: 50000`) and run `scripts/inventory_inputs.py --config D:/osr_phase1.yaml --finalize`.
+  3. Set `verified_inventory: D:/OSR-Datasets/inventory/verified.json` and execute Phase 3 (`src/build.py --config D:/osr_phase1.yaml --smoke`, `scripts/regression.py`, full production `ImageNet-BBox` + `ImageNet-Instance-Foreground` construction, and final audit).
+  4. Finalize the four pending methodological review items in `docs/EXPERIMENT_PLAN.md` ahead of any `E1`–`E5` training implementation.
+- **Research decisions requiring approval**: Four downstream training/evaluation items in `docs/EXPERIMENT_PLAN.md` (`synthetic noise distribution`, `sampling policy`, `evaluation transformations`, `sample-matching strategy`) remain pending ChatGPT methodological review and researcher approval; scientific preprocessing methodology v1.2 (`C2 + D_adapt`) is unchanged.
+- **Paths to supporting files**: `AGENTS.md`, `docs/AGENT_WORKFLOW.md`, `docs/IMPLEMENTATION_RECORD.md`, `docs/EXPERIMENT_PLAN.md`, `docs/RECOVERY_AUDIT.md`, `docs/DOWNLOADS.md`, `docs/DATASET_CARD.md`, `docs/CHANGELOG.md`, `configs/images.plan.json`, `D:/OSR-Datasets/downloads/download_manifest.json`.
+- **Relevant Git commit identifiers**: Audited baseline `c48bb88` (`1e7ca10`, `e28567b`, `c48bb88`; Phase 2 recovery audit, permanent workflow, and experimental plan checkpoint created immediately following this status update).
 
 ## Phase 2C Checkpoint 3 — Standalone Training Archive Handoff (`ILSVRC2012_img_train.tar`) & Clean Phase 2C Stop
 

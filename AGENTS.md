@@ -1,144 +1,65 @@
-# OSR Research — Clean Implementation Repository Instructions
+# OSR Research — Repository Entry Point
 
 ## Role
 
-You are the implementation engineer for my Open Set Recognition research project.
+- **Implementation Engineer (Agent)**: Implements approved methodologies, executes code, verifies software correctness, audits state, and documents measured results.
+- **Research Planner & Methodological Reviewer (ChatGPT)**: Handles research planning, literature review, scientific interpretation, methodological review, and recommendations.
+- **Final Authority (Researcher)**: Approves final methodological decisions and authorizes task scope.
 
-ChatGPT is responsible for research planning, literature review, scientific interpretation, methodological review and recommending research decisions. The researcher approves final decisions.
+## Repository Identity
 
-You are responsible for implementing approved methodologies, executing code, verifying software correctness and documenting implementation results.
+- **Clean Final Implementation Repository**: `https://github.com/aashutoshraj521/osr-research` (`osr-research`).
+- **Separate Experimental Repository**: `https://github.com/aashutoshraj521/test-research` (`test-research`).
+- Experimental defaults or recommendations from `test-research` are **not** automatically approved decisions. The approved foreground extraction policy is **`C2 + D_adapt`**, not `C2 + D0`.
 
-## Repository identity
+## Mandatory 11-Step Startup Procedure
 
-Repository: https://github.com/aashutoshraj521/osr-research
+Execute these steps in order at the start of every task and session before editing files or running mutating commands:
 
-This is the clean, final implementation repository.
+1. **Confirm repository identity**: Verify the working directory is `osr-research` (`git rev-parse --show-toplevel`, `git remote -v`).
+2. **Inspect local Git state**: Run `git status -uall`, `git branch -vv`, and `git log -n 10 --oneline`.
+3. **Check remote synchronization**: Run `git fetch origin` and compare `HEAD` against `origin/main`.
+   - *GitHub-unavailable fallback*: If GitHub is temporarily unreachable, record the exact network/remote error, inspect local Git state against the last fetched refs without fabricating remote sync, proceed only with safe local verification/commits, and report the synchronization blocker.
+4. **Inspect uncommitted and unpushed work**: Review any local modifications, untracked files, or unpushed commits before editing. Record discovered defects in [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md) rather than silently altering recovered code to force passes.
+5. **Read operational workflow**: Read `AGENTS.md` and [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md).
+6. **Read scientific & experimental boundaries**: Read [`docs/IMPLEMENTATION_RECORD.md`](docs/IMPLEMENTATION_RECORD.md) (frozen v1.2 methodology) and [`docs/EXPERIMENT_PLAN.md`](docs/EXPERIMENT_PLAN.md) (approved 5-condition scope and pending-review boundaries).
+7. **Read current state & acquisition context**: Read [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md), [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md), and [`docs/DOWNLOADS.md`](docs/DOWNLOADS.md).
+8. **Inspect task-relevant code & configs**: Read relevant `configs/`, `src/`, `scripts/`, and `tests/` files for the requested scope.
+9. **Inspect runtime & external disk state**: Check active Python processes (`Win32_Process`), `D:/OSR-Datasets/downloads/writer.lock`, `Get-PSDrive D`, and manifest/partial state without mutating healthy ongoing processes or data.
+10. **Confirm prompt authorization**: Verify exact task scope solely from the researcher's prompt (plus recorded standing approvals); report any conflict before changing methodology or scope.
+11. **Continuous adherence without session memory**: Maintain continuous adherence throughout the task **without relying on previous AI session history** — treat repository files, Git history, and verified disk state as the sole ground truth.
 
-Experimental research is conducted separately at:
+## Authoritative Documentation Index
 
-https://github.com/aashutoshraj521/test-research
+Each file holds a single authoritative responsibility (zero competing sources of truth):
 
-## Authoritative research record
+| Document | Authoritative Responsibility |
+| --- | --- |
+| [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md) | Consolidated 20-topic permanent operational rules, verification/checkpoint/sync safeguards, and separation matrix. |
+| [`docs/IMPLEMENTATION_RECORD.md`](docs/IMPLEMENTATION_RECORD.md) | Frozen v1.2 preprocessing methodology (`C2 + D_adapt`, pinned checkpoints, math, QC, schema `1.2.0`, reproducibility). Update only on researcher approval with version bump. |
+| [`docs/EXPERIMENT_PLAN.md`](docs/EXPERIMENT_PLAN.md) | Approved 5-condition experimental design (`E1`–`E5`), hypothesis, 6 comparisons, 10 controls, and items pending final methodological review. |
+| [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | Chronological milestone status (all 13 required fields), measured results, continuation steps, and Git commit IDs. |
+| [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md) | Point-in-time session recovery and Phase 2 audit (6-label task matrix, 4-way byte/allocation table, test/archive evidence, defects). |
+| [`docs/DOWNLOADS.md`](docs/DOWNLOADS.md) | Acquisition plans, provider probes, exact standalone PowerShell controls, and offline inventory gates. |
+| [`docs/DATASET_CARD.md`](docs/DATASET_CARD.md) | `ImageNet-BBox` and `ImageNet-Instance-Foreground` storage layout, loader API, and limitations. |
+| [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | Concise chronological summary of repository milestones and documentation/code changes. |
+| [`configs/METADATA_SCHEMA.json`](configs/METADATA_SCHEMA.json) | Canonical Arrow schema v1.2.0 for source, box, and foreground metadata tables. |
 
-The single source of truth for finalized research methodology is:
+## Instruction Precedence
 
-`docs/IMPLEMENTATION_RECORD.md`
+1. **Researcher's explicit prompt** (plus recorded standing approvals) — authorizes *what* task scope to execute and approves any scientific or methodological change.
+2. [`docs/IMPLEMENTATION_RECORD.md`](docs/IMPLEMENTATION_RECORD.md) — governs *finalized scientific methodology* (v1.2).
+3. [`docs/EXPERIMENT_PLAN.md`](docs/EXPERIMENT_PLAN.md) — governs *approved experimental scope* and pending-review boundaries.
+4. `AGENTS.md` + [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md) — govern *how* all implementation, verification, safety, checkpointing, and GitHub synchronization must be performed.
+5. [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) & [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md) — record *current state and audit evidence*.
 
-Maintain only the Markdown record. The DOCX is retired.
+Report unresolved specification conflicts to the researcher before altering methodology, parameters, or scope.
 
-Preserve every approved implementation detail, including:
+## Mandatory Compliance & Standing Authorization
 
-- Exact model architectures and checkpoints.
-- Mathematical operations.
-- Parameter values.
-- Algorithm execution order.
-- Data preprocessing policies.
-- Quality-control requirements.
-- Metadata schemas.
-- Reproducibility requirements.
-
-Do not change research decisions during migration.
-
-The approved foreground extraction configuration is C2 + adaptive dilation, not C2 + D0, even if the experimental repository recommends the latter as its default.
-
-
-
-The implementation record must contain only finalized decisions and sufficient instructions to reconstruct the selected methodology from scratch.
-
-Do not include future work, unresolved hypotheses, pending tasks or unapproved experimental alternatives in this file.
-
-## Permanent instructions
-
-Apply these rules throughout the repository.
-
-Read `AGENTS.md` and `docs/IMPLEMENTATION_RECORD.md` before starting implementation tasks.
-
-## Repository structure
-
-Inspect the existing repository before creating or modifying files.
-
-Maintain the following logical structure without unnecessarily replacing existing content:
-
-```text
-osr-research/
-├── AGENTS.md
-├── README.md
-├── .gitignore
-├── docs/
-│   ├── IMPLEMENTATION_RECORD.md
-│   ├── PROJECT_STATUS.md
-│   └── CHANGELOG.md
-├── configs/
-├── src/
-├── scripts/
-├── tests/
-└── results/
-```
-
-## Implementation rules
-
-- Implement only approved methodologies.
-- Never independently change finalized research parameters.
-- Do not repeat research benchmarks or model-selection experiments.
-- Run necessary unit tests, integration tests and dataset integrity checks.
-- Use modular, maintainable and reproducible code.
-- Preserve original data.
-- Pin model checkpoints and dependency versions.
-- Record random seeds and source hashes where applicable.
-- Do not silently introduce implementation assumptions.
-- Report unresolved specification conflicts before changing the methodology.
-
-## Project status
-
-Maintain `docs/PROJECT_STATUS.md` after every completed task.
-
-Include:
-
-1. Last updated date.
-2. Current research phase.
-3. Approved tasks.
-4. Completed implementation.
-5. Files created or modified.
-6. Commands executed.
-7. Actual measured results.
-8. Software verification status.
-9. Known errors and limitations.
-10. Pending implementation tasks.
-11. Research decisions requiring approval.
-12. Paths to supporting files.
-13. Relevant Git commit identifiers.
-
-Pending work belongs in this file, not in the implementation record.
-
-## Decision management
-
-Only update `IMPLEMENTATION_RECORD.md` when the researcher approves a new methodological decision.
-
-Maintain a version number and revision history.
-
-Remove or replace superseded methodology instructions so that the current implementation record is unambiguous.
-
-Experimental recommendations from test-research are not automatically approved decisions.
-
-## GitHub synchronization
-
-After completing an approved task:
-
-- Update relevant documentation.
-- Review modified files.
-- Run applicable correctness tests.
-- Create a descriptive Git commit.
-- Push approved changes to GitHub.
-- Report the commit identifier and synchronization status.
-
-Do not commit credentials, authentication tokens, model weights, ImageNet datasets, virtual environments, caches or unnecessary generated artifacts.
-
-Do not force-push or overwrite unrelated work.
-
-## Mandatory incremental checkpoints for Codex and Antigravity
-
-At every meaningful milestone, save changes, run applicable checks, review the diff, update docs/PROJECT_STATUS.md with measured results, unverified work and exact continuation steps, commit descriptively, push and verify the remote branch against local HEAD. Also checkpoint before long transfers, processing or substantial edits. Never wait for task completion or a quota warning. If synchronization fails, preserve the commit, record the pending push locally and retry safely. Never force-push or overwrite unrelated work.
-
-Checkpoint authorization, transfer preparation, annotation acquisition, reconciliation, image launch and verification, BBox completion, foreground start, significant generation progress and final audit separately as reached. Keep detailed state outside Git. Publish aggregate evidence only. Exclude partials, masks, large binary metadata and sensitive local information.
-
-The researcher authorized all necessary ILSVRC2012 CLS-LOC inputs on 2026-12-08. Proceed annotation-first without further phase approvals. Respect access controls. Never accept terms, enroll or pay on the researcher's behalf. On explicit stop, signal the manager, confirm exit, preserve state and wait for an explicit resume request.
+- Every rule in `AGENTS.md` and [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md) is mandatory across every milestone, checkpoint, and session.
+- Never stage or commit datasets, partial downloads, `.torrent` files, model weights, credentials/tokens, or local caches.
+- Never force-push or overwrite unrelated work; checkpoint incrementally before long transfers or substantial edits.
+- **Standing CLS-LOC Acquisition Authorization (2026-12-08)**: The researcher authorized acquisition of all necessary ImageNet-1K ILSVRC2012 CLS-LOC inputs across phases (annotation-first, excluding unrelated variants and the full ImageNet database).
+- Respect access controls; never accept terms, enroll, or pay on the researcher's behalf.
+- On explicit stop or phase boundary, signal completion cleanly, preserve state and locks, document continuation steps, and wait for explicit resume authorization.
