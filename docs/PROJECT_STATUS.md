@@ -1,5 +1,21 @@
 # Project status
 
+## 2026-12-10 · Verified fully trainable ViT and paired initialization
+
+- **Last updated date** — 2026-12-10.
+- **Current research phase** — Model implementation and synthetic verification.
+- **Approved tasks** — Implement timm ViT-B/16 and paired random initialization in the canonical repository.
+- **Completed implementation** — Added standard model, canonical seed derivation, atomic initial-state creation/restoration, conditional local backbone loader and full architecture smoke.
+- **Files created or modified** — `src/standard_vit/`, this record, [implementation record](IMPLEMENTATION_RECORD.md), [change log](CHANGELOG.md) and [verification report](STANDARD_VIT_VERIFICATION_REPORT.md).
+- **Commands executed** — `standard_vit.smoke.run(..., torch.device("cuda"))` using the pinned Python environment, and Git diff and synchronization checks.
+- **Actual measured results** — 85,800,963 trainable parameters for three synthetic known classes. All parameters received finite gradients. Representative encoder and head parameters changed after one update. Peak allocated GPU bytes were 1,844,385,792.
+- **Software verification status** — Full-size BF16 smoke passed. Both conditions restored the same initial tensors, and a second trial seed differed.
+- **Known errors and limitations** — The fallback loader has no production checkpoint, and synthetic results measure software and resources only.
+- **Pending implementation tasks** — Integrate matched cohort validation, full training and resume, OSR scores and semantic evaluation.
+- **Research decisions requiring approval** — Production cohort, WNID split, shared resize and normalization, optimizer settings, validation and resource policy.
+- **Paths to supporting files** — [Verification report](STANDARD_VIT_VERIFICATION_REPORT.md) and [smoke evidence](standard-vit-smoke.json).
+- **Relevant Git commit identifiers** — Authorization milestone `31d5410`.
+
 ## 2026-12-10 · Standard ViT authorization and branch
 
 - **Last updated date** — 2026-12-10.

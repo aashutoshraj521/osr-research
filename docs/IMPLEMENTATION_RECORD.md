@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.2  \|  8 December 2026  \|  Adopted preprocessing specification
+Version 1.3  \|  10 December 2026  \|  Preprocessing v1.2 and approved downstream standard ViT
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -23,7 +23,7 @@ Purpose: authoritative, cumulative implementation instructions for the clean OSR
 
 This is the canonical versioned decision record. Each adopted change replaces the active rule and is recorded with date, version and source. Keep the latest copy in the clean project alongside the pinned configuration and source-code provenance. Do not interpret exploratory options in the validation archive as active settings.
 
-Scope ends at native-resolution foreground dataset construction. The reproducibility policy also governs training.
+Sections 01–08 specify native-resolution dataset construction and reproducibility. Section 09 records verified downstream implementation decisions.
 
 ## 02 / Runtime and dataset ingestion
 
@@ -432,9 +432,16 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.3 / 2026-12-10 | Adopted and verified standard ViT-B/16 and shared scratch initialization for the two primary downstream conditions. Preprocessing stays at v1.2 and the metadata schema at 1.2.0. |
 | 1.2 / 2026-12-08 | Researcher extended acquisition authorization across all required CLS-LOC phases. No scientific change. |
 | 1.2 / 2026-12-08 | Researcher approved compact final masks, in-memory intermediates, unified metadata and persistent annotation-first recovery. Scientific settings unchanged. |
 | 1.1 / 2026-12-07 | Researcher approved permanent BBox copies, centred square black RGB and aligned masks, separate final manifest and seed provenance. |
 | 1.0 / 2026-12-05 | Initial controlled record. User selects C2 + D_adapt as active method; retains original masks and all accepted preprocessing policies. Exact code details transcribed from supplied archive. |
 
 Reproduction boundary: upstream git commits, downloaded original ImageNet bytes and model weights are not embedded in the archive or this document. Benchmark decoding used Pillow RGB for segmentation and OpenCV RGB for components; production uses one consistent RGB decode and explicit EXIF handling, as specified above. Thus the record enables reconstruction of the chosen algorithm but cannot guarantee identical bytes without the same pinned code, data, decoding and runtime.
+
+## 09 / Standard ViT-B/16 architecture and initialization
+
+Instantiate timm 1.0.31 `vit_base_patch16_224` with `pretrained=False` and one output per approved known class. The fixed reference grid accepts RGB 224 × 224 and projects 16 × 16 patches in row-major order. The standard model prepends one trainable CLS token, adds learned absolute positions once, applies 12 encoder blocks at width 768 with 12 attention heads and a GELU MLP at width 3,072, and uses final layer normalization and the CLS representation for classification.
+
+Train all parameters end to end with hard-label multiclass cross-entropy on logits from one ordinary forward pass per micro-batch. Use the exact same randomly initialized state file and SHA-256 for the original and foreground conditions within each trial. Derive initialization from master seed 42 and the trial identifier using seed derivation v1. The paired initialization and representative updates across the encoder were verified with generated RGB inputs. The [approved plan](EXPERIMENT_PLAN.md) defines the experimental conditions. The [verification report](STANDARD_VIT_VERIFICATION_REPORT.md) contains the measured architecture evidence.

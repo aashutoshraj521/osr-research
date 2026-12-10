@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 · Standard ViT architecture verified
+
+Added the full timm ViT and verified shared scratch initialization, regular CLS pooling and encoder updates on GPU.
+
 ## 2026-12-10 · Standard ViT research scope
 
 Recorded the two-condition standard ViT comparison and established a canonical feature branch for dataset-independent implementation.
