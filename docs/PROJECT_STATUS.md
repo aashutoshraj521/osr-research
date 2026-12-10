@@ -1,5 +1,79 @@
 # Project status
 
+## ConvNeXt V2-Base and FCMAE (2026-12-10)
+
+- **Authorization and stop point** Architecture 04 software implementation and synthetic verification for `CNX-E01` and `CNX-E02`. The checked-out branch was clean at `b0ed6ef`, and `git fetch origin` confirmed zero commits of divergence from `origin/main`. The work stopped before production training, download intervention or dataset construction.
+- **Delivered** Scratch Base model, dense masked FCMAE, strict encoder transfer, trainable fine-tuning, variable input buckets, separate restartable stages, shared MLS and paired cross-evaluation, checkpoint feature export, and reconstruction metrics and grids.
+- **Files** [Model wrapper](../src/models/convnextv2.py), [stage implementation](../src/convnextv2/), [Windows CLI](../scripts/convnextv2.py), [recipe](../configs/convnextv2.json), [smoke recipe](../configs/convnextv2.smoke.json), [synthetic suite](../tests/test_convnextv2.py), [implementation record](IMPLEMENTATION_RECORD.md#10--convnext-v2-base-and-fcmae) and [PowerShell runbook](models/CONVNEXTV2.md).
+- **CPU software verification** The focused suite passed 7 tests in 24.015 seconds. The final full regression suite passed 73 tests in 150.000 seconds (exit 0). It includes checks for Base depth, width and parameter count, dense feature and logits dimensions, GRN with nonzero affine parameters, four patch grids, loss and gradients on synthetic inputs, strict transfer, variable bucket shapes, one spawned loader worker, source-annotation rejection, corruption detection, and bitwise same-host restart of both stages with stochastic depth enabled. A reduced encoder completed all four synthetic training/test image-condition combinations and wrote Parquet, JSON and reconstruction PNG outputs.
+- **CUDA verification** A randomly initialized, full Base FCMAE produced `[1, 70, 3072]` predictions and 42 hidden patches for `[1, 3, 224, 320]`. FP16 autocast gave finite loss and nonzero finite stem, decoder and mask-token gradients. Perturbing hidden pixels changed neither visible encoder features nor decoder predictions with `atol=0, rtol=0`. The check took 1.904 seconds, with 1,208,638,464 bytes allocated and 1,268,776,960 bytes reserved at peak on an NVIDIA RTX 4000 Ada Generation with 20,475 MiB total. This check covers forward, leakage comparisons and backward, without AdamW state or data loading.
+- **CLI verification** Both recipe files parsed. All five stage and evaluation subcommands returned usage with exit 0 on `--help`. The first focused run exposed an Arrow tensor conversion and an ambiguous unexpected-transfer-key message. The corrected tests exercise both failures.
+- **Method and implementation limits** The annotation audit can detect only labeled objects. Dense tensors carry full-grid compute and memory. New letterbox pixels are excluded from the shared objective. Existing canonical black backgrounds remain eligible image content. The current interface uses a reviewed matched-instance exposure list, so one original source may appear more than once. Resume granularity is the last published optimizer update. Exact restart across hardware or dependency changes was not verified.
+- **Validation archive** The manifest records complete at 6,744,924,160 bytes and 3,217 of 3,217 pieces. SHA-256 `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`. This architecture work did not reverify the archive.
+- **Acquisition snapshot** The training manifest at 17:42:13 IST recorded 14,986,248,192 of 147,897,477,120 verified bytes and 7,146 of 70,524 pieces. Its final SHA-256 was pending. The standalone Python writer and its child were active and `writer.lock` was present. The partial's logical length was 14,992,539,648 bytes and D: had 964,772,823,040 bytes free.
+- **Dataset-dependent work** Finalize the known/unknown split and reviewed cohort, finish and verify production inputs, confirm valid mask coverage, and profile end-to-end throughput, optimizer memory and step budgets across approved buckets on the actual dataset. Then run the authorized two FCMAE stages, fine-tuning stages, paired MLS evaluation and semantic representation analysis. Real training and metrics are pending.
+- **Git provenance** Implementation checkpoint `39806111023f880f90914b0a2c10e839cf6119a1`. Verification and handoff checkpoint subject “Record ConvNeXt V2 verification and handoff”.
+- **Continuation** Use the [PowerShell runbook](models/CONVNEXTV2.md) after data and budget approval. It gives the pretrain, fine-tune, resume, evaluation, feature export and visualization commands for both profiles.
+
+### Verification commands
+
+~~~powershell
+$python = "..\test research\.venv\Scripts\python.exe"
+$env:PYTHONPATH = "src"
+& $python -B -m unittest discover -s tests -p test_convnextv2.py -v
+& $python -B -m unittest discover -s tests -v
+& $python -B scripts/convnextv2.py validate-config
+& $python -B scripts/convnextv2.py validate-config --config configs/convnextv2.smoke.json
+foreach ($action in @("pretrain", "finetune", "evaluate", "features", "reconstruct")) {
+    & $python -B scripts/convnextv2.py $action --help
+}
+git diff --check
+~~~
+
+<details>
+<summary>Full Base synthetic CUDA check</summary>
+
+~~~powershell
+@'
+import time
+import torch
+from models import build_convnextv2_base
+from convnextv2.fcmae import FCMAE, reconstruction_loss_terms, spatial_mask, masked_encode
+torch.set_num_threads(2)
+from standard_vit.repro import initialize_rng
+device = torch.device('cuda:0')
+initialize_rng('convnextv2_cuda_check', device)
+model = build_convnextv2_base(2).to(device)
+mae = FCMAE(model.encoder).to(device).eval()
+images = torch.randn(1, 3, 224, 320, device=device)
+valid = torch.ones_like(images[:, :1], dtype=torch.bool)
+torch.cuda.synchronize()
+torch.cuda.reset_peak_memory_stats()
+start = time.perf_counter()
+with torch.autocast('cuda', dtype=torch.float16):
+    pred, hidden = mae(images)
+    numerator, count = reconstruction_loss_terms(images, pred, hidden, valid, True)
+    loss = numerator / count
+with torch.no_grad(), torch.autocast('cuda', dtype=torch.float16):
+    changed = images.masked_fill(spatial_mask(hidden, 32), 10)
+    pred2, _ = mae(changed, hidden=hidden)
+    visible1 = masked_encode(mae.encoder, images, hidden)
+    visible2 = masked_encode(mae.encoder, changed, hidden)
+    torch.testing.assert_close(visible1, visible2, atol=0, rtol=0)
+    torch.testing.assert_close(pred, pred2, atol=0, rtol=0)
+loss.backward()
+for p in (mae.encoder.stem[0].weight, mae.decoder.conv_dw.weight, mae.mask_token):
+    assert torch.isfinite(p.grad).all() and p.grad.abs().sum() > 0
+torch.cuda.synchronize()
+print({'device': torch.cuda.get_device_name(), 'shape': list(pred.shape), 'masked_patches': int(count),
+       'finite_loss': bool(loss.isfinite()), 'seconds': round(time.perf_counter() - start, 3),
+       'peak_allocated_bytes': torch.cuda.max_memory_allocated(),
+       'peak_reserved_bytes': torch.cuda.max_memory_reserved(), 'leakage_atol': 0, 'leakage_rtol': 0})
+'@ | & $python -B -
+~~~
+
+</details>
+
 ## DINOv3 Windows training and evaluation (2026-12-10)
 
 - **Phase and authorization** Dataset-independent implementation of scratch DINOv3-E1 (original, project E1) and DINOv3-E2 (foreground, project E4).
