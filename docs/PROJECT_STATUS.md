@@ -1,6 +1,52 @@
 # Project status
 
-Updated 2026-12-09 | Phase 2 Recovery Audit & Permanent Workflow | Read-only Phase 2 audit complete (`50/50` tests OK, validation archive verified, `ILSVRC2012_img_train.tar` `0/70,524` pieces awaiting standalone launch); permanent workflow and 5-condition experimental plan recorded
+Updated 2026-12-10 | Standard Hiera-Base (`hiera_base_224`) Classifier Interface | Implemented `src/models/hiera.py` via pinned `timm==1.0.31` (`61/61` tests OK, `7/7` Hiera tests OK; training & dataset-dependent evaluation NOT executed; external `ILSVRC2012_img_train.tar` background transfer in progress)
+
+## Standard Hiera-Base (`hiera_base_224`) Classifier Implementation & Verification (2026-12-10)
+
+- **Last updated date**: 2026-12-10
+- **Current research phase**: Classifier architecture module integration & lightweight software verification (`hiera_base_224` interface added on top of `4f130c6`; external Phase 2C `ILSVRC2012_img_train.tar` background download ongoing independently; Phase 3 dataset construction and `E1`–`E5` training not started).
+- **Approved tasks**: Implement the standard 2D Hiera-Base (`hiera_base_224`) image-classification wrapper in `src/models/` using installed `timm==1.0.31` (`pretrained=False`, dynamic positive integer `num_classes`, raw classification logits `[B, K]`, upstream pooled pre-classifier features `[B, 768]`, fixed `[B, 3, 224, 224]` input validation, all parameters `requires_grad=True`); add lightweight CPU acceptance tests (`tests/test_hiera.py`); document the architecture (`docs/models/HIERA.md`), status (`docs/PROJECT_STATUS.md`), and changelog (`docs/CHANGELOG.md`); execute lightweight unit/repository correctness checks without running training, dataset reconstruction, OSR scoring, or modifying frozen v1.2 methodology, experimental plan boundaries, preprocessing modules, or active download state; verify Git hygiene and synchronize to `origin/main`.
+- **Completed implementation**:
+  - Created [`src/models/__init__.py`](../src/models/__init__.py) and [`src/models/hiera.py`](../src/models/hiera.py) exposing `HIERA_MODEL_ID`, `HIERA_INPUT_SIZE`, `HIERA_FEATURE_DIM`, `validate_num_classes`, `HieraBase224Classifier`, and `build_hiera_base_224` using relative imports so both `src.models.*` (repo root) and `models.*` (`PYTHONPATH=src`) work without side effects on import.
+  - Verified `timm.create_model("hiera_base_224", pretrained=False, num_classes=num_classes)` produces the upstream 4-stage Hiera-Base architecture (`depths=(2, 3, 16, 3)`, `dims=(96, 192, 384, 768)`, `heads=(1, 2, 4, 8)`, `24` blocks, `stage_ends=[1, 4, 20, 23]`, `Conv2d(3, 96, kernel_size=(7, 7), stride=(4, 4), padding=(3, 3))`, `q_pool=3`, `q_stride=(2, 2)`, `mask_unit_size=(8, 8)`, `ClNormMlpClassifierHead(pool_type='avg', input_fmt='NLC')`, `51,524,968` params at `K=1000`, all `requires_grad=True`).
+  - Added black-box CPU acceptance tests in [`tests/test_hiera.py`](../tests/test_hiera.py) (7 test methods covering no import side effects / `pretrained=False` / CPU-only init, dual import-path compatibility, `num_classes` validation, architecture & parameter count, synthetic `[B, 3, 224, 224]` forward/feature shapes & raw logits without softmax, input validation, and single-step `cross_entropy` + `.backward()`, `state_dict`/`load_state_dict`, `.train()`/`.eval()`, and `.to("cpu")`).
+  - Created [`docs/models/HIERA.md`](models/HIERA.md) documenting model ID, references, pinned versions, architecture specs, tensor shapes, initialization policy (including `head.fc` zero-init behavior and MAE pretraining considerations under `EXPERIMENT_PLAN.md` Control 6), usage examples, exact measured test results, fixed-resolution `[B, 3, 224, 224]` limitation, and explicit notice that training and dataset-dependent evaluation were not executed.
+  - Preserved untouched: `src/vision.py` (HQ-SAM 2), `src/build.py`, `src/ablation.py`, `docs/IMPLEMENTATION_RECORD.md` (v1.2), `docs/EXPERIMENT_PLAN.md`, `configs/*`, `scripts/*`, `D:/OSR-Datasets/*`, and `..\test research\*`.
+- **Files created or modified**:
+  - `src/models/__init__.py` (new)
+  - `src/models/hiera.py` (new)
+  - `tests/test_hiera.py` (new)
+  - `docs/models/HIERA.md` (new)
+  - `docs/PROJECT_STATUS.md` (new top checkpoint prepended)
+  - `docs/CHANGELOG.md` (new entry prepended)
+- **Commands executed**:
+  - `& "..\test research\.venv\Scripts\python.exe" -c "..."` (read-only inspection of `timm==1.0.31` `hiera_base_224` parameter count, `default_cfg`, `ClNormMlpClassifierHead`, internal stage/block specs, synthetic `[1, 3, 224, 224]` `.eval()` + `torch.inference_mode()` shapes, and step-1 gradient behavior)
+  - `& "..\test research\.venv\Scripts\python.exe" -m unittest tests.test_hiera -v`
+  - `$env:PYTHONPATH = 'src'; & "..\test research\.venv\Scripts\python.exe" -m unittest discover -s tests -v`
+  - Read-only startup/state inspection: `git rev-parse --show-toplevel`, `git remote -v`, `git status -uall`, `git branch -vv`, `git log -n 10 --oneline`, `git fetch origin`, `Get-PSDrive D`, `Get-CimInstance Win32_Process`, `Test-Path "D:/OSR-Datasets/downloads/writer.lock"`, read `D:/OSR-Datasets/downloads/download_manifest.json`, and `git diff --check`.
+- **Actual measured results**:
+  - **Targeted Hiera acceptance tests**: `Ran 7 tests in 6.387s` — `OK` (exit `0`).
+  - **Full repository test suite (`PYTHONPATH=src`)**: `Ran 61 tests in 147.378s` — `OK` (exit `0`; `7` Hiera tests + `54` existing repository tests).
+  - **Model inspection (`timm==1.0.31`, `torch==2.10.0+cu128`, `torchvision==0.25.0+cu128`)**:
+    - `hiera_base_224` at `K=1000`: `51,524,968` total parameters (`50,755,968` backbone + head norm, plus `769 * K` in `head.fc`), all `requires_grad=True`.
+    - Synthetic `[1, 3, 224, 224]` in `.eval()` + `torch.inference_mode()`: `forward(x)` -> `(1, 1000)` `torch.float32` finite raw logits (`max_abs=0.0` at fresh `head.fc` zero-init), `forward_features(x)` -> `(1, 49, 768)` `torch.float32` finite, `forward_pooled_features(x)` -> `(1, 768)` `torch.float32` finite, `forward_with_features(x)` matches both identically (`True`, `True`).
+  - **Training / dataset-dependent evaluation**: **NOT EXECUTED** (no training loops, synthetic overfitting, profiling, OSR scoring, ablation runs, or dataset reconstruction executed).
+  - **External disk & ongoing acquisition snapshot (read-only observation)**: `D:` `28.57 GB` used / `902.92 GB` free; `D:/OSR-Datasets/downloads/writer.lock` present with active external `scripts/download_torrent.py` transfer for `ILSVRC2012_img_train.tar` (`download_manifest.json` `status: "downloading"`, `4,882/70,524` pieces, `10,238,296,064 / 147,897,477,120` B verified as of `2026-12-10T10:41:40Z`; preserved untouched).
+- **Software verification status**: Passed (`tests.test_hiera` `7/7` OK in `6.387s`, full suite `61/61` OK in `147.378s`, `git diff --check` clean; training and dataset-dependent evaluation not executed).
+- **Known errors and limitations**:
+  - `HieraBase224Classifier` strictly accepts preprocessed floating-point `[B, 3, 224, 224]` RGB tensors (`B >= 1`); no image preprocessing/resizing or variable-resolution support is included.
+  - Model training, OSR scoring, and dataset-dependent evaluation have not been executed.
+  - Carried-over dataset blockers: `ILSVRC2012_img_train.tar` transfer is still in progress externally; `D:\osr_phase1.yaml` and `configs/production.yaml` await completion and Phase 2D `--finalize`; four experimental design items in `docs/EXPERIMENT_PLAN.md` (`synthetic noise distribution`, `sampling policy`, `evaluation transformations`, `sample-matching strategy`) remain pending final methodological review.
+- **Pending implementation tasks**:
+  1. Allow the external `ILSVRC2012_img_train.tar` download (`4,882/70,524` pieces at check time) to complete and pass verification (`download_torrent.py verify` + `download_imagenet.py verify`).
+  2. Complete Phase 2D `--finalize` and Phase 3 permanent dataset construction (`ImageNet-BBox` and `ImageNet-Instance-Foreground`) per `docs/DOWNLOADS.md` and `docs/IMPLEMENTATION_RECORD.md`.
+  3. Finalize the four pending methodological review items in `docs/EXPERIMENT_PLAN.md` (and Control 6 initialization / MAE pretraining approval) before implementing `E1`–`E5` training, OSR scoring, or evaluation pipelines.
+- **Research decisions requiring approval**:
+  - Whether future `hiera_base_224` experiments under `EXPERIMENT_PLAN.md` Control 6 use scratch `pretrained=False` initialization or an approved pretrained policy (noting `timm`'s `mae_in1k_ft_in1k` tag is ImageNet-1K exposed and remains unused under `pretrained=False`).
+  - The four existing pending methodological review items in `docs/EXPERIMENT_PLAN.md` (`synthetic noise distribution`, `sampling policy`, `evaluation transformations`, `sample-matching strategy`).
+- **Paths to supporting files**: `src/models/__init__.py`, `src/models/hiera.py`, `tests/test_hiera.py`, `docs/models/HIERA.md`, `docs/AGENT_WORKFLOW.md`, `docs/IMPLEMENTATION_RECORD.md`, `docs/EXPERIMENT_PLAN.md`, `docs/CHANGELOG.md`, `requirements.txt`.
+- **Relevant Git commit identifiers**: Base `4f130c6e7a0ca13ba2602cca9bf36b56cd9ceeea` (`origin/main`); Hiera-Base implementation, acceptance tests, and documentation commit follows gate verification.
 
 ## Phase 2 Recovery Audit, Permanent Agent Workflow, & Experimental Plan (2026-12-09)
 
