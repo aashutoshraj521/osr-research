@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 — Paired DINOv3 Windows workflow
+
+Added paired native SSL and Gram stages, atomic recovery, the frozen teacher linear probe and shared MLS evaluation. Added synthetic verification and a single-GPU pilot recipe.
+
 ## 2026-12-10 — DINOv3 backbone and objectives
 
 Added scratch B/16 and S/16 and single-process DINO, iBOT, KoLeo and Gram objectives.

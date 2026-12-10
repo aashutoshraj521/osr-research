@@ -1,0 +1,338 @@
+"""Successful-update schedules and deterministic, atomic SSL recovery."""
+
+from collections import defaultdict
+import math
+from pathlib import Path
+import platform
+import time
+
+import torch
+import torchvision
+
+from models import build_dinov3
+from models.dinov3 import PATCH_SIZE
+from standard_vit.repro import atomic_write, capture_rng, digest, initialize_rng, json_digest, restore_rng, seed
+
+from .data import loader, make_masks
+from .ssl import DinoSSL
+
+
+CHECKPOINT_FORMAT = "osr-dinov3-v1"
+
+
+def select_device(name):
+    device = torch.device(name)
+    if device.type not in ("cpu", "cuda"):
+        raise ValueError("Choose a CPU or one CUDA device")
+    if device.type == "cuda":
+        index = device.index if device.index is not None else 0
+        if not torch.cuda.is_available() or index >= torch.cuda.device_count():
+            raise ValueError(f"Unavailable CUDA device: {name}")
+        torch.cuda.set_device(index)
+        device = torch.device("cuda", index)
+    return device
+
+
+def precision(device, mode):
+    if mode == "fp32":
+        return None
+    if device.type != "cuda":
+        raise ValueError("Use fp32 for CPU execution")
+    if mode == "bf16" and not torch.cuda.is_bf16_supported(including_emulation=False):
+        raise ValueError("This CUDA device does not support native BF16")
+    return {"bf16": torch.bfloat16, "fp16": torch.float16}[mode]
+
+
+def environment(device):
+    data = {"python": platform.python_version(), "platform": platform.platform(),
+            "torch": str(torch.__version__), "torchvision": str(torchvision.__version__),
+            "cuda_runtime": torch.version.cuda, "gpu_count": torch.cuda.device_count(), "device": str(device)}
+    if device.type == "cuda":
+        free, total = torch.cuda.mem_get_info(device)
+        data.update(gpu=torch.cuda.get_device_name(device), total_bytes=total, free_bytes=free,
+                    bf16=torch.cuda.is_bf16_supported(including_emulation=False))
+    return data
+
+
+def make_model(config, *, gram=False):
+    return DinoSSL(build_dinov3(**config["model"]), config["dino_head"], config["ibot_head"],
+                   config["loss"], config["gram"] if gram else None)
+
+
+def parameter_counts(model):
+    student, teacher = (sum(p.numel() for p in network.parameters()) for network in
+                        (model.student, model.teacher))
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    return {"student": student, "teacher": teacher, "trainable": trainable,
+            "backbone": sum(p.numel() for p in model.student["backbone"].parameters()),
+            "anchor": sum(p.numel() for p in model.anchor.parameters()) if model.anchor is not None else 0}
+
+
+def build_optimizer(model, config):
+    settings = config["optimizer"]
+    groups = defaultdict(list)
+    depth = len(model.student["backbone"].blocks)
+    token_names = {"cls_token", "mask_token", "storage_tokens"}
+    for name, param in model.student.named_parameters():
+        scale, wd = 1.0, 1.0
+        if name.startswith("backbone."):
+            backbone_name = name.removeprefix("backbone.")
+            layer_id = depth + 1
+            if backbone_name.startswith("blocks."):
+                layer_id = int(backbone_name.split(".")[1]) + 1
+            elif backbone_name in token_names or backbone_name.startswith("patch_embed."):
+                layer_id = 0
+            scale = settings["layer_decay"] ** (depth + 1 - layer_id)
+            if backbone_name.startswith("patch_embed."):
+                scale *= settings["patch_lr_multiplier"]
+        if name.endswith("bias") or "norm" in name or "gamma" in name:
+            wd = 0.0
+        groups[(scale, wd, ".last_layer." in name)].append(param)
+    return torch.optim.AdamW([
+        {"params": values, "lr_multiplier": scale, "wd_multiplier": wd, "last_layer": last}
+        for (scale, wd, last), values in groups.items()
+    ], lr=settings["lr"], betas=tuple(settings["betas"]), foreach=False)
+
+
+def cosine(start, end, step, length):
+    return end + (start - end) * (1 + math.cos(math.pi * step / length)) / 2
+
+
+def warmup(start, end, step, length):
+    return start + (end - start) * (step / (length - 1) if length > 1 else 0)
+
+
+def schedules(config, step, total):
+    opt, runtime = config["optimizer"], config["runtime"]
+    scaling = (math.sqrt(runtime["micro_batch_size"] * runtime["accumulation"] / 1024)
+               if opt["lr_scaling"] == "sqrt_wrt_1024" else 1)
+    n_warmup = min(opt["warmup_steps"], total - 1)
+    lr = (warmup(0, opt["lr"], step, n_warmup) if step < n_warmup else
+          cosine(opt["lr"], opt["min_lr"], step - n_warmup, total - n_warmup)) * scaling
+    n_temperature = opt["temperature_warmup_steps"]
+    temp = (warmup(opt["initial_teacher_temperature"], opt["teacher_temperature"], step, n_temperature)
+            if step < n_temperature else opt["teacher_temperature"])
+    return {"lr": lr, "temperature": temp,
+            "weight_decay": cosine(opt["weight_decay"], opt["final_weight_decay"], step, total),
+            "momentum": cosine(opt["teacher_momentum"], opt["final_momentum"], step, total)}
+
+
+def optimizer_step(networks, optimizer, scaler, clip, loss_is_finite=True):
+    """Return whether AdamW ran. Grads exist only for the supplied student modules."""
+    if not loss_is_finite:
+        if not scaler.is_enabled():
+            raise FloatingPointError("Nonfinite self-supervised loss")
+        scaler.update(new_scale=scaler.get_scale() * 0.5)
+        optimizer.zero_grad(set_to_none=True)
+        return False
+    scaler.unscale_(optimizer)
+    if clip:
+        norms = [torch.nn.utils.clip_grad_norm_(module.parameters(), clip) for module in networks]
+        finite = bool(torch.stack(norms).isfinite().all())
+    else:
+        checks = [param.grad.isfinite().all() for group in optimizer.param_groups
+                  for param in group["params"] if param.grad is not None]
+        finite = bool(torch.stack(checks).all())
+    if not finite:
+        if not scaler.is_enabled():
+            raise FloatingPointError("Nonfinite gradients in self-supervised training")
+        # Also handles a nonfinite aggregate norm when individual gradients are finite.
+        scaler.update(new_scale=scaler.get_scale() * 0.5)
+        optimizer.zero_grad(set_to_none=True)
+        return False
+    scale = scaler.get_scale()
+    scaler.step(optimizer)
+    scaler.update()
+    optimizer.zero_grad(set_to_none=True)
+    return scaler.get_scale() >= scale
+
+
+def checkpoint_state(path, identity, **contents):
+    atomic_write(path, lambda stream: torch.save(
+        {"format": CHECKPOINT_FORMAT, "identity": identity, **contents}, stream))
+
+
+def read_checkpoint(path, identity):
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if state.get("format") != CHECKPOINT_FORMAT or state.get("identity") != identity:
+        raise ValueError(f"Checkpoint belongs to a different condition, dataset, recipe or stage: {path}")
+    return state
+
+
+def stage_identity(base, stage, parent=None):
+    return {**base, "stage": stage, "parent_sha256": digest(parent) if parent is not None else None}
+
+
+def base_identity(config, data_identity, profile, condition):
+    return {"recipe": config, "config_sha256": json_digest(config), "data": data_identity,
+            "profile": profile, "condition": condition, "seed": config["seed"]}
+
+
+def ssl_stage(directory, base, *, gram):
+    parent = directory / "ssl" / "latest.pt" if gram else None
+    return directory / ("gram" if gram else "ssl") / "latest.pt", stage_identity(
+        base, "gram" if gram else "ssl", parent)
+
+
+def completed_ssl(directory, base, stage):
+    is_gram = stage == "gram"
+    path, identity = ssl_stage(directory, base, gram=is_gram)
+    state = read_checkpoint(path, identity)
+    target = base["recipe"]["gram" if is_gram else "optimizer"]["steps"]
+    if state["progress"]["step"] != target:
+        raise ValueError(f"Complete {stage} before using its teacher")
+    return path, state
+
+
+def batch_order(n_samples, micro, accumulation, run, epoch, start, sampler):
+    """Expose whole accumulation groups and reconstruct the next unconsumed batch."""
+    sampler.manual_seed(seed("dinov3_order", run=run, epoch=epoch, stream="shuffle"))
+    used = n_samples // (micro * accumulation) * micro * accumulation
+    order = torch.randperm(n_samples, generator=sampler)[:used].tolist()
+    return [order[pos:pos + micro] for pos in range(start * micro, used, micro)]
+
+
+def tensor_state_digest(module):
+    import hashlib
+
+    sha = hashlib.sha256()
+    for name, tensor in module.state_dict().items():
+        sha.update(name.encode("utf-8"))
+        sha.update(tensor.detach().cpu().contiguous().numpy().tobytes())
+    return sha.hexdigest()
+
+
+def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, report=print):
+    directory = Path(directory)
+    path, identity = ssl_stage(directory, base, gram=gram)
+    config = base["recipe"]
+    runtime, opt = config["runtime"], config["optimizer"]
+    micro, accumulation = runtime["micro_batch_size"], runtime["accumulation"]
+    total = config["gram"]["steps"] if gram else opt["steps"]
+    if len(dataset) < micro * accumulation:
+        raise ValueError("The approved training cohort needs at least one full accumulation group")
+    if resume != path.is_file():
+        raise ValueError("Resume requires latest.pt. An existing checkpoint requires --resume")
+    dtype = precision(device, runtime["precision"])
+    run = str(config["seed"])
+    initialize_rng(run, device)
+    model = make_model(config, gram=gram)
+    fingerprint = tensor_state_digest(model.student)
+    if gram and not resume:
+        _, parent = completed_ssl(directory, base, "ssl")
+        model.student.load_state_dict(parent["student"])
+        model.teacher.load_state_dict(parent["teacher"])
+        model.refresh_anchor()
+        fingerprint = parent["initial_weights_sha256"]
+        del parent
+    model.to(device).train()
+    optimizer = build_optimizer(model, config)
+    scaler = torch.amp.GradScaler("cuda", enabled=dtype == torch.float16)
+    sampler = torch.Generator().manual_seed(0)
+    topology = environment(device)
+    progress = {"step": 0, "epoch": 0, "batch": 0, "skipped": 0, "anchor_refreshes": 0}
+    if resume:
+        state = read_checkpoint(path, identity)
+        if state["environment"]["device"] != topology["device"]:
+            raise ValueError("Resume must use the checkpoint's device type and index")
+        model.student.load_state_dict(state["student"])
+        model.teacher.load_state_dict(state["teacher"])
+        if gram:
+            model.anchor.load_state_dict(state["anchor"])
+        optimizer.load_state_dict(state["optimizer"])
+        scaler.load_state_dict(state["scaler"])
+        restore_rng(state["rng"], sampler, device)
+        progress = state["progress"]
+        fingerprint = state["initial_weights_sha256"]
+        del state
+    else:
+        checkpoint_state(path.with_name("initial.pt"), identity, student=model.student.state_dict(),
+                         initial_weights_sha256=fingerprint)
+
+    def save():
+        checkpoint_state(path, identity, progress=progress, student=model.student.state_dict(),
+                         teacher=model.teacher.state_dict(), optimizer=optimizer.state_dict(),
+                         scaler=scaler.state_dict(), rng=capture_rng(device, sampler),
+                         anchor=model.anchor.state_dict() if gram else None,
+                         initial_weights_sha256=fingerprint, environment=topology)
+
+    if not resume:
+        save()
+    report({"parameters": parameter_counts(model), "environment": topology, "profile": base["profile"],
+            "micro_batch": micro, "optimizer_batch": micro * accumulation, "initial_weights_sha256": fingerprint,
+            "config_sha256": base["config_sha256"], "exposures_per_epoch": len(dataset) // (micro * accumulation) *
+            micro * accumulation, "cohort_training_rows": len(dataset)})
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    loss_config = config["loss"]
+    while progress["step"] < total:
+        epoch, start = progress["epoch"], progress["batch"]
+        batches = batch_order(len(dataset), micro, accumulation, run, epoch, start, sampler)
+        dataset.epoch = epoch
+        running_loss = defaultdict(float)
+        diagnostic = torch.zeros(4)
+        started = time.perf_counter()
+        for offset, batch in enumerate(loader(dataset, runtime, device, batch_sampler=batches)):
+            step, index = progress["step"], start + offset
+            scheduled = schedules(config, step, total)
+            for group in optimizer.param_groups:
+                frozen = group["last_layer"] and step < opt["freeze_last_steps"]
+                group["lr"] = 0.0 if frozen else scheduled["lr"] * group["lr_multiplier"]
+                group["weight_decay"] = scheduled["weight_decay"] * group["wd_multiplier"]
+            images, local, anchor = (batch[key].transpose(0, 1).to(device, non_blocking=True)
+                                     for key in ("global", "local", "anchor"))
+            grid = tuple(side // PATCH_SIZE for side in images.shape[-2:])
+            mask_seed = seed("dinov3_mask", run=run, epoch=epoch, stream=str(index))
+            masks = make_masks(images.shape[0] * micro, grid, loss_config["mask_probability"],
+                               loss_config["mask_ratio"], mask_seed).to(device)
+            with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
+                losses = model(images, local, masks, scheduled["temperature"], anchor_views=anchor)
+            scaler.scale(losses["total"] / accumulation).backward()
+            for name, value in losses.items():
+                running_loss[name] += value.detach().float() / accumulation
+            diagnostic += batch["foreground_diagnostic"].sum(0)
+            if (index + 1) % accumulation:
+                continue
+            values = {key: value.item() for key, value in running_loss.items()}
+            finite = all(math.isfinite(value) for value in values.values())
+            did_step = optimizer_step(model.student.values(), optimizer, scaler, opt["gradient_clip"], finite)
+            progress["batch"] = index + 1
+            if offset + 1 == len(batches):
+                progress["epoch"], progress["batch"] = epoch + 1, 0
+            if did_step:
+                model.update_teacher(scheduled["momentum"])
+                progress["step"] += 1
+                if gram:
+                    settings = config["gram"]
+                    n = progress["step"]
+                    if (settings["refresh_every"] and n >= settings["refresh_from_step"]
+                            and n % settings["refresh_every"] == 0
+                            and progress["anchor_refreshes"] < settings["max_refreshes"]):
+                        model.refresh_anchor()
+                        progress["anchor_refreshes"] += 1
+            else:
+                progress["skipped"] += 1
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            duration = time.perf_counter() - started
+            count, empty, nearly_empty, foreground_fraction = diagnostic.tolist()
+            report({
+                **progress, **scheduled, "loss": values if finite else None, "updated": did_step,
+                "fp16_loss_scale": scaler.get_scale() if scaler.is_enabled() else None,
+                "seconds": duration, "images_per_second": micro * accumulation / duration,
+                "peak_allocated_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None,
+                "peak_reserved_bytes": torch.cuda.max_memory_reserved(device) if device.type == "cuda" else None,
+                "foreground_local_crops": ({"count": int(count), "empty": int(empty),
+                                             "nearly_empty_including_empty": int(nearly_empty),
+                                             "mean_mask_fraction": foreground_fraction / count} if count else None),
+            })
+            if (did_step and progress["step"] % runtime["checkpoint_every"] == 0) or progress["step"] == total:
+                save()
+            if progress["step"] == total:
+                return
+            if not did_step and scaler.get_scale() <= torch.finfo(torch.float32).tiny:
+                save()
+                raise FloatingPointError("FP16 loss scale reached the smallest normal FP32 value")
+            started = time.perf_counter()
+            running_loss.clear()
+            diagnostic.zero_()

@@ -9,14 +9,11 @@ from .hiera import (
 )
 from .dinov3 import DINOV3_VARIANTS, DinoFeatures, DinoLinearClassifier, build_dinov3
 
+# Keep the existing wildcard import contract. DINOv3 is available by explicit name.
 __all__ = [
     "HIERA_FEATURE_DIM",
     "HIERA_INPUT_SIZE",
     "HIERA_MODEL_ID",
     "HieraBase224Classifier",
     "build_hiera_base_224",
-    "DINOV3_VARIANTS",
-    "DinoFeatures",
-    "DinoLinearClassifier",
-    "build_dinov3",
 ]

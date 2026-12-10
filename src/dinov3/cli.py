@@ -1,0 +1,70 @@
+"""Run the two paired DINOv3 profiles with a shared explicit recipe."""
+
+import argparse
+import json
+from pathlib import Path
+
+from standard_vit.repro import exclusive_writer, json_digest, write_json
+
+from .config import CONDITIONS, DEFAULT, load_config
+from .data import MultiCrop, SSLDataset, diagnostic_masks, read_study
+from .linear import evaluate, fit_linear
+from .trainer import base_identity, fit_ssl, select_device
+
+
+def report(values):
+    print(json.dumps(values, allow_nan=False), flush=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    validate = sub.add_parser("validate-config")
+    validate.add_argument("--config", type=Path, default=DEFAULT)
+    for name in ("ssl", "gram", "linear", "evaluate"):
+        command = sub.add_parser(name)
+        command.add_argument("--profile", choices=CONDITIONS, required=True)
+        command.add_argument("--data", type=Path, required=True)
+        command.add_argument("--run-dir", type=Path, required=True)
+        command.add_argument("--config", type=Path, default=DEFAULT)
+        command.add_argument("--device", default="cuda:0")
+        if name in ("linear", "evaluate"):
+            command.add_argument("--source-stage", choices=("ssl", "gram"), default="ssl")
+        if name == "evaluate":
+            command.add_argument("--test-condition", choices=("original", "foreground"))
+            command.add_argument("--score", choices=("mls", "energy", "msp"), default="mls")
+            command.add_argument("--output", type=Path, required=True)
+        else:
+            command.add_argument("--resume", action="store_true")
+            command.add_argument("--authorize-training", action="store_true", required=True)
+    args = parser.parse_args(argv)
+    config = load_config(args.config)
+    if args.action == "validate-config":
+        report({"model": config["model"]["model_id"], "config_sha256": json_digest(config)})
+        return
+    if args.action == "evaluate" and args.output.suffix.lower() != ".json":
+        parser.error("--output must be a JSON path")
+    device = select_device(args.device)
+    condition = CONDITIONS[args.profile]
+    with exclusive_writer(args.run_dir / "writer.lock"):
+        samples, classes, manifest, data, exposure = read_study(args.data)
+        base = base_identity(config, data, args.profile, condition)
+        report({"profile": args.profile, "condition": condition, "dataset": data, "exposure": exposure})
+        if args.action in ("ssl", "gram"):
+            gram = args.action == "gram"
+            runtime = config["runtime"]
+            transform = MultiCrop(config["crops"], anchor_size=config["gram"]["crop_size"] if gram else None,
+                                  nearly_empty=runtime["nearly_empty_fraction"])
+            train_rows = [row for row in samples if row.partition == "known_train"]
+            masks = (diagnostic_masks(manifest, train_rows, runtime["diagnostic_samples"])
+                     if condition == "foreground" else {})
+            dataset = SSLDataset(train_rows, condition, transform, run_seed=config["seed"], masks=masks)
+            fit_ssl(dataset, args.run_dir, base, device, gram=gram, resume=args.resume, report=report)
+        elif args.action == "linear":
+            fit_linear(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
+                       resume=args.resume, report=report)
+        else:
+            result = evaluate(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
+                              test_condition=args.test_condition or condition, score=args.score)
+            write_json(args.output, result)
+            report({"evaluation": str(args.output), "profile": args.profile, "score": args.score})

@@ -1,0 +1,87 @@
+{
+  "seed": 42,
+  "model": {
+    "model_id": "dinov3_vitb16",
+    "storage_tokens": 0,
+    "layerscale": 0.00001,
+    "drop_path": 0.3,
+    "activation_checkpointing": true,
+    "attention": "sdpa"
+  },
+  "dino_head": {"hidden": 1024, "bottleneck": 256, "prototypes": 4096, "layers": 3},
+  "ibot_head": {"hidden": 1024, "bottleneck": 256, "prototypes": 4096, "layers": 3},
+  "loss": {
+    "student_temperature": 0.1,
+    "ignore_global_diagonal": true,
+    "dino_weight": 1.0,
+    "ibot_weight": 1.0,
+    "koleo_weight": 0.1,
+    "mask_probability": 0.5,
+    "mask_ratio": [0.1, 0.5]
+  },
+  "crops": {
+    "global_count": 2,
+    "local_count": 4,
+    "global_size": 224,
+    "local_size": 96,
+    "global_scale": [0.32, 1.0],
+    "local_scale": [0.05, 0.32],
+    "flip_probability": 0.5,
+    "jitter_probability": 0.8,
+    "jitter_strength": [0.4, 0.4, 0.2, 0.1],
+    "grayscale_probability": 0.2,
+    "global_blur_probability": [0.0, 0.9],
+    "local_blur_probability": 0.5,
+    "blur_sigma": [0.1, 2.0],
+    "solarize_probability": 0.2,
+    "solarize_threshold": 128,
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225]
+  },
+  "runtime": {
+    "precision": "fp32",
+    "micro_batch_size": 4,
+    "accumulation": 8,
+    "workers": 0,
+    "pin_memory": true,
+    "checkpoint_every": 100,
+    "diagnostic_samples": 0,
+    "nearly_empty_fraction": 0.01
+  },
+  "optimizer": {
+    "steps": 1000,
+    "lr": 0.001,
+    "min_lr": 0.000001,
+    "lr_scaling": "sqrt_wrt_1024",
+    "warmup_steps": 100,
+    "weight_decay": 0.04,
+    "final_weight_decay": 0.4,
+    "betas": [0.9, 0.999],
+    "layer_decay": 0.9,
+    "patch_lr_multiplier": 0.2,
+    "freeze_last_steps": 10,
+    "gradient_clip": 3.0,
+    "teacher_momentum": 0.992,
+    "final_momentum": 1.0,
+    "initial_teacher_temperature": 0.04,
+    "teacher_temperature": 0.07,
+    "temperature_warmup_steps": 300
+  },
+  "gram": {
+    "steps": 250,
+    "weight": 1.0,
+    "crop_size": 448,
+    "tokens": "all",
+    "image_level": true,
+    "refresh_from_step": 100,
+    "refresh_every": 100,
+    "max_refreshes": 1
+  },
+  "linear": {
+    "epochs": 10,
+    "lr": 0.001,
+    "batch_size": 16,
+    "resampling": "bicubic",
+    "known_acceptance": 0.95
+  }
+}

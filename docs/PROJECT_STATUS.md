@@ -1,5 +1,54 @@
 # Project status
 
+## DINOv3 Windows training and evaluation (2026-12-10)
+
+- **Phase and authorization** Dataset-independent implementation of scratch DINOv3-E1 (original, project E1) and DINOv3-E2 (foreground, project E4).
+- **Completed** Native single-device multi-crop SSL, iBOT masking, optional separate Gram anchoring, atomic checkpoint recovery, linear probe selection and MLS evaluation. Shared paired-data, reproducibility and metric modules were brought over from `185e6ed` on the standard ViT branch without importing its experiment runner. The annotation audit adds an opt-in all-known XML check for DINOv3.
+- **Files** [Recipe](../configs/dinov3.json), [entry point](../scripts/dinov3.py), [DINOv3 implementation](../src/dinov3/), [shared ViT modules](../src/standard_vit/), [synthetic tests](../tests/test_dinov3.py), [recognition record](IMPLEMENTATION_RECORD.md#09--dinov3-recognition) and [change log](CHANGELOG.md).
+- **Software verification** With `PYTHONPATH=src`, `python -B -m unittest discover -s tests -p test_dinov3.py -v` passed all five focused checks in 10.066 s. The final `python -B -m unittest discover -s tests -v` run passed all 66 checks in 124.889 s (exit 0). An initial combined run caught an expanded Hiera wildcard export list. The final API preserves that list and exposes DINOv3 via explicit imports. `python -B scripts/dinov3.py validate-config`, each training and evaluation command's `--help`, and Git diff whitespace checks passed. The checks used synthetic inputs and temporary checkpoints.
+- **Runtime** Windows 11 build 26200, Python 3.12.10, PyTorch 2.10.0+cu128, torchvision 0.25.0+cu128, CUDA 12.8 and NVIDIA driver 580.97. One RTX 4000 Ada reported 20,475 MiB total, 20,180,893,696 bytes free after CUDA initialization and native BF16. Existing NumPy 1.26.4, Pillow 13.0.0 and PyArrow 17.0.0 were used.
+- **Measured GPU pilot** For B/16 with the configured heads, the student and teacher each have 91,962,624 parameters and only the student is trainable. Two synthetic FP32 updates used micro-batch 4, accumulation 8, two 224-pixel global crops and four 96-pixel local crops. The second update took 2.95 s at 10.86 synthetic source images/s. Peak allocation was 2,427,135,488 bytes and peak reservation was 2,659,188,736 bytes. The second timing includes forward, backward, AdamW and EMA with tensors already on the GPU. The actual decode, DataLoader and checkpoint costs remain unmeasured. Keep B/16 for the first approved pilot on this hardware.
+- **Precision checks** A short S/16 CUDA check completed an update with BF16. FP16 completed an update after seven loss-scale reductions from 65,536 to 512. Those skipped FP16 updates left the teacher unchanged. S/16 has 27,109,248 parameters per network with the configured heads.
+- **Acquisition snapshot** At 17:19 IST the manifest recorded validation complete at 6,744,924,160 bytes, with SHA-256 `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`. The active training transfer recorded 13,895,729,152 verified bytes of 147,897,477,120 and 6,626 of 70,524 pieces. The partial's logical length was 13,899,923,456 bytes. The standalone writer was active, `writer.lock` was present and D: had 965,846,564,864 free bytes. The download continued while this checkpoint used synthetic data.
+- **Limitations** The pilot recipe uses 4,096 prototypes per head, hidden width 1,024 and four local crops. The reference uses 65,536 prototypes, hidden width 2,048 and eight local crops with a ViT-L and distributed training. The 1,000-step initial budget is a resource-conscious starting configuration awaiting production approval. Full training throughput, long-run stability, ImageNet accuracy, OSR performance and high-resolution adaptation remain pending.
+- **Dataset and research decisions** The training archive and canonical dataset builds must finish. Supply the shared approved source-group cohort, class split and validation selection condition. Review source and class exposure counts, mask coverage, common-test transforms and the actual paired training budget before the production launch. Synthetic checks do not supply these decisions.
+- **Git provenance** Backbone/objective checkpoint `f630826637b1eb213133eba3d8048a0ff0de7491`. Integration checkpoint subject “Train and evaluate paired DINOv3 profiles on native Windows”.
+
+### Future PowerShell commands
+
+Run from the repository root with the existing pinned Python environment active. Store checkpoints and metrics outside Git. Use one dataset JSON for both profiles. It needs six fields: `bbox_root`, `foreground_root`, `class_split`, `cohort`, `sampling` and `selection_condition`. Paths resolve relative to that JSON. The foreground root must contain `annotations/metadata.parquet` and the two canonical split lists. Use the shared ViT WNID split JSON and approved cohort CSV with `instance_id,partition` columns. Set `sampling` to `matched_instance_exposures` only after approving that exposure list. Set `selection_condition` to the approved common validation input (`original` or `foreground`).
+
+```powershell
+$py = 'python'
+$recipe = 'configs/dinov3.json'
+$study = 'D:/OSR-Study'
+$runRoot = "$study/dinov3"
+$common = @('--config', $recipe, '--data', "$study/dataset.json", '--device', 'cuda:0')
+$original = $common + @('--profile', 'DINOv3-E1', '--run-dir', "$runRoot/original")
+$foreground = $common + @('--profile', 'DINOv3-E2', '--run-dir', "$runRoot/foreground")
+
+& $py -B scripts/dinov3.py validate-config --config $recipe
+
+# Original
+& $py -B scripts/dinov3.py ssl @original --authorize-training
+& $py -B scripts/dinov3.py ssl @original --authorize-training --resume
+& $py -B scripts/dinov3.py linear @original --source-stage ssl --authorize-training
+& $py -B scripts/dinov3.py evaluate @original --source-stage ssl --test-condition original --output "$runRoot/e1-on-original.json"
+
+# Foreground
+& $py -B scripts/dinov3.py ssl @foreground --authorize-training
+& $py -B scripts/dinov3.py ssl @foreground --authorize-training --resume
+& $py -B scripts/dinov3.py linear @foreground --source-stage ssl --authorize-training
+& $py -B scripts/dinov3.py evaluate @foreground --source-stage ssl --test-condition original --output "$runRoot/e2-on-original.json"
+& $py -B scripts/dinov3.py evaluate @foreground --source-stage ssl --test-condition foreground --output "$runRoot/e2-on-foreground.json"
+
+# Optional subsequent Gram stage after SSL completes for the respective profile
+& $py -B scripts/dinov3.py gram @original --authorize-training
+& $py -B scripts/dinov3.py gram @foreground --authorize-training
+```
+
+Use `--resume` on `ssl`, `gram` or `linear` only when resuming that stage. SSL and Gram resume at the last committed optimizer update. Linear resumes at the last committed epoch. To probe a completed Gram stage, select `--source-stage gram` for both linear training and evaluation. The SSL and Gram probes each keep their own checkpoint tied to the selected teacher. For the S/16 fallback, use one copy of the recipe with `model.model_id` set to `dinov3_vits16` for both profiles and fresh run directories.
+
 ## DINOv3 backbone and objectives checkpoint (2026-12-10)
 
 - **Phase and authorization** Dataset-independent implementation of the researcher's two DINOv3 profiles.
