@@ -1,5 +1,21 @@
 # Project status
 
+## 2026-12-10 · Standard ViT pre-dataset handoff
+
+- **Last updated date** — 2026-12-10.
+- **Current research phase** — Dataset-independent implementation complete and verified. Production training awaits data and approval.
+- **Approved tasks** — Synthetic software and resource verification, safe canonical feature-branch handoff and documentation.
+- **Completed implementation** — Guarded paired scratch workflow, resume, calibration, four-cell evaluation, semantic and background probes, experiment records, and reporting. The fixed 224 × 224 model remains the reference for future bucket work.
+- **Files created or modified** — [Verification report](STANDARD_VIT_VERIFICATION_REPORT.md), [future commands](STANDARD_VIT_TRAINING_PROTOCOL.md), and this status.
+- **Commands executed** — With `PYTHONPATH=src`, `python -B -m unittest discover -s tests -v`. Also ran focused ViT and main's Hiera tests, data-free validation, read-only archive/status checks, and a Git merge preview.
+- **Actual measured results** — 71/71 passed in 127.570 s, exit 0. ViT 17/17 in 6.521 s. Hiera on main 7/7 in 5.935 s. Via `validate-data`, live preflight stopped at missing final inventory, exit 2, without a verification receipt. Both production evaluation summaries had zero observed paired results.
+- **Software verification status** — Standard ViT branch verification complete. Main's only concurrent scope is Hiera code, tests and documentation. Integration review found content conflicts in `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Known errors and limitations** — Discovery with an unset `PYTHONPATH` failed to import the existing ablation module. All results above use the repository's documented environment. The training tar was downloading at 5,994/70,524 verified pieces and 12,570,329,088/147,897,477,120 verified bytes. Partial logical length was 12,578,717,696 bytes. Downloader Python PIDs were 32336 and 35008 with the writer lock unavailable for exclusive read. D: reported 967,189,266,432 free bytes. Validation was complete at 6,744,924,160 bytes and 3,217 pieces. These were read-only observations.
+- **Pending implementation tasks** — Finalize source inventory, build and audit foreground data, verify the paired cohort on disk, and perform approved production-scale resource and loader checks. No ImageNet training metrics are available.
+- **Research decisions requiring approval** — Known/unknown WNID split, matched cohort, annotation-exposure and exclusion policy, shared recipe and transform, calibration target, resource feasibility and separate training authorization.
+- **Paths to supporting files** — [Production command and approval contract](STANDARD_VIT_TRAINING_PROTOCOL.md), [test and resource verification](STANDARD_VIT_VERIFICATION_REPORT.md), [acquisition](DOWNLOADS.md).
+- **Relevant Git commit identifiers** — Reviewed start `25e66d3`, recovery `b32236c`, tested implementation `8fe9ce450e0919722d63ebebc1e9384683c35ee8`, and main `c6541b7a1e19d0152606dbb1ede1690132991db6`.
+
 ## 2026-12-10 · Guarded standard ViT integration
 
 - **Last updated date** — 2026-12-10.

@@ -40,3 +40,17 @@ RTX 4000 Ada Generation, 20,475 MiB total, CUDA 12.8 PyTorch runtime and native 
 | 4 | 8 | 1,942,961,152 | 2,109,734,912 | 34.85 | 46.02 | 35.46 | 40.57 |
 
 Timing excludes dataset decode, transfer from a real loader, validation and checkpoint I/O. Production throughput and a resource assessment bound to the actual known class count and final recipe are pending. The local transfer candidate's tensor compatibility remains unmeasured. The historical architecture smoke and repository baseline remain linked above.
+
+## Regression and handoff
+
+The approved Python environment was Python 3.12.10. Commands ran from the respective checkout roots.
+
+| Verification | Command | Passed | Failed | Skipped | Runtime | Exit |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Standard ViT focused | `python -B -m unittest discover -s tests -p test_standard_vit.py -v` | 17 | 0 | 0 | 6.521 s | 0 |
+| Full feature branch | `python -B -m unittest discover -s tests -v` with `PYTHONPATH=src` | 71 | 0 | 0 | 127.570 s | 0 |
+| Hiera on main | `python -B -m unittest discover -s tests -p test_hiera.py -v` | 7 | 0 | 0 | 5.935 s | 0 |
+
+Full discovery without `PYTHONPATH=src` hit the existing `test_ablation` import error. The configured run above exercised all tests and passed. `python -B -m pip check` reported no broken requirements. The live `validate-data` probe with the checked-in production template returned `Final inventory required` and exit 2. It produced no receipt. The production summary showed zero observed paired outcomes in both test conditions. Only temporary synthetic fixtures contained approval and training evidence.
+
+Verified the feature implementation at `8fe9ce4`. A read-only Git merge preview against `c6541b7` found documentation conflicts in `docs/CHANGELOG.md` and `docs/PROJECT_STATUS.md`. Main's Hiera wrapper and tests have no source-file overlap with the ViT implementation.

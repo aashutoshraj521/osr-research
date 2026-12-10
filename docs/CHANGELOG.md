@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 · Standard ViT regression and handoff
+
+Passed 71 canonical feature-branch tests and recorded the pending production gates, separate main Hiera verification and merge review.
+
 ## 2026-12-10 · Standard ViT pre-dataset orchestration
 
 Added hash-bound approval and dataset verification, paired run lifecycle records, checkpoint resume, four cross-condition evaluations, CLS and native-mask diagnostics, and warmed-up synthetic GPU resource evidence.
