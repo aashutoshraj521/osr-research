@@ -1,5 +1,13 @@
 # OSR Research — Approved Experimental Plan (`E1`–`E5`)
 
+## Active primary ViT comparison · 2026-12-10
+
+The researcher selected a fully trainable standard ViT-B/16 for the primary background study. The two approved conditions are `VIT-E01` (complete eligible original photographs) and `VIT-E02` (matched extracted foreground instances). Both use the same scratch initialization within each trial, known-class cross-entropy, and maximum logit score for OSR. Evaluation crosses the two trained checkpoints with the two shared input conditions. The five-condition design below is historical for this primary comparison. Additional preprocessing ablations and a separate pretrained comparison require explicit authorization.
+
+Match source-instance exposures and target WNIDs across conditions. Preserve source-image grouping and original split provenance. Measure the hypothesis with common known-class validation and fixed test cohorts, including semantic difficulty where annotated. See [project status](PROJECT_STATUS.md) for pending cohort, class split, resizing, training recipe, validation and resource decisions.
+
+## Historical five-condition design
+
 - **Status**: Approved experimental scope recorded (`2026-12-09`)
 - **Execution Boundary**: Phase A covers in-memory utilities and synthetic checks only. Production dataset construction (`ImageNet-BBox` and `ImageNet-Instance-Foreground`) and pending methodological reviews must complete before any `E1`–`E5` training or ablation execution.
 

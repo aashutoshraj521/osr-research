@@ -1,5 +1,21 @@
 # Project status
 
+## 2026-12-10 · Standard ViT authorization and branch
+
+- **Last updated date** — 2026-12-10.
+- **Current research phase** — Dataset-independent standard ViT implementation.
+- **Approved tasks** — Canonical branch implementation for two matched scratch conditions, synthetic verification and incremental GitHub pushes.
+- **Completed implementation** — Established the canonical feature worktree and recorded the active experiment scope.
+- **Files created or modified** — `docs/EXPERIMENT_PLAN.md`, `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`.
+- **Commands executed** — Git status, branch, fetch, remote and worktree checks, process/GPU inspection and read-only archive manifest checks.
+- **Actual measured results** — ImageNet training manifest recorded 4,154 of 70,524 pieces and 8,711,569,408 of 147,897,477,120 verified bytes. Partial file length was 8,717,860,864 bytes. Validation remained complete at 6,744,924,160 bytes and 3,217 pieces. D: had 971,048,574,976 bytes free. The RTX 4000 Ada reported 19,185 of 20,475 MiB free at 0% utilization.
+- **Software verification status** — Canonical base matched `origin/main`. The experimental ViPER branch matched its published SHA. This checkpoint records authorization and scope.
+- **Known errors and limitations** — Training archive and downstream dataset preparation remain incomplete.
+- **Pending implementation tasks** — Build and test the scratch model, matched data adapter, optimization, recovery and OSR evaluation.
+- **Research decisions requiring approval** — Production WNID split, exposure and exclusion policy, shared input transforms, validation calibration, and training recipe.
+- **Paths to supporting files** — [Approved experiment plan](EXPERIMENT_PLAN.md), [preprocessing record](IMPLEMENTATION_RECORD.md), [acquisition](DOWNLOADS.md).
+- **Relevant Git commit identifiers** — Base `4f130c6e7a0ca13ba2602cca9bf36b56cd9ceeea`. Archived [ViPER branch at 9a573ef](https://github.com/aashutoshraj521/test-research/commit/9a573efbf884c89479a44ca3ac391e49381cf598).
+
 Updated 2026-12-09 | Phase 2 Recovery Audit & Permanent Workflow | Read-only Phase 2 audit complete (`50/50` tests OK, validation archive verified, `ILSVRC2012_img_train.tar` `0/70,524` pieces awaiting standalone launch); permanent workflow and 5-condition experimental plan recorded
 
 ## Phase 2 Recovery Audit, Permanent Agent Workflow, & Experimental Plan (2026-12-09)
