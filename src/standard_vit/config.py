@@ -15,6 +15,8 @@ def read_json(path):
 
 def profiles(path=DEFAULT):
     spec = read_json(path)
+    if not isinstance(spec, dict):
+        raise ValueError("Study profiles must be a JSON object")
     if (spec["model"] != "vit_base_patch16_224" or spec["resolution"] != 224
             or spec["master_seed"] != 42 or spec["minimum_supported_paired_trials"] < 3
             or spec["primary_knownness"] != "mls" or spec["training_enabled"] is not False):
@@ -41,6 +43,8 @@ def profiles(path=DEFAULT):
 
 def recipe(path):
     settings = read_json(path)
+    if not isinstance(settings, dict):
+        raise ValueError("Training recipe must be a JSON object")
     integers = {"epochs": 1, "micro_batch_size": 1, "accumulation": 1, "warmup_updates": 0, "workers": 0}
     for name, minimum in integers.items():
         value = settings.get(name)
@@ -77,10 +81,12 @@ def recipe(path):
         raise ValueError("Specify fp32, bf16, or fp16 precision")
     if settings.get("resampling") not in {"bilinear", "bicubic"}:
         raise ValueError("Specify an aspect-preserving square resampling policy")
+    if settings.get("selection_condition") not in {"original", "foreground"}:
+        raise ValueError("Specify one known validation image condition shared by both trained models")
     allowed = set(integers) | {"pin_memory", "gradient_checkpointing", "lr", "min_lr", "weight_decay",
                               "label_smoothing", "drop_path_rate", "flip_probability", "known_acceptance",
                               "energy_temperature", "gradient_clip", "mean", "std", "betas", "precision",
-                              "resampling"}
+                              "resampling", "selection_condition"}
     if settings.keys() != allowed:
         raise ValueError(f"Unexpected recipe keys: {sorted(settings.keys() - allowed)}")
     return settings

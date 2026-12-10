@@ -33,8 +33,13 @@ def optimizer_and_scheduler(model, recipe, total_updates):
 def precision(device, value):
     if value == "fp32":
         return None, None
-    if value == "bf16" and (device.type == "cpu" or torch.cuda.is_bf16_supported()):
-        return torch.bfloat16, None
+    if value == "bf16":
+        if device.type == "cpu":
+            return torch.bfloat16, None
+        if device.type == "cuda":
+            with torch.cuda.device(device):
+                if torch.cuda.is_bf16_supported(including_emulation=False):
+                    return torch.bfloat16, None
     if value == "fp16" and device.type == "cuda":
         return torch.float16, torch.amp.GradScaler("cuda")
     raise ValueError(f"{value} is unavailable on {device}")

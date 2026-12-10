@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 · Standard ViT pre-dataset orchestration
+
+Added hash-bound approval and dataset verification, paired run lifecycle records, checkpoint resume, four cross-condition evaluations, CLS and native-mask diagnostics, and warmed-up synthetic GPU resource evidence.
+
 ## 2026-12-10 · Standard ViT training and paired data
 
 Verified sample-weighted accumulation, epoch-boundary recovery, paired Parquet and annotation fixtures, and core OSR scores.

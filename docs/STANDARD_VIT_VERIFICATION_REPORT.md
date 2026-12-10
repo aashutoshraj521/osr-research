@@ -22,3 +22,21 @@ On the NVIDIA RTX 4000 Ada with Python 3.12.10, torch 2.10.0+cu128, torchvision 
 Projected tokens matched row-major flattening. The input to the blocks matched a single standard positional addition, and the head input matched the normalized CLS token. The combined QKV projection width was 2,304, with 12 heads of width 64 and scale 0.125. Each block used pre-normalization and a GELU MLP of width 3,072. Optimizer membership covered every parameter. The patch projection, position table, CLS token, blocks 0, 5 and 11, final normalization, and classifier had nonzero finite gradients and changed after one AdamW update.
 
 The [smoke JSON](standard-vit-smoke.json) records per-layer shapes, gradient norms, maximum updates and the initial-state SHA-256. The synthetic timings include startup overhead and do not estimate full-dataset throughput.
+
+## Pre-dataset integration · 2026-12-10
+
+Data-free CLI validation ran with site packages disabled. The fixture suite exercises both authorized scratch profiles through production-shaped evidence in a temporary directory. It checks the archive, inventory and report contract, paired image and XML hashes, known and unknown partition membership, stale and malformed approvals, changed data/recipe/split/cohort/initial state, and fail-closed authorization. The fixture retained one selection and calibration cohort per their respective policies, committed one epoch before an interruption, resumed at the second epoch and evaluated the four cross-condition cells. The engine's separate deterministic fixture matched the uninterrupted final tensors and rejected a corrupt checkpoint.
+
+The actual ViT CLS adapter returned `(1, 768)` for a generated 224 × 224 input. Its result matched `forward_features(input)[:, 0]` exactly, and the head reproduced the model logits. Synthetic semantic checks cover class geometry, source-excluded retrieval, known-training-only centroid fitting, unlabeled semantic difficulty, PCA and within-checkpoint representation stability. Probe tests cover explicit native masks, genuine black foreground, crop geometry, held-out donor selection and input gradients. The read-only preprocessing replay verified seven stored instances from five sources.
+
+### Warmed-up synthetic GPU measurements
+
+RTX 4000 Ada Generation, 20,475 MiB total, CUDA 12.8 PyTorch runtime and native BF16. This run used three synthetic known classes, two warmup and four measured AdamW updates per setting, and accumulation of two. GPU operations were synchronized between timed phases. The measurement and its recipe digest are in the [JSON report](standard-vit-resources.json). [Synthetic recipe](../tests/fixtures/standard_vit_resource_recipe.json)
+
+| Micro-batch | Effective batch | Peak allocated bytes | Peak reserved bytes | Forward ms | Backward ms | Update ms | Images/s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 1,789,971,968 | 2,027,945,984 | 31.45 | 54.94 | 35.07 | 9.62 |
+| 2 | 4 | 1,801,565,184 | 2,030,043,136 | 29.92 | 41.59 | 31.63 | 22.90 |
+| 4 | 8 | 1,942,961,152 | 2,109,734,912 | 34.85 | 46.02 | 35.46 | 40.57 |
+
+Timing excludes dataset decode, transfer from a real loader, validation and checkpoint I/O. Production throughput and a resource assessment bound to the actual known class count and final recipe are pending. The local transfer candidate's tensor compatibility remains unmeasured. The historical architecture smoke and repository baseline remain linked above.

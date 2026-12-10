@@ -1,5 +1,37 @@
 # Project status
 
+## 2026-12-10 · Guarded standard ViT integration
+
+- **Last updated date** — 2026-12-10.
+- **Current research phase** — Dataset-independent integration and full regression verification. Production remains blocked.
+- **Approved tasks** — Finish the scratch ViT pair, evidence gating, evaluation, diagnostics, and resource and registry interfaces using synthetic fixtures.
+- **Completed implementation** — Connect readiness, initial-state verification, paired runs and resume, calibrated four-cell OSR evaluation, CLS feature analysis, native-mask diagnostics, and observable run registries.
+- **Files created or modified** — Standard ViT modules and tests, the recipe template, CLI, verification report and training protocol.
+- **Commands executed** — Focused unittest discovery, data-free CLI and package validation, synthetic `assess-resources`, read-only `check_ablation.py`, and the direct ViT CLS adapter check.
+- **Actual measured results** — 17 focused tests passed in 6.521 s. Native BF16 micro-batches 1, 2 and 4 had 2.028, 2.030 and 2.110 GB peak reserved CUDA memory. Seven stored instances from five sources passed read-only replay.
+- **Software verification status** — Both primary profiles, interrupted resume, four evaluation cells, matched thresholds, synthetic provenance checks, and feature and background fixtures passed. Full suite verification follows.
+- **Known errors and limitations** — Timing uses generated device-resident images. The production-sized dataset, fallback artifact, dynamic resolution and real throughput remain unverified.
+- **Pending implementation tasks** — Finish full regression and branch integration checks. Finalize and verify production inputs before a later training launch.
+- **Research decisions requiring approval** — Class split, cohort, annotation disposition, training and input recipe, calibration target and production resource budget.
+- **Paths to supporting files** — [Training protocol](STANDARD_VIT_TRAINING_PROTOCOL.md), [verification report](STANDARD_VIT_VERIFICATION_REPORT.md) and [resource data](standard-vit-resources.json).
+- **Relevant Git commit identifiers** — Reviewed baseline `25e66d3`, recovery audit `b32236c`, fetched main `c6541b7`.
+
+## 2026-12-10 · Recovered Standard ViT draft record
+
+- **Last updated date** — 2026-12-10.
+- **Current research phase** — Recovered pre-dataset CLI draft. See the later milestones for the readiness audit and current verification.
+- **Approved tasks** — Deliver the canonical scratch ViT pair, shared input and recovery code, calibrated OSR and semantic diagnostics, and conditional transfer configuration.
+- **Completed implementation** — Added the guarded CLI, production evidence checks, paired run registry, known-only validation, four cross-condition evaluation cells and trial summaries. Adapted the archived experiment's cohort, score, metric, seed, checkpoint and diagnostic utilities. The active trainer uses the standard timm model and one known-class CE forward.
+- **Files created or modified** — `scripts/standard_vit.py`, `src/standard_vit/`, `configs/standard_vit.json`, `tests/test_standard_vit.py` and the linked reports.
+- **Commands executed** — Full CUDA model smoke, fixture and regression suites, data-free config validation, unauthorized CLI guard, SHA-256 initial-state verification, read-only stored geometry check, package check and Git sync checks.
+- **Actual measured results** — 85,800,963 trainable parameters for three synthetic known classes and 1,844,385,792 peak allocated CUDA bytes. Representative patch, CLS, position, early/middle/late encoder, normalization and head parameters updated. The training archive recorded 4,274 of 70,524 pieces, 8,963,227,648 of 147,897,477,120 verified bytes, and the same byte count in the partial. The validation archive remained complete at 6,744,924,160 bytes, 3,217 pieces, and SHA-256 `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`. The active downloader and its lock file were observed, and D: had 970,780,139,520 bytes free.
+- **Software verification status** — The recovered report recorded 67 passes in 157.519 s before the current readiness work. All seven stored preprocessing instances passed read-only checks. The synthetic CLI exercised both profiles and all four evaluation combinations. `pip check` passed.
+- **Known errors and limitations** — Production throughput, memory at the planned batch size, checkpoint behavior on real data, and all OSR outcomes remain unmeasured. The fallback artifact was checked through model metadata and tested with synthetic tensors. Its weights were not acquired. Unannotated unknowns may appear in original images.
+- **Pending implementation tasks** — Complete and verify the ImageNet training archive, finalize canonical inventory and foreground preparation, approve grouped cohort and WNID split, verify real data, and assess the paired pilot on known validation data after authorization.
+- **Research decisions requiring approval** — Shared transform and validation condition, normalization and flip policy, exclusion/disposition for flagged sources, calibration target, production batch size, precision, update count, warmup, optimizer settings and convergence criteria. The supplied starting points of LR 5e-4 at effective batch 512, weight decay 0.05, approximately 5% warmup and a possible 300-epoch reference are provisional and inactive.
+- **Paths to supporting files** — [Training and evaluation commands](STANDARD_VIT_TRAINING_PROTOCOL.md), [software and smoke verification](STANDARD_VIT_VERIFICATION_REPORT.md), [measured smoke JSON](standard-vit-smoke.json), [approved scope](EXPERIMENT_PLAN.md).
+- **Relevant Git commit identifiers** — Canonical base `4f130c6`. Verified milestones `31d5410`, `63bc2fb`, and `25e66d3`. Archived [ViPER evidence at 9a573ef](https://github.com/aashutoshraj521/test-research/commit/9a573efbf884c89479a44ca3ac391e49381cf598).
+
 ## 2026-12-10 · Verified training, resume and paired data contracts
 
 - **Last updated date** — 2026-12-10.

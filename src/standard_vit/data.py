@@ -43,6 +43,8 @@ class ClassSplit:
     @classmethod
     def from_json(cls, path):
         spec = json.loads(read_input(path, "OSR class split").read_text(encoding="utf-8-sig"))
+        if not isinstance(spec, dict):
+            raise ValueError("The class split must be a JSON object")
         partitions = {}
         for name in PARTITIONS:
             values = spec.get(name, [])
@@ -201,15 +203,25 @@ def paired_samples(manifest, cohort, classes, bbox_root, foreground_root, *, act
     return ordered
 
 
+def patch_grid(height, width):
+    """Validate a candidate ViT-B/16 image shape and return its patch grid."""
+    if any(type(side) is not int or side < 16 or side % 16 for side in (height, width)):
+        raise ValueError("ViT-B/16 dimensions must be positive multiples of 16")
+    return height // 16, width // 16
+
+
 class InputTransform:
-    def __init__(self, recipe):
+    def __init__(self, recipe, *, size=(224, 224)):
+        height, width = size
+        patch_grid(height, width)
+        self.target = width, height
         self.convert = transforms.Compose((transforms.ToTensor(),
                                            transforms.Normalize(recipe["mean"], recipe["std"])))
         self.resample = {"bilinear": Image.Resampling.BILINEAR,
                          "bicubic": Image.Resampling.BICUBIC}[recipe["resampling"]]
 
     def __call__(self, image, flip=False):
-        rgb = letterbox(np.asarray(image, dtype=np.uint8), (224, 224), resample=self.resample)
+        rgb = letterbox(np.asarray(image, dtype=np.uint8), self.target, resample=self.resample)
         return self.convert(np.ascontiguousarray(rgb[:, ::-1] if flip else rgb))
 
 

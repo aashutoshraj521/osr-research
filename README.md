@@ -1,13 +1,15 @@
 # osr-research
 ImageNet-1K instance foreground construction, v1.2
 
-The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 filtering, guarded adaptive dilation and native-resolution square RGB output. Full dataset construction is blocked by missing training inputs, missing official labels and eight unreadable validation archive members.
+The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 filtering, guarded adaptive dilation and native-resolution square RGB output. See the project status for the active acquisition and production gates.
 
 - [Implementation record](docs/IMPLEMENTATION_RECORD.md)
 - [Project status](docs/PROJECT_STATUS.md)
 - [Change log](docs/CHANGELOG.md)
 - [Repository instructions](AGENTS.md)
 - [Dataset card and manifest conventions](docs/DATASET_CARD.md)
+- [Standard ViT training and evaluation](docs/STANDARD_VIT_TRAINING_PROTOCOL.md)
+- [Standard ViT verification](docs/STANDARD_VIT_VERIFICATION_REPORT.md)
 
 ## Running the pipeline
 

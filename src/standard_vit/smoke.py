@@ -1,7 +1,6 @@
 """Full architecture verification with generated RGB images."""
 
 from contextlib import ExitStack
-import hashlib
 from importlib.metadata import version
 from pathlib import Path
 import platform
@@ -11,16 +10,8 @@ from unittest.mock import patch
 import torch
 from torch import nn
 
-from .model import build_model, create_initial, initial_model, parameter_counts, restore_initial
+from .model import build_model, create_initial, initial_model, parameter_counts, restore_initial, tensor_digest
 from .repro import initialize_rng, write_json
-
-
-def tensor_digest(model):
-    checksum = hashlib.sha256()
-    for name, value in model.state_dict().items():
-        checksum.update(name.encode("utf-8"))
-        checksum.update(memoryview(value.detach().cpu().contiguous().numpy()).cast("B"))
-    return checksum.hexdigest()
 
 
 def run(output, device):

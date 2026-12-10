@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "measurement": "synthetic_vit_training_steps",
+  "model": "vit_base_patch16_224",
+  "known_classes": 3,
+  "recipe_sha256": "e3b4330af8b3be09032d19d59f6d4f7e5a821a36df52ed8d5cf4db77383f14fc",
+  "runtime": {
+    "python": "3.12.10",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "cuda": "12.8",
+    "packages": {
+      "torch": "2.10.0+cu128",
+      "torchvision": "0.25.0+cu128",
+      "timm": "1.0.31",
+      "numpy": "1.26.4",
+      "pyarrow": "17.0.0",
+      "Pillow": "13.0.0"
+    },
+    "device": "cuda:0",
+    "gpu": "NVIDIA RTX 4000 Ada Generation",
+    "gpu_capability": [
+      8,
+      9
+    ]
+  },
+  "native_bf16": true,
+  "warmup_updates": 2,
+  "timed_updates": 4,
+  "measurements": [
+    {
+      "micro_batch_size": 1,
+      "effective_batch_size": 2,
+      "precision": "bf16",
+      "free_before_bytes": 20180893696,
+      "peak_allocated_bytes": 1789971968,
+      "peak_reserved_bytes": 2027945984,
+      "forward_seconds": 0.03144602500015026,
+      "backward_seconds": 0.05494014999976571,
+      "update_seconds": 0.03506897499846673,
+      "images_per_second": 9.622725413323705
+    },
+    {
+      "micro_batch_size": 2,
+      "effective_batch_size": 4,
+      "precision": "bf16",
+      "free_before_bytes": 20057161728,
+      "peak_allocated_bytes": 1801565184,
+      "peak_reserved_bytes": 2030043136,
+      "forward_seconds": 0.029920250000031956,
+      "backward_seconds": 0.04159238749980432,
+      "update_seconds": 0.03162987500036252,
+      "images_per_second": 22.902273422794558
+    },
+    {
+      "micro_batch_size": 4,
+      "effective_batch_size": 8,
+      "precision": "bf16",
+      "free_before_bytes": 20057161728,
+      "peak_allocated_bytes": 1942961152,
+      "peak_reserved_bytes": 2109734912,
+      "forward_seconds": 0.03484713749958246,
+      "backward_seconds": 0.0460241999999198,
+      "update_seconds": 0.03546222499971918,
+      "images_per_second": 40.56694331657974
+    }
+  ]
+}

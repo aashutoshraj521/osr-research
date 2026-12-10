@@ -126,6 +126,9 @@ def unknown_detection(scores, labels, predictions, num_classes, *, threshold):
         ),
         "open_macro_f1": macro_f1(matrix), "open_confusion_matrix": matrix.tolist(),
         "calibrated_threshold": float(threshold),
+        "calibrated_known_tpr": float(accepted[known].mean()),
+        "calibrated_unknown_tnr": float((~accepted[~known]).mean()),
+        "calibrated_unknown_fpr": float(accepted[~known].mean()),
         "curve": {"false_positive_rate": fpr.tolist(), "true_positive_rate": tpr.tolist(),
                   "correct_classification_rate": ccr.tolist()},
     }
@@ -155,12 +158,15 @@ def evaluate_test_rows(rows, num_classes, threshold):
     if any(r["partition"] not in {"known_test", "unknown_test"} for r in rows):
         raise ValueError("Evaluation metrics require final test records")
     known = [r for r in rows if r["label"] >= 0]
-    return {
-        "known_classification": classification_from_rankings(
-            [r["top_classes"] for r in known], [r["label"] for r in known], num_classes,
-        ),
-        "unknown_detection": unknown_detection(
-            [r["score"] for r in rows], [r["label"] for r in rows],
-            [r["prediction"] for r in rows], num_classes, threshold=threshold,
-        ),
-    }
+    if any((r["partition"] == "known_test") != (r["label"] >= 0) for r in rows):
+        raise ValueError("Final test partitions and known labels disagree")
+    classification = (classification_from_rankings([r["top_classes"] for r in known],
+                                                     [r["label"] for r in known], num_classes)
+                      if known else {"unavailable": "No known test examples"})
+    if known and num_classes <= 5:
+        classification["top5_unavailable"] = "Top-5 is uninformative with five or fewer known classes"
+    detection = (unknown_detection([r["score"] for r in rows], [r["label"] for r in rows],
+                                   [r["prediction"] for r in rows], num_classes, threshold=threshold)
+                 if known and len(known) < len(rows) else
+                 {"unavailable": "Unknown detection needs known and unknown test examples"})
+    return {"known_classification": classification, "unknown_detection": detection}

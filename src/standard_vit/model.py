@@ -78,6 +78,14 @@ def initial_model(known, trial, *, strategy="scratch", artifact=None, artifact_s
     return model, value
 
 
+def tensor_digest(model):
+    checksum = hashlib.sha256()
+    for name, value in model.state_dict().items():
+        checksum.update(name.encode("utf-8"))
+        checksum.update(memoryview(value.detach().cpu().contiguous().numpy()).cast("B"))
+    return checksum.hexdigest()
+
+
 def create_initial(path, known, trial, **options):
     path = Path(path)
     with exclusive_writer(path.with_suffix(path.suffix + ".lock")):
@@ -87,14 +95,14 @@ def create_initial(path, known, trial, **options):
         provenance = {
             "model": MODEL, "timm": timm.__version__, "torch": str(torch.__version__),
             "strategy": options.get("strategy", "scratch"), "pretrained_sha256": options.get("artifact_sha256"),
-            "known": list(known), "trial": trial, "seed": value,
+            "known": list(known), "trial": trial, "seed": value, "tensor_sha256": tensor_digest(model),
         }
         atomic_write(path, lambda stream: torch.save({"provenance": provenance,
                                                       "model": model.state_dict()}, stream))
         return provenance, digest(path)
 
 
-def restore_initial(model, path, sha256, known, trial, strategy):
+def restore_initial(model, path, sha256, known, trial, strategy, *, verify_scratch=False):
     if not re.fullmatch(r"[a-f0-9]{64}", sha256 or ""):
         raise ValueError("The paired initial state requires its SHA-256")
     with Path(path).open("rb") as stream:
@@ -103,8 +111,17 @@ def restore_initial(model, path, sha256, known, trial, strategy):
         stream.seek(0)
         state = torch.load(stream, weights_only=True, map_location="cpu")
     expected = {"model": MODEL, "strategy": strategy, "known": list(known), "trial": trial,
-                "timm": timm.__version__, "torch": str(torch.__version__)}
+                "timm": timm.__version__, "torch": str(torch.__version__),
+                "seed": seed("vit_initialization", run=f"{strategy}:trial-{trial}", stream="weights"),
+                "pretrained_sha256": FALLBACK_SHA256 if strategy == FALLBACK else None}
     if any(state["provenance"][k] != v for k, v in expected.items()):
         raise ValueError("Initial state provenance differs from this paired trial")
     model.load_state_dict(state["model"], strict=True)
-    return state["provenance"]
+    tensors = tensor_digest(model)
+    if state["provenance"].get("tensor_sha256", tensors) != tensors:
+        raise ValueError("Initial state tensor SHA-256 mismatch")
+    if verify_scratch and strategy == "scratch":
+        reference, _ = initial_model(known, trial)
+        if tensor_digest(reference) != tensors:
+            raise ValueError("Initial tensors differ from the canonical scratch seed")
+    return {**state["provenance"], "tensor_sha256": tensors}

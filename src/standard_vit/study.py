@@ -1,0 +1,436 @@
+"""Production evidence, paired-run provenance and post-training orchestration."""
+
+from dataclasses import dataclass
+from math import ceil
+from pathlib import Path
+
+import torch
+from torch.utils.data import DataLoader
+import yaml
+from pyarrow.parquet import ParquetFile
+
+from readiness import preflight
+from .evidence import acquisition_evidence, check_approval, git_commit, verify_archives
+from .config import read_json
+from .data import (ClassSplit, PairedDataset, active_membership, annotation_audit, exposure_summary,
+                   paired_samples, verify_paired_images)
+from .engine import epoch_path, fit, read_checkpoint
+from .metrics import calibration_threshold, evaluate_test_rows, knownness, predict_rows
+from .model import build_model, restore_initial
+from .repro import digest, exclusive_writer, initialize_rng, json_digest, seed, write_json
+from .resources import check_capacity, resource_check, runtime
+from .registry import check_run, register_run, verified_progress
+
+
+@dataclass(frozen=True)
+class Cohort:
+    classes: ClassSplit
+    samples: list
+    identity: dict
+    manifest: Path
+    foreground_root: Path
+    archives: dict | None = None
+
+
+def load_cohort(path):
+    path = Path(path)
+    spec = read_json(path)
+    keys = {"bbox_root", "foreground_root", "class_split", "cohort", "production_config"}
+    if (not isinstance(spec, dict) or spec.keys() != keys
+            or any(not isinstance(value, str) or not value for value in spec.values())):
+        raise ValueError("Supply canonical roots, class split, cohort and effective production configuration")
+    paths = {key: (path.parent / value).resolve() for key, value in spec.items()}
+    production = yaml.safe_load(paths["production_config"].read_text(encoding="utf-8-sig"))
+    if not isinstance(production, dict):
+        raise ValueError("The effective production configuration must be a YAML mapping")
+    source = preflight(production)
+    hashes = source["sha256"]
+    acquisition, archives = acquisition_evidence(production, source)
+    fg = paths["foreground_root"]
+    manifest = fg / "annotations/metadata.parquet"
+    proof = fg / "reports/REPRODUCIBILITY_MANIFEST.json"
+    inventory = digest(production["verified_inventory"])
+    verified = read_json(proof)
+    report = fg / "reports/DATASET_INTEGRITY_REPORT.md"
+    with report.open(encoding="utf-8") as stream:
+        header = stream.readline().strip()
+    if (header != "# Production — checks passed" or not isinstance(verified, dict)
+            or not isinstance(verified.get("counts"), dict) or verified["smoke"] is not False
+            or verified["inventory_sha256"] != inventory or verified["schema_version"] != "1.2.0"
+            or verified["preprocessing_version"] != "1.2"
+            or verified["counts"].get("failed", 0) != 0
+            or min(verified["counts"].get(key, 0) for key in ("active_train", "active_validation")) < 1):
+        raise ValueError("Complete audited production foreground data for the verified inventory is required")
+    from storage import DEFAULT_SCHEMA_PATH, load_schema
+
+    schemas, _ = load_schema()
+
+    counts = verified["counts"]
+    active = active_membership(fg)
+    active_counts = {split: sum(entry[0] == split for entry in active.values())
+                     for split in ("train", "validation")}
+    tables = {
+        manifest: (counts["valid_boxes"], schemas["metadata"]),
+        paths["bbox_root"] / "metadata/source_manifest.parquet": (counts["eligible"], schemas["bbox_source_manifest"]),
+        paths["bbox_root"] / "metadata/bounding_box_manifest.parquet": (
+            counts["valid_boxes"], schemas["bbox_bounding_box_manifest"]),
+
+    }
+    config_hash = digest(paths["production_config"])
+    root = Path(production["destination"]).resolve()
+    if (Path(verified["root"]).resolve() != root
+            or paths["bbox_root"] != root / "ImageNet-BBox" or fg != root / "ImageNet-Instance-Foreground"
+            or verified.get("config_sha256") != config_hash
+            or verified.get("schema_sha256") != digest(DEFAULT_SCHEMA_PATH)
+            or not str(verified.get("run_id", "")).startswith("run_prod_")
+            or counts["inventoried"] != counts["eligible"] + counts.get("excluded", 0)
+            or counts["valid_boxes"] != counts["extracted"] + counts.get("empty", 0)
+            or counts["extracted"] != (sum(active_counts.values()) + counts.get("duplicate", 0)
+                                      + counts.get("quarantine", 0))
+            or any(active_counts[split] != counts[f"active_{split}"] for split in active_counts)):
+        raise ValueError("Production foreground audit disagrees with dataset artifacts or provenance")
+    for table, (count, schema) in tables.items():
+        with ParquetFile(table) as parquet:
+            if parquet.metadata.num_rows != count or not parquet.schema_arrow.equals(schema):
+                raise ValueError(f"Production audit table count or schema differs: {table}")
+    identity = {
+        "manifest": digest(manifest), "cohort": digest(paths["cohort"]),
+        "class_split": digest(paths["class_split"]), "inventory": inventory,
+        "production_config": config_hash, "foreground_audit": digest(proof), "integrity_report": digest(report),
+        "source_manifest": digest(paths["bbox_root"] / "metadata/source_manifest.parquet"),
+        "box_manifest": digest(paths["bbox_root"] / "metadata/bounding_box_manifest.parquet"),
+        "active_train": digest(fg / "splits/train.csv"),
+        "active_validation": digest(fg / "splits/validation.csv"),
+        "acquisition_manifest": digest(acquisition),
+        **{key: hashes[key] for key in archives},
+    }
+    classes = ClassSplit.from_json(paths["class_split"])
+    class_mapping = read_json(paths["bbox_root"] / "metadata/class_mapping.json")
+    foreground_mapping = read_json(fg / "annotations/class_mapping.json")
+    if class_mapping != foreground_mapping:
+        raise ValueError("Original and foreground datasets disagree on canonical class mappings")
+    if not set().union(*classes.partitions.values()) <= class_mapping.keys():
+        raise ValueError("The approved split contains classes outside the ImageNet mapping")
+    identity["dataset_class_mapping"] = json_digest(class_mapping)
+    samples = paired_samples(manifest, paths["cohort"], classes, paths["bbox_root"], fg,
+                             active=active)
+    return Cohort(classes, samples, identity, manifest, fg, archives)
+
+
+def dataset_report(cohort):
+    annotations = annotation_audit(cohort.samples, cohort.classes)
+    eligible = not (annotations["conflicting_cohort_labels"] or annotations["annotated_unknown_training_exposure"])
+    return {"schema": 1, "verified": eligible, "dataset": cohort.identity,
+            "checked_images": verify_paired_images(cohort.samples),
+            "exposures": exposure_summary(cohort.samples), "annotations": annotations}
+
+
+def validate_dataset(cohort, receipt):
+    report = dataset_report(cohort)
+    write_json(receipt, report)
+    if not report["verified"]:
+        raise ValueError("Resolve the recorded source-label conflicts or annotated unknown exposure in the paired cohort")
+    return report
+
+
+def check_receipt(cohort, path):
+    proof = read_json(path)
+    if not isinstance(proof, dict) or proof.get("dataset") != cohort.identity or proof.get("verified") is not True:
+        raise ValueError("Dataset verification receipt does not match the current inputs or exposure policy")
+    if proof != dataset_report(cohort):
+        raise ValueError("Dataset verification receipt differs from the current file and annotation checks")
+
+
+def production_gate(args, profile, settings, cohort):
+    commit = git_commit(require_clean=True)
+    train_samples = sum(row.partition == "known_train" for row in cohort.samples)
+    total_updates = settings["epochs"] * ceil(train_samples / (settings["micro_batch_size"] * settings["accumulation"]))
+    if settings["warmup_updates"] >= total_updates:
+        raise ValueError("Approved warmup must be shorter than the training update budget")
+    approval = check_approval(
+        args.approval, args.approval_sha256, dataset=cohort.identity, receipt=args.receipt,
+        settings=settings, strategy=profile["initialization"], evidence=args.resources,
+        policy=args.annotation_policy, commit=commit,
+    )
+    device = torch.device(args.device)
+    evidence = read_json(args.resources)
+    checked = resource_check(device, settings, evidence, classes=len(cohort.classes.classes))
+    check_receipt(cohort, args.receipt)
+    verify_archives(cohort.archives, cohort.identity)
+    return {"repository_commit": commit, "approval_sha256": approval,
+            "resource_evidence_sha256": digest(args.resources),
+            "peak_reserved_bytes": checked.get("peak_reserved_bytes")}
+
+
+def pair_directory(root, strategy, trial):
+    return Path(root) / ("scratch" if strategy == "scratch" else "transfer") / f"trial-{trial:03}"
+
+
+def register_pair(directory, plan):
+    path = directory / "pair.json"
+    with exclusive_writer(directory / "pair.lock"):
+        if path.exists():
+            if read_json(path) != plan:
+                raise ValueError("Paired trial must share the recipe, initial state and cohort")
+        else:
+            write_json(path, plan)
+
+
+def initial_network(args, profile, settings, cohort):
+    strategy = profile["initialization"]
+    known = list(cohort.classes.classes)
+    pair = pair_directory(args.run_root, strategy, args.trial)
+    network = build_model(len(known), drop_path_rate=settings["drop_path_rate"],
+                          gradient_checkpointing=settings["gradient_checkpointing"])
+    initial = restore_initial(network, pair / "initial.pt", args.initial_sha256, known, args.trial, strategy,
+                              verify_scratch=True)
+    return network, initial
+
+
+def prepare_run(args, profile, settings, cohort):
+    gate = production_gate(args, profile, settings, cohort)
+    device = torch.device(args.device)
+    strategy = profile["initialization"]
+    pair = pair_directory(args.run_root, strategy, args.trial)
+    paired_run = f"{strategy}:trial-{args.trial}"
+    network, initial = initial_network(args, profile, settings, cohort)
+    shared = {"paired_run": paired_run, "trial": args.trial, "initialization": initial,
+              "initial_sha256": args.initial_sha256, "class_mapping": cohort.classes.classes,
+              "dataset": cohort.identity, "recipe": settings, "recipe_sha256": json_digest(settings),
+              "image_resolution": 224, "effective_batch_size": settings["micro_batch_size"] * settings["accumulation"],
+              "seed": seed("training", run=paired_run, stream="global"),
+              "git": gate["repository_commit"], "approval_sha256": gate["approval_sha256"],
+              "resource_evidence_sha256": gate["resource_evidence_sha256"], "runtime": runtime(device)}
+    run = {**shared, "condition": profile["condition"], "profile": args.profile}
+    return network, shared, run, pair, device, gate
+
+
+def readiness(args, profile, settings, cohort):
+    _, shared, run, pair, _, gate = prepare_run(args, profile, settings, cohort)
+    register_pair(pair, shared)
+    output = pair / args.profile
+    with exclusive_writer(output / "registry.lock"):
+        path = output / "registry.json"
+        if path.exists():
+            if read_json(path)["run"] != run:
+                raise ValueError("Readiness inputs differ from the registered experiment")
+        else:
+            register_run(output, run, "ready_for_authorized_training")
+    return {"status": "ready_for_authorized_training", "run": run, **gate}
+
+
+def train(args, profile, settings, cohort):
+    from .config import require_training_authorization
+
+    require_training_authorization(profile, args.authorize_training, args.authorize_fallback)
+    network, shared, run, pair, device, gate = prepare_run(args, profile, settings, cohort)
+    register_pair(pair, shared)
+    output = pair / args.profile
+    with exclusive_writer(output / "registry.lock"):
+        check_run(output, run, resume=args.resume)
+        progress_path = output / "progress.json"
+        if args.resume and progress_path.is_file():
+            progress = verified_progress(output, run)
+            if progress["epoch"] == settings["epochs"]:
+                latest = read_checkpoint(epoch_path(output, progress["epoch"]), progress["latest_sha256"])
+                if latest["run"] != run or latest["history"] != progress["history"]:
+                    raise ValueError("Recovered checkpoint differs from the registered run")
+                register_run(output, run, "completed")
+                return progress["history"]
+        register_run(output, run, "running")
+        try:
+            initialize_rng(run["paired_run"], device)
+            network.to(device)
+            training = PairedDataset(cohort.samples, {"known_train"}, run["condition"], settings,
+                                     run=run["paired_run"], training=True)
+            validation = PairedDataset(cohort.samples, {"known_validation"}, settings["selection_condition"], settings)
+            history = fit(network, training, validation, settings, device, run, output,
+                          resume=args.resume and progress_path.is_file(),
+                          check_resources=lambda: check_capacity(device, gate["peak_reserved_bytes"]))
+        except (KeyboardInterrupt, InterruptedError) as exc:
+            register_run(output, run, "interrupted", error=str(exc) or "Keyboard interrupt")
+            raise
+        except Exception as exc:
+            register_run(output, run, "failed", error=str(exc))
+            raise
+        register_run(output, run, "completed")
+        return history
+
+
+def evaluation_data(cohort, condition, settings, partitions):
+    dataset = PairedDataset(cohort.samples, partitions, condition, settings)
+    return DataLoader(dataset, batch_size=settings["micro_batch_size"], shuffle=False,
+                      num_workers=settings["workers"], pin_memory=settings["pin_memory"])
+
+
+def score_evaluation(calibration, test, num_classes, settings, context):
+    from .semantic import difficulty_subsets
+
+    def reweight(rows, score):
+        for start in range(0, len(rows), 256):
+            block = rows[start:start + 256]
+            scores = knownness(torch.tensor([row["logits"] for row in block]), score,
+                               settings["energy_temperature"]).tolist()
+            for row, value in zip(block, scores, strict=True):
+                row.setdefault("scores", {})[score] = value
+                row["score"] = value
+
+    comparison = {}
+    for score in ("mls", "msp", "energy"):
+        reweight(calibration, score)
+        reweight(test, score)
+        threshold = calibration_threshold(calibration, target=settings["known_acceptance"])
+        metrics = evaluate_test_rows(test, num_classes, threshold)
+        metrics["calibration"] = {
+            **context, "score": score, "orientation": "higher_is_known", "partition": "known_validation",
+            "cohort": context["cohort_sha256"],
+            "target": settings["known_acceptance"], "threshold": threshold, "count": len(calibration),
+            "observed_acceptance": sum(row["score"] >= threshold for row in calibration) / len(calibration),
+        }
+        subsets = difficulty_subsets(test)
+        metrics["by_unknown_difficulty"] = {
+            name: evaluate_test_rows(rows, num_classes, threshold)["unknown_detection"].get("auroc")
+            for name, rows in subsets.items()
+        }
+        metrics["unavailable_difficulty"] = {
+            name: "No approved difficulty labels in this test cohort"
+            for name in ("hard", "easy") if name not in subsets
+        }
+        comparison[score] = metrics
+    for row in (*calibration, *test):
+        row["score"] = row["scores"]["mls"]
+    return comparison
+
+
+IDENTITY_COLUMNS = ("instance_id", "source_image_id", "source_split", "box_idx", "wnid", "label",
+                    "partition", "difficulty")
+
+
+def prediction_identity(rows):
+    return json_digest([[row[key] for key in IDENTITY_COLUMNS] for row in rows])
+
+
+def checkpoint_context(args, profile, cohort):
+    pair = pair_directory(args.run_root, profile["initialization"], args.trial)
+    directory = pair / args.profile
+    record = read_json(directory / "registry.json")
+    run = record["run"]
+    shared = read_json(pair / "pair.json")
+    if (record.get("schema") != 1 or record["status"] not in {"completed", "experimentally_verified"}
+            or run != {**shared, "condition": profile["condition"], "profile": args.profile}
+            or run["dataset"] != cohort.identity or run["class_mapping"] != cohort.classes.classes
+            or run["trial"] != args.trial or run["initialization"]["strategy"] != profile["initialization"]
+            or run["initialization"]["model"] != "vit_base_patch16_224"
+            or record["progress_sha256"] != digest(directory / "progress.json")):
+        raise ValueError("Evaluation requires a completed checkpoint with matching registered provenance")
+    return directory, record, shared
+
+
+def evaluate(args, profile, cohort):
+    from .semantic import diagnostic_report, extract_features, feature_report, representation_stability
+    from .repro import atomic_write
+
+    directory = pair_directory(args.run_root, profile["initialization"], args.trial) / args.profile
+    with exclusive_writer(directory / "registry.lock"):
+        _, registry, _ = checkpoint_context(args, profile, cohort)
+        run = registry["run"]
+        progress = verified_progress(directory, run, require_complete=True)
+        path = epoch_path(directory, progress["best_epoch"])
+        sha = progress["best_sha256"]
+        state = read_checkpoint(path, sha)
+        if (state["schema"] != 1 or state["run"] != run or state["epoch"] != progress["best_epoch"]
+                or state["history"] != progress["history"][:state["epoch"]]):
+            raise ValueError("Checkpoint contents differ from the registered best epoch")
+        device = torch.device(args.device)
+        settings = run["recipe"]
+        model = build_model(len(cohort.classes.classes))
+        model.load_state_dict(state["model"], strict=True)
+        del state
+        model.to(device).eval()
+
+        def loader(condition, partitions):
+            return evaluation_data(cohort, condition, settings, partitions)
+
+        reference = run["condition"]
+        val = loader(reference, {"known_validation"})
+        calibration = predict_rows(model, val, device, score="mls", temperature=1.0)
+        tests = {condition: loader(condition, {"known_test", "unknown_test"}) for condition in args.test_condition}
+        feature_sets = {}
+        stability = None
+        if args.semantic:
+            # Semantic fitting always uses the checkpoint's own known training input condition.
+            training = extract_features(model, loader(reference, {"known_train"}), device, sha)
+            feature_sets = {condition: extract_features(model, test, device, sha) for condition, test in tests.items()}
+            if len(feature_sets) == 2:
+                stability = representation_stability(feature_sets["original"], feature_sets["foreground"])
+
+        paths = []
+        evaluations = dict(registry["evaluations"])
+        for condition, local in tests.items():
+            test = predict_rows(model, local, device, score="mls", temperature=1.0)
+            context = {"checkpoint_sha256": sha, "source_condition": reference, "evaluation_condition": condition,
+                       "policy": "training_matched_threshold_transfer", "cohort_sha256": prediction_identity(calibration)}
+            measured = score_evaluation(calibration, test, len(cohort.classes.classes), settings, context)
+            output = Path(args.output) / args.profile / f"trial-{args.trial:03}" / condition
+            if args.semantic:
+                feature_path = output / "cls.pt"
+                features = feature_sets[condition]
+                measured["semantic"] = feature_report(training, features, projection=args.projection)
+                measured["semantic"]["matched_input_stability"] = stability
+                if stability is None:
+                    measured["semantic"]["stability_unavailable"] = "Select both input conditions"
+            if args.probes and condition == "original":
+                measured["background_probes"] = diagnostic_report(model, cohort, settings, device,
+                                                                 read_json(args.probes), attribution=args.input_gradient)
+            result = output / "evaluation.json"
+            test_identity = prediction_identity(test)
+            if result.is_file():
+                previous = read_json(result)
+                if (previous.get("run") != run or previous.get("checkpoint_sha256") != sha
+                        or previous.get("test_identity_sha256") != test_identity
+                        or previous.get("test_condition") != condition):
+                    raise ValueError(f"Existing evaluation has different provenance: {result}")
+                registered = evaluations.get(condition, {}).get("sha256")
+                existing = previous["measured"] if registered == digest(result) else {}
+                if not args.semantic and "semantic" in existing:
+                    measured["semantic"] = existing["semantic"]
+                    feature_sha = existing["cls_features_sha256"]
+                    if digest(output / "cls.pt") != feature_sha:
+                        raise ValueError("Existing CLS feature artifact digest differs")
+                    measured["cls_features_sha256"] = feature_sha
+                if not args.probes and "background_probes" in existing:
+                    measured["background_probes"] = existing["background_probes"]
+            if args.semantic:
+                atomic_write(feature_path, lambda stream: torch.save({"reference": training, "test": features}, stream))
+                measured["cls_features_sha256"] = digest(feature_path)
+            write_json(result, {"run": run, "training_condition": reference, "test_condition": condition,
+                                "checkpoint": str(path.resolve()), "checkpoint_sha256": sha,
+                                "test_identity_sha256": test_identity, "measured": measured,
+                                "calibration": calibration, "test": test})
+            evaluations[condition] = {
+                "path": str(result.resolve()), "sha256": digest(result), "checkpoint_sha256": sha,
+                "test_identity_sha256": test_identity,
+                "metrics": {"known_top1": measured["mls"]["known_classification"].get("top1"),
+                            "auroc": measured["mls"]["unknown_detection"].get("auroc")},
+            }
+            paths.append(result)
+        status = "experimentally_verified" if set(evaluations) == {"original", "foreground"} else "completed"
+        register_run(directory, run, status, evaluations=evaluations)
+        return paths
+
+
+def cross_evaluate(args, config, cohort):
+    from argparse import Namespace
+
+    operations = [(Namespace(**vars(args), profile=name), config[name]) for name in ("VIT-E01", "VIT-E02")]
+    contexts = [checkpoint_context(options, profile, cohort) for options, profile in operations]
+    if contexts[0][2] != contexts[1][2]:
+        raise ValueError("Cross-condition evaluation requires the two matched trial checkpoints")
+    # Resolve both checkpoints before writing a partial matrix due to missing or corrupt run artifacts.
+    for directory, record, _ in contexts:
+        verified_progress(directory, record["run"], require_complete=True)
+    paths = [path for options, profile in operations for path in evaluate(options, profile, cohort)]
+    identities = {read_json(path)["test_identity_sha256"] for path in paths}
+    if len(paths) != 4 or len(identities) != 1:
+        raise ValueError("The four evaluation cells do not share identical test instance and source identities")
+    return paths
