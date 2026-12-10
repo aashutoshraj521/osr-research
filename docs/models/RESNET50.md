@@ -1,0 +1,59 @@
+# ResNet-50 V1.5 on Windows
+
+`RESNET-ORIGINAL` and `RESNET-FOREGROUND` use one recipe and the same source-matched cohort. Each repeat trains two independent classifiers with identical initial parameters and BatchNorm buffers. Both runs use the same number of optimizer updates and exposures. The selected checkpoint is the earliest epoch with the best top-1 accuracy on the shared known-validation condition declared by the study.
+
+Use a reviewed dataset JSON and the canonical manifests described in the [ConvNeXt V2 cohort runbook](CONVNEXTV2.md). It supplies `bbox_root`, `foreground_root`, `class_split`, `cohort`, `sampling: "matched_instance_exposures"` and `selection_condition`. Conflicting labels for the same original source require cohort review. Repeated instances with the same source label are counted as separate exposures. Use the existing pinned Python environment.
+
+```powershell
+$python = '..\test research\.venv\Scripts\python.exe'
+$config = 'configs/resnet50.json'
+$study = 'D:/OSR-Datasets/studies/resnet50/dataset.json'
+$runs = 'D:/OSR-Datasets/runs/resnet50'
+$results = 'D:/OSR-Datasets/results/resnet50'
+& $python -B scripts/resnet50.py validate-config --config $config
+```
+
+Use the commands below after the production dataset, split, cohort and training budget are approved. The checked-in recipe uses 224 × 224, 32 physical images and eight accumulation batches per update as reference settings. Set `micro_batch_size` and `accumulation` in a shared recipe to match the approved memory and exposure budget. The trainer logs actual physical batch sizes for each epoch. For rectangular batches, shape grouping can produce smaller physical batches while the effective update size stays fixed. BatchNorm statistics are calculated in each physical batch. Rectangular bucket adoption for the global experiment plan remains subject to its recorded review.
+
+```powershell
+foreach ($repeat in 1..3) {
+    foreach ($profile in @('RESNET-ORIGINAL', 'RESNET-FOREGROUND')) {
+        & $python -B scripts/resnet50.py train --profile $profile --repeat $repeat --config $config `
+            --data $study --run-dir $runs --device cuda:0 --authorize-training
+        if ($LASTEXITCODE) { throw "Training failed for $profile, repeat $repeat" }
+    }
+}
+```
+
+Resume one interrupted run at its last published epoch with the same code, recipe, cohort and device. Use `--device cpu` with `auto` or `fp32` for lightweight local checks. The interruption can require replay of the unfinished epoch.
+
+```powershell
+& $python -B scripts/resnet50.py train --profile RESNET-ORIGINAL --repeat 1 --config $config `
+    --data $study --run-dir $runs --device cuda:0 --authorize-training --resume
+```
+
+Each completed classifier can evaluate both image conditions without retraining. `ResNet-E1` and `ResNet-E2` use the original checkpoint. `ResNet-E3` and `ResNet-E4` use the foreground checkpoint. Within each pair the test order is original, then foreground. Per-checkpoint thresholds are calibrated at 95% known acceptance on training-condition known validation. The JSON has separate calibrated operating-point and test-swept metrics, with higher scores favoring known classes for both MLS and negative energy. The Parquet artifact carries raw logits and pooled embeddings for rescoring.
+
+```powershell
+foreach ($repeat in 1..3) {
+    foreach ($profile in @('RESNET-ORIGINAL', 'RESNET-FOREGROUND')) {
+        foreach ($condition in @('original', 'foreground')) {
+            $stem = Join-Path $results "repeat-$repeat-$profile-$condition"
+            & $python -B scripts/resnet50.py evaluate --profile $profile --repeat $repeat `
+                --condition $condition --config $config --data $study --run-dir $runs --device cuda:0 `
+                --output "$stem.json" --artifacts "$stem.parquet"
+            if ($LASTEXITCODE) { throw "Evaluation failed for $stem" }
+        }
+    }
+}
+```
+
+Use `features` to export a partition by itself. For future density fitting or reference geometry analyses, export `known_train` using the classifier's training image condition. Keep the checkpoint, cohort, class mapping and preprocessing metadata paired with every artifact.
+
+```powershell
+& $python -B scripts/resnet50.py features --profile RESNET-ORIGINAL --repeat 1 --condition original `
+    --partition known_train --config $config --data $study --run-dir $runs --device cuda:0 `
+    --output (Join-Path $results 'repeat-1-original-known-train.parquet')
+```
+
+The model exposes `forward_with_features(images)`, `forward_intermediates(images, pooled=True)` and the last `layer4` bottleneck through `grad_cam_target`. Attribution code should use gradients in evaluation mode. Spatial maps are requested explicitly and omitted from routine feature caches. Evaluation can optionally take `--test-images` pointing to a CSV with `instance_id,image` for a source-matched diagnostic set, with image paths relative to the CSV. Use reviewed background-only or swapped images and retain the diagnostic image digest when reporting results.

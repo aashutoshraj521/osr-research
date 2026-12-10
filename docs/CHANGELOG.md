@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 — Standard ResNet-50 V1.5
+
+Added scratch ResNet-50 with paired original and foreground recipes, shared cohort and bucket loading, resumable SGD, raw pooled and intermediate features, calibrated MLS and energy cross-evaluation, and a Windows runbook.
+
 ## 2026-12-10 — ConvNeXt V2-Base and FCMAE
 
 Added the paired scratch FCMAE and supervised fine-tuning stages with dense masked convolutions, strict encoder transfer, rectangular batches, checkpoint recovery, shared MLS evaluation, and reconstruction and feature exports.

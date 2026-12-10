@@ -1,0 +1,29 @@
+{
+  "seed": 42,
+  "model": "resnet50",
+  "variant": "v1_5",
+  "repeats": 3,
+  "input": {
+    "buckets": [[224, 224]],
+    "resampling": "bicubic",
+    "flip_probability": 0.5,
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225]
+  },
+  "runtime": {
+    "micro_batch_size": 32,
+    "accumulation": 8,
+    "workers": 0,
+    "precision": "auto",
+    "pin_memory": true
+  },
+  "training": {
+    "epochs": 90,
+    "warmup_epochs": 5,
+    "reference_lr": 0.1,
+    "reference_batch_size": 256,
+    "scale_lr": true,
+    "momentum": 0.9,
+    "weight_decay": 0.0001
+  }
+}

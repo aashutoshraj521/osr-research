@@ -24,11 +24,12 @@ from .fcmae import FCMAE, patch_grid, patchify, random_mask, reconstruction_loss
 CHECKPOINT_FORMAT = "osr-convnextv2-v1"
 
 
-def latest(directory):
+def latest(directory, *, record=None):
     import json
 
     pointer = directory / "latest.json"
-    record = json.loads(pointer.read_text(encoding="utf-8"))
+    if record is None:
+        record = json.loads(pointer.read_text(encoding="utf-8"))
     slot = record["slot"]
     if type(slot) is not int or slot not in (0, 1):
         raise ValueError(f"Invalid checkpoint pointer: {pointer}")
@@ -38,21 +39,21 @@ def latest(directory):
     return path, record
 
 
-def read_checkpoint(directory, identity, *, complete=False):
-    path, record = latest(directory)
+def read_checkpoint(directory, identity, *, complete=False, checkpoint_format=CHECKPOINT_FORMAT, record=None):
+    path, record = latest(directory, record=record)
     state = torch.load(path, map_location="cpu", weights_only=True)
-    if state["format"] != CHECKPOINT_FORMAT or state["identity"] != identity:
+    if state["format"] != checkpoint_format or state["identity"] != identity:
         raise ValueError(f"Checkpoint condition, data, recipe or stage mismatch: {path}")
     if complete and state["progress"]["optimizer_steps"] != identity["recipe"][identity["stage"]]["steps"]:
         raise ValueError(f"Complete {identity['stage']} before using its checkpoint")
     return state, record
 
 
-def save_checkpoint(directory, identity, step, previous, **state):
+def save_checkpoint(directory, identity, step, previous, *, checkpoint_format=CHECKPOINT_FORMAT, **state):
     slot = 0 if previous is None else 1 - previous["slot"]
     path = directory / f"state-{slot}.pt"
     atomic_write(path, lambda stream: torch.save(
-        {"format": CHECKPOINT_FORMAT, "identity": identity, **state}, stream))
+        {"format": checkpoint_format, "identity": identity, **state}, stream))
     record = {"slot": slot, "sha256": digest(path), "optimizer_steps": step}
     write_json(directory / "latest.json", record)
     return record
@@ -141,7 +142,8 @@ def learning_rate_multiplier(step, opts):
     return ratio + (1 - ratio) * (1 + math.cos(math.pi * phase)) / 2
 
 
-def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype, clip, epoch):
+def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype, clip, epoch,
+                     *, restore_buffers_on_overflow=False):
     count = sum(len(batch["image"]) for batch in batches)
     if stage == "pretrain":
         masks, counts = zip(*(mask_batch(batch, model.mask_ratio, epoch=epoch) for batch in batches))
@@ -150,6 +152,9 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
         masks = [None] * len(batches)
     if not count:
         raise ValueError("Training group has no eligible reconstruction patches")
+    buffers = []
+    if restore_buffers_on_overflow and scaler.is_enabled():
+        buffers = [(buffer, buffer.detach().clone()) for buffer in model.buffers()]
     # Replay the same gradient accumulation group if FP16 gradients overflow.
     for _ in range(16):
         optimizer.zero_grad(set_to_none=True)
@@ -167,6 +172,8 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip, error_if_nonfinite=not scaler.is_enabled())
             if not bool(norm.isfinite()):
                 scaler.update(new_scale=scaler.get_scale() * 0.5)
+                for buffer, initial in buffers:
+                    buffer.copy_(initial)
                 continue
         elif not scaler.is_enabled():
             gradients = [parameter.grad for parameter in model.parameters() if parameter.grad is not None]
@@ -177,6 +184,8 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
         if scaler.get_scale() >= scale:
             optimizer.zero_grad(set_to_none=True)
             return total / count, count
+        for buffer, initial in buffers:
+            buffer.copy_(initial)
     raise FloatingPointError(f"{stage} exceeded the retry budget for nonfinite FP16 updates")
 
 

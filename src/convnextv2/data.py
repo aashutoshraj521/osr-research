@@ -79,11 +79,13 @@ def native_diagnostic_mask(record, condition, size):
 
 
 class BucketDataset(Dataset):
-    def __init__(self, samples, partitions, condition, settings, *, training=False, masks=None, images=None):
+    def __init__(self, samples, partitions, condition, settings, *, training=False, masks=None, images=None,
+                 seed_run=""):
         self.rows = [row for row in samples if row.partition in partitions]
         self.condition = condition
         self.settings = settings
         self.training = training
+        self.seed_run = seed_run
         self.masks = masks
         self.epoch = 0
         self.paths = [getattr(row, condition) if images is None else images[row.instance_id] for row in self.rows]
@@ -111,7 +113,7 @@ class BucketDataset(Dataset):
             image = ImageOps.exif_transpose(image).convert("RGB")
         flip = self.training and random.Random(seed(
             "convnextv2_flip", source=row.source_id, instance=row.instance_id,
-            epoch=self.epoch, stream="augmentation"
+            run=self.seed_run, epoch=self.epoch, stream="augmentation"
         )).random() < self.settings["flip_probability"]
         resampling = Image.Resampling[self.settings["resampling"].upper()]
         rgb = letterbox(np.asarray(image), target, resample=resampling)
@@ -146,7 +148,7 @@ class BucketDataset(Dataset):
 def epoch_groups(dataset, runtime, epoch, generator):
     micro = runtime["micro_batch_size"]
     effective = micro * runtime["accumulation"]
-    generator.manual_seed(seed("convnextv2_order", epoch=epoch, stream="shuffle"))
+    generator.manual_seed(seed("convnextv2_order", run=dataset.seed_run, epoch=epoch, stream="shuffle"))
     order = torch.randperm(len(dataset), generator=generator).tolist()
     groups = []
     for start in range(0, len(order) - effective + 1, effective):
@@ -171,5 +173,5 @@ def loader(dataset, batches, runtime, device):
     return DataLoader(
         dataset, batch_sampler=batches, num_workers=runtime["workers"],
         pin_memory=runtime["pin_memory"] and device.type == "cuda",
-        generator=torch.Generator().manual_seed(seed("convnextv2_loader", epoch=dataset.epoch)),
+        generator=torch.Generator().manual_seed(seed("convnextv2_loader", run=dataset.seed_run, epoch=dataset.epoch)),
     )

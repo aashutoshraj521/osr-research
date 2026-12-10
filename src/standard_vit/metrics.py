@@ -136,7 +136,8 @@ def unknown_detection(scores, labels, predictions, num_classes, *, threshold):
 
 
 @torch.inference_mode()
-def predict_rows(model, batches, device, *, score, temperature, feature_sink=None, include_logits=True):
+def predict_rows(model, batches, device, *, score, temperature, feature_sink=None, include_logits=True,
+                 additional_scores=()):
     model.eval()
     rows = []
     for batch in batches:
@@ -148,6 +149,7 @@ def predict_rows(model, batches, device, *, score, temperature, feature_sink=Non
             logits = logits.float()
             feature_sink(batch, features, logits)
         scores = knownness(logits, score, temperature).tolist()
+        extra = {name: knownness(logits, name, temperature).tolist() for name in additional_scores}
         rankings = logits.argsort(dim=-1, descending=True, stable=True)[:, :5].tolist()
         columns = ("instance_id", "source_image_id", "source_split", "wnid",
                    "box_idx", "partition", "condition", "difficulty")
@@ -157,6 +159,7 @@ def predict_rows(model, batches, device, *, score, temperature, feature_sink=Non
                 **{key: int(batch[key][i]) if key == "box_idx" else batch[key][i] for key in columns},
                 "label": int(batch["label"][i]), "prediction": ranking[0],
                 "score": scores[i], "top_classes": ranking,
+                **({"additional_scores": {name: values[i] for name, values in extra.items()}} if extra else {}),
                 **({"logits": logits_list[i]} if include_logits else {}),
             })
     return rows
