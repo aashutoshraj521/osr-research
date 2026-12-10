@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 — ConvNeXt V2-Base and FCMAE
+
+Added the paired scratch FCMAE and supervised fine-tuning stages with dense masked convolutions, strict encoder transfer, rectangular batches, checkpoint recovery, shared MLS evaluation, and reconstruction and feature exports.
+
 ## 2026-12-10 — Paired DINOv3 Windows workflow
 
 Added paired native SSL and Gram stages, atomic recovery, the frozen teacher linear probe and shared MLS evaluation. Added synthetic verification and a single-GPU pilot recipe.

@@ -1,0 +1,280 @@
+"""Single-device FCMAE and cross-entropy stages with restartable AdamW."""
+
+from collections.abc import Iterator
+import math
+from pathlib import Path
+import subprocess
+import time
+
+import timm
+from timm.optim import param_groups_weight_decay
+import torch
+from torch.nn import functional as F
+
+from dinov3.trainer import environment, precision
+from models import build_convnextv2_base
+from standard_vit.repro import (
+    atomic_write, capture_rng, digest, initialize_rng, restore_rng, seed, write_json,
+)
+
+from .config import require_budget
+from .data import epoch_groups, evaluation_batches, loader
+from .fcmae import FCMAE, patch_grid, patchify, random_mask, reconstruction_loss_terms, transfer_encoder
+
+CHECKPOINT_FORMAT = "osr-convnextv2-v1"
+
+
+def latest(directory):
+    import json
+
+    pointer = directory / "latest.json"
+    record = json.loads(pointer.read_text(encoding="utf-8"))
+    slot = record["slot"]
+    if type(slot) is not int or slot not in (0, 1):
+        raise ValueError(f"Invalid checkpoint pointer: {pointer}")
+    path = directory / f"state-{slot}.pt"
+    if digest(path) != record["sha256"]:
+        raise ValueError(f"Checkpoint SHA-256 mismatch: {path}")
+    return path, record
+
+
+def read_checkpoint(directory, identity, *, complete=False):
+    path, record = latest(directory)
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if state["format"] != CHECKPOINT_FORMAT or state["identity"] != identity:
+        raise ValueError(f"Checkpoint condition, data, recipe or stage mismatch: {path}")
+    if complete and state["progress"]["optimizer_steps"] != identity["recipe"][identity["stage"]]["steps"]:
+        raise ValueError(f"Complete {identity['stage']} before using its checkpoint")
+    return state, record
+
+
+def save_checkpoint(directory, identity, step, previous, **state):
+    slot = 0 if previous is None else 1 - previous["slot"]
+    path = directory / f"state-{slot}.pt"
+    atomic_write(path, lambda stream: torch.save(
+        {"format": CHECKPOINT_FORMAT, "identity": identity, **state}, stream))
+    record = {"slot": slot, "sha256": digest(path), "optimizer_steps": step}
+    write_json(directory / "latest.json", record)
+    return record
+
+
+def stage_identity(base, stage, *, parent=None, scratch=False):
+    return {**base, "stage": stage, "pretrain_sha256": parent, "supervised_only": scratch}
+
+
+def build_model(config, classes, stage):
+    classifier = build_convnextv2_base(classes, drop_path_rate=config[stage]["drop_path"])
+    if stage == "pretrain":
+        return FCMAE(classifier.encoder, **config["fcmae"])
+    return classifier
+
+
+def setup_model(root, base, stage, scratch, *, resume=False):
+    checkpoint = transfer = None
+    classes = len(base["class_to_index"])
+    model = build_model(base["recipe"], classes, stage)
+    if stage == "finetune" and not scratch:
+        identity = stage_identity(base, "pretrain")
+        if resume:
+            _, record = latest(root / "pretrain")
+        else:
+            checkpoint, record = read_checkpoint(root / "pretrain", identity, complete=True)
+            transfer = transfer_encoder(model, checkpoint["model"])
+        return model, stage_identity(base, stage, parent=record["sha256"]), transfer
+    return model, stage_identity(base, stage, scratch=scratch), transfer
+
+
+def mask_batch(batch, ratio, *, epoch=None):
+    valid = batch["valid"]
+    grid = patch_grid(*valid.shape[-2:])
+    eligible = patchify(valid).any(-1).reshape(len(valid), *grid)
+    hidden = torch.cat([
+        random_mask(eligible[i:i + 1], ratio, generator=torch.Generator().manual_seed(seed(
+            "convnextv2_mask", source=source, instance=instance, epoch=epoch,
+            stream="train" if epoch is not None else "validation",
+        )))
+        for i, (source, instance) in enumerate(zip(batch["source_image_id"], batch["instance_id"], strict=True))
+    ])
+    return hidden, int((eligible & hidden).sum())
+
+
+def batch_terms(model, batch, device, stage, hidden=None):
+    images = batch["image"].to(device, non_blocking=True)
+    if stage == "pretrain":
+        valid = batch["valid"].to(device, non_blocking=True)
+        prediction, hidden = model(images, hidden=hidden.to(device), valid=valid)
+        numerator, count = reconstruction_loss_terms(images, prediction, hidden, valid, model.norm_pix_loss)
+        return numerator, count, None
+    labels = batch["label"].to(device, non_blocking=True)
+    logits = model(images).float()
+    return F.cross_entropy(logits, labels, reduction="sum"), len(labels), (logits.argmax(1) == labels).sum()
+
+
+@torch.inference_mode()
+def validate(model, dataset, runtime, device, stage, amp_dtype):
+    model.eval()
+    total = numerator = hits = 0
+    batches = evaluation_batches(dataset, runtime["micro_batch_size"])
+    for batch in loader(dataset, batches, runtime, device):
+        hidden = mask_batch(batch, model.mask_ratio)[0] if stage == "pretrain" else None
+        with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
+            value, count, correct = batch_terms(model, batch, device, stage, hidden)
+        numerator += float(value)
+        total += int(count)
+        if correct is not None:
+            hits += int(correct)
+    if not total or not math.isfinite(numerator):
+        raise ValueError("Known validation must produce a nonempty, finite objective")
+    return {"validation_loss": numerator / total, "validation_units": total, **(
+        {"validation_top1": hits / total} if stage == "finetune" else {}
+    )}
+
+
+def learning_rate_multiplier(step, opts):
+    warmup, steps = opts["warmup_steps"], opts["steps"]
+    if step < warmup:
+        return (step + 1) / warmup
+    if steps - warmup == 1:
+        return 1.0
+    ratio = opts["min_lr"] / opts["lr"]
+    phase = min(step - warmup, steps - warmup - 1) / (steps - warmup - 1)
+    return ratio + (1 - ratio) * (1 + math.cos(math.pi * phase)) / 2
+
+
+def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype, clip, epoch):
+    count = sum(len(batch["image"]) for batch in batches)
+    if stage == "pretrain":
+        masks, counts = zip(*(mask_batch(batch, model.mask_ratio, epoch=epoch) for batch in batches))
+        count = sum(counts)
+    else:
+        masks = [None] * len(batches)
+    if not count:
+        raise ValueError("Training group has no eligible reconstruction patches")
+    # Replay the same gradient accumulation group if FP16 gradients overflow.
+    for _ in range(16):
+        optimizer.zero_grad(set_to_none=True)
+        total = 0.0
+        for batch, mask in zip(batches, masks, strict=True):
+            with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
+                numerator, _, _ = batch_terms(model, batch, device, stage, mask)
+            value = float(numerator.detach())
+            if not math.isfinite(value):
+                raise FloatingPointError(f"Nonfinite {stage} objective")
+            total += value
+            scaler.scale(numerator / count).backward()
+        if clip:
+            scaler.unscale_(optimizer)
+            norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip, error_if_nonfinite=not scaler.is_enabled())
+            if not bool(norm.isfinite()):
+                scaler.update(new_scale=scaler.get_scale() * 0.5)
+                continue
+        elif not scaler.is_enabled():
+            gradients = [parameter.grad for parameter in model.parameters() if parameter.grad is not None]
+            torch.nn.utils.get_total_norm(gradients, error_if_nonfinite=True)
+        scale = scaler.get_scale()
+        scaler.step(optimizer)
+        scaler.update()
+        if scaler.get_scale() >= scale:
+            optimizer.zero_grad(set_to_none=True)
+            return total / count, count
+    raise FloatingPointError(f"{stage} exceeded the retry budget for nonfinite FP16 updates")
+
+
+def git_head():
+    return subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parents[2], text=True
+    ).strip()
+
+
+def fit(train, validation, root, base, stage, device, *, resume=False, scratch=False, report=print):
+    config = base["recipe"]
+    require_budget(config, stage)
+    runtime, opts = config["runtime"], config[stage]
+    if (not len(validation) or not len(train)
+            or any(row.partition != "known_train" or row.label < 0 for row in train.rows)
+            or any(row.partition != "known_validation" or row.label < 0 for row in validation.rows)):
+        raise ValueError("Require exclusively known training and known validation data in each respective loader")
+    directory = root / ("supervised-only" if scratch else stage)
+    if resume != (directory / "latest.json").is_file():
+        raise ValueError("An existing stage requires --resume, and --resume requires latest.json")
+    initialize_rng(f"convnextv2:{stage}", device)
+    model, identity, transfer = setup_model(root, base, stage, scratch, resume=resume)
+    model.to(device)
+    amp_dtype = precision(device, runtime["precision"])
+    scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype == torch.float16)
+    groups = param_groups_weight_decay(model, weight_decay=opts["weight_decay"])
+    optimizer = torch.optim.AdamW(groups, lr=opts["lr"], betas=(0.9, 0.95 if stage == "pretrain" else 0.999),
+                                  foreach=False)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: learning_rate_multiplier(step, opts))
+    sampler = torch.Generator()
+    effective = runtime["micro_batch_size"] * runtime["accumulation"]
+    per_epoch = len(train) // effective
+    if not per_epoch:
+        raise ValueError("Known training sample count is below the effective batch size")
+    budget = {
+        "optimizer_steps": opts["steps"], "updates_per_epoch": per_epoch, "effective_batch_size": effective,
+        "full_epochs": opts["steps"] // per_epoch, "additional_updates": opts["steps"] % per_epoch,
+        "planned_sample_exposures": opts["steps"] * effective, "dropped_tail_per_epoch": len(train) % effective,
+    }
+    current_environment = {**environment(device), "timm": timm.__version__}
+    provenance = {"git_commit": git_head(), "environment": current_environment}
+    progress = {"optimizer_steps": 0, "epoch": 0, "update_in_epoch": 0, "sample_exposures": 0}
+    record = None
+    if resume:
+        state, record = read_checkpoint(directory, identity)
+        saved_environment = state["provenance"]["environment"]
+        keys = ("device", "python", "torch", "torchvision", "timm", "cuda_runtime", "gpu")
+        if any(current_environment.get(key) != saved_environment.get(key) for key in keys):
+            raise ValueError("For deterministic resume use the same software and device")
+        model.load_state_dict(state["model"], strict=True)
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        scaler.load_state_dict(state["scaler"])
+        restore_rng(state["rng"], sampler, device)
+        progress, transfer, provenance = state["progress"], state["encoder_transfer"], state["provenance"]
+        del state
+    report({"stage": stage, "budget": budget, "environment": current_environment, "encoder_transfer": transfer})
+    train_numerator = train_units = 0
+    while progress["optimizer_steps"] < opts["steps"]:
+        epoch = progress["epoch"]
+        train.epoch = epoch
+        epoch_plan = epoch_groups(train, runtime, epoch, sampler)[progress["update_in_epoch"]:]
+        batches: Iterator = iter(loader(train, [batch for group in epoch_plan for batch in group], runtime, device))
+        for group in epoch_plan:
+            model.train()
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+                torch.cuda.synchronize(device)
+            started = time.perf_counter()
+            lr = scheduler.get_last_lr()[0]
+            loss, units = optimizer_update(model, [next(batches) for _ in group], optimizer, scaler,
+                                           device, stage, amp_dtype, opts["gradient_clip"], epoch)
+            train_numerator += loss * units
+            train_units += units
+            scheduler.step()
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
+            elapsed = time.perf_counter() - started
+            peak = torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
+            progress["optimizer_steps"] += 1
+            progress["sample_exposures"] += effective
+            progress["update_in_epoch"] += 1
+            end_epoch = progress["update_in_epoch"] == per_epoch
+            step = progress["optimizer_steps"]
+            if end_epoch:
+                progress.update(epoch=epoch + 1, update_in_epoch=0)
+            if end_epoch or step == opts["steps"] or step % runtime["checkpoint_every"] == 0:
+                metrics = validate(model, validation, runtime, device, stage, amp_dtype)
+                metrics.update(train_loss=train_numerator / train_units, train_units=train_units, learning_rate=lr,
+                               train_images_per_second=effective / elapsed, peak_gpu_allocated_bytes=peak)
+                record = save_checkpoint(
+                    directory, identity, step, record, model=model.state_dict(), optimizer=optimizer.state_dict(),
+                    scheduler=scheduler.state_dict(), scaler=scaler.state_dict(), progress=progress,
+                    rng=capture_rng(device, sampler), provenance=provenance, budget=budget,
+                    encoder_transfer=transfer, metrics=metrics,
+                )
+                report({**progress, **metrics, "checkpoint_sha256": record["sha256"]})
+                train_numerator = train_units = 0
+            if step == opts["steps"]:
+                break
+    return record

@@ -8,6 +8,7 @@ from .hiera import (
     build_hiera_base_224,
 )
 from .dinov3 import DINOV3_VARIANTS, DinoFeatures, DinoLinearClassifier, build_dinov3
+from .convnextv2 import CONVNEXTV2_MODEL_ID, ConvNeXtV2Classifier, build_convnextv2_base
 
 # Keep the existing wildcard import contract. DINOv3 is available by explicit name.
 __all__ = [

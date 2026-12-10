@@ -1,0 +1,24 @@
+{
+  "seed": 42,
+  "model": "convnextv2_base",
+  "fcmae": {"mask_ratio": 0.60, "norm_pix_loss": true},
+  "input": {
+    "buckets": [[224, 224]],
+    "resampling": "bicubic",
+    "flip_probability": 0.5,
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225]
+  },
+  "runtime": {
+    "micro_batch_size": null, "accumulation": null, "workers": 0,
+    "precision": "fp32", "pin_memory": true, "checkpoint_every": 100
+  },
+  "pretrain": {
+    "steps": null, "lr": null, "min_lr": 0.0, "warmup_steps": null,
+    "weight_decay": 0.05, "gradient_clip": 0.0, "drop_path": 0.0
+  },
+  "finetune": {
+    "steps": null, "lr": null, "min_lr": 0.0, "warmup_steps": null,
+    "weight_decay": 0.05, "gradient_clip": 0.0, "drop_path": 0.0
+  }
+}

@@ -1,0 +1,77 @@
+# ConvNeXt V2-Base on Windows
+
+The paired profiles are `CNX-E01` for original images and `CNX-E02` for stored black-background foreground instances. Both use the same approved source-group cohort and recipe under one run root. See the [implementation record](../IMPLEMENTATION_RECORD.md#10--convnext-v2-base-and-fcmae) and [project status](../PROJECT_STATUS.md).
+
+## Prepare the inputs
+
+Use the pinned Python environment from the repository root. Set `$python` to the environment's executable. Prepare an external JSON dataset specification with the shared fields below. Paths can be absolute or relative to the specification.
+
+~~~json
+{
+  "bbox_root": "ImageNet-BBox",
+  "foreground_root": "ImageNet-Instance-Foreground",
+  "class_split": "approved-classes.json",
+  "cohort": "approved-cohort.csv",
+  "sampling": "matched_instance_exposures",
+  "selection_condition": "original"
+}
+~~~
+
+Supply the approved `selection_condition` (`original` or `foreground`) for validation reporting in both training profiles. MLS threshold calibration uses each model's training condition and the same known-validation identities. The class JSON uses `known_train`, `known_validation`, `known_test`, `unknown_test` and optionally `unknown_validation` and `unknown_difficulty` (an unknown-test WNID-to-difficulty mapping). Its known training order defines classifier indices. The cohort CSV has `instance_id,partition` columns. The foreground root must contain the canonical `annotations/metadata.parquet` and `splits/train.csv` and `splits/validation.csv`. Use assigned instance IDs with matching original images, stored foreground PNGs and XMLs. Training sources with any annotated non-known label cause a shared-cohort validation error. Resolve the source for both profiles in the reviewed exposure list.
+
+Copy `configs/convnextv2.json` to an external recipe file, then fill the runtime micro-batch size, accumulation and each stage's steps, learning rate and warmup steps after profiling and approval. The reference configuration intentionally leaves these values unset. The fixed reference is 224 × 224. Explicit rectangular buckets must be multiples of 32 with each side at least 64. Use the same bucket list for both profiles. `configs/convnextv2.smoke.json` provides a synthetic verification recipe with two updates per stage. The tests additionally substitute smaller channels to exercise interruption and artifacts cheaply.
+
+The authors' pretraining reference uses 800 epochs, 40 warmup epochs, a base learning rate of 0.00015 at effective batch 256, weight decay 0.05 and normalized targets. The project config takes an absolute learning rate. It reports matched optimizer updates, full and partial epochs, effective batch size, planned exposure counts, dropped tails, per-condition bucket counts and the canonical mask-scale summaries. Original images are repeated when the supplied exposure list contains multiple boxes for a source. The underlying unique original and foreground instance counts may differ even when exposures are matched. Inspect these differences before comparing trained models.
+
+## Pretrain and fine-tune after approval
+
+~~~powershell
+$python = "..\test research\.venv\Scripts\python.exe"
+$data = "D:/OSR-Runs/convnextv2/dataset.json"
+$recipe = "D:/OSR-Runs/convnextv2/approved-recipe.json"
+$runRoot = "D:/OSR-Runs/convnextv2/paired-run"
+$entry = "scripts/convnextv2.py"
+$common = @("--data", $data, "--config", $recipe, "--run-dir", $runRoot, "--device", "cuda:0")
+$original = $common + @("--profile", "CNX-E01")
+$foreground = $common + @("--profile", "CNX-E02")
+
+& $python -B $entry validate-config --config $recipe
+
+& $python -B $entry pretrain @original --authorize-training
+& $python -B $entry pretrain @foreground --authorize-training
+# Resume an interrupted pretraining stage
+& $python -B $entry pretrain @original --authorize-training --resume
+& $python -B $entry pretrain @foreground --authorize-training --resume
+
+& $python -B $entry finetune @original --authorize-training
+& $python -B $entry finetune @foreground --authorize-training
+# Resume an interrupted fine-tuning stage
+& $python -B $entry finetune @original --authorize-training --resume
+& $python -B $entry finetune @foreground --authorize-training --resume
+~~~
+
+For CPU verification set the device to `cpu` with FP32. Resume from the last saved optimizer update with the same resolved recipe, cohort, stage and device software. Work after that update is replayed. Keep the completed pretraining checkpoint while using the corresponding fine-tuned model. Use the mode flag `--supervised-only` on the same fine-tuning, feature and evaluation commands for the separate scratch capability if later authorized. The default supervised stage requires completed FCMAE.
+
+## Evaluate and export
+
+Run after the respective training stage completes. These commands write new report paths under the run root. The four OSR calls calibrate on each trained model's known validation scores and score the same test identities under either image condition.
+
+~~~powershell
+foreach ($profile in @("CNX-E01", "CNX-E02")) {
+    $profileArgs = $common + @("--profile", $profile)
+    foreach ($testCondition in @("original", "foreground")) {
+        $stem = "$runRoot/reports/$profile-$testCondition"
+        & $python -B $entry evaluate @profileArgs --condition $testCondition --output "$stem.json" --artifacts "$stem.parquet"
+    }
+    foreach ($stage in @("pretrain", "finetune")) {
+        & $python -B $entry features @profileArgs --stage $stage --partition known_validation --output "$runRoot/reports/$profile-$stage-features.parquet"
+    }
+    & $python -B $entry reconstruct @profileArgs --partition known_validation --output "$runRoot/reports/$profile-reconstruction.json" --grids 8 --grid-dir "$runRoot/reports/$profile-grids"
+}
+~~~
+
+For evaluation-only matched crops, background swaps or background-only probes, supply an optional `--test-images` CSV with `instance_id,image` columns. Paths are relative to the CSV. Supply exactly one reviewed probe image per approved final test ID. Calibration still reads canonical known-validation images. The output records the probe image digest mapping. The tool accepts probe images prepared in the shared preprocessing workflow.
+
+Feature artifacts are Parquet tables keyed by source and instance IDs, with a fixed-size feature vector and, after fine-tuning, raw logits, predicted known-class indices and MLS. Checkpoint SHA-256, class mapping, cohort hashes and image condition travel in the file metadata. Select another approved partition with `features --partition`. Reconstruction grids use fixed per-instance evaluation seeds and list image IDs in the report. When targets are normalized, RGB reconstruction and color error panels use the observed target patch statistics for diagnostic visualization. The target/complement masks describe the selected instance. In original images, the complement can include other objects. Missing usable masks leave the corresponding metrics unavailable.
+
+These two profiles test the effect of training input preprocessing under the common FCMAE pipeline. Isolating the contribution of FCMAE would require a separate supervised-only comparison. Reconstruction MSE measures pixel error. Semantic separability and open-set rejection require separate measurements on the trained encoders.

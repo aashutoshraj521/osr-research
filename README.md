@@ -8,6 +8,7 @@ The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 f
 - [Change log](docs/CHANGELOG.md)
 - [Repository instructions](AGENTS.md)
 - [Dataset card and manifest conventions](docs/DATASET_CARD.md)
+- [ConvNeXt V2-Base and FCMAE training on Windows](docs/models/CONVNEXTV2.md)
 
 ## Running the pipeline
 
