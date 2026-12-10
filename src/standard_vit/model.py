@@ -1,5 +1,6 @@
 """Standard timm architecture and verbatim paired initialization."""
 
+import hashlib
 from pathlib import Path
 import re
 
@@ -11,6 +12,7 @@ from .repro import atomic_write, digest, exclusive_writer, seed
 
 MODEL = "vit_base_patch16_224"
 FALLBACK = "vit_base_patch16_224.augreg_in1k"
+FALLBACK_SHA256 = "678a1ce471be7da9822fe2508497a5bcf6da4c6802053151b232ba88a42c21a2"
 
 
 def build_model(num_classes, *, drop_path_rate=0.0, gradient_checkpointing=False):
@@ -42,7 +44,6 @@ def load_pretrained_backbone(model, artifact, sha256):
     if path.suffix != ".safetensors" or not re.fullmatch(r"[a-f0-9]{64}", sha256 or ""):
         raise ValueError("Fallback requires a local safetensors file and pinned SHA-256")
     payload = path.read_bytes()
-    import hashlib
     if hashlib.sha256(payload).hexdigest() != sha256:
         raise ValueError("Fallback checkpoint digest mismatch")
     supplied = load(payload)
@@ -65,6 +66,8 @@ def initial_model(known, trial, *, strategy="scratch", artifact=None, artifact_s
         raise ValueError("Scratch initialization accepts no pretrained artifact")
     if strategy == FALLBACK and (artifact is None or artifact_sha256 is None):
         raise ValueError("Fallback requires the approved local artifact")
+    if strategy == FALLBACK and artifact_sha256 != FALLBACK_SHA256:
+        raise ValueError("Fallback does not identify the pinned ImageNet-1K artifact")
     value = seed("vit_initialization", run=f"{strategy}:trial-{trial}", stream="weights")
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(value)
@@ -94,7 +97,6 @@ def create_initial(path, known, trial, **options):
 def restore_initial(model, path, sha256, known, trial, strategy):
     if not re.fullmatch(r"[a-f0-9]{64}", sha256 or ""):
         raise ValueError("The paired initial state requires its SHA-256")
-    import hashlib
     with Path(path).open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != sha256:
             raise ValueError("Paired initial state SHA-256 mismatch")

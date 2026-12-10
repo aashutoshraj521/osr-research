@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 · Standard ViT training and paired data
+
+Verified sample-weighted accumulation, epoch-boundary recovery, paired Parquet and annotation fixtures, and core OSR scores.
+
 ## 2026-12-10 · Standard ViT architecture verified
 
 Added the full timm ViT and verified shared scratch initialization, regular CLS pooling and encoder updates on GPU.

@@ -1,5 +1,21 @@
 # Project status
 
+## 2026-12-10 · Verified training, resume and paired data contracts
+
+- **Last updated date** — 2026-12-10.
+- **Current research phase** — Dataset-independent optimization, checkpointing and cohort verification.
+- **Approved tasks** — Implement the shared scratch trainer, resume behavior and paired original/foreground data adapter.
+- **Completed implementation** — Added hard-label CE, AdamW, warmup/cosine scheduling, exact sample-weighted gradient accumulation, AMP options, epoch checkpoint digests, matched data and OSR metrics.
+- **Files created or modified** — `configs/standard_vit.json`, `src/standard_vit/{config,data,engine,metrics,model}.py`, `tests/test_standard_vit.py` and this milestone documentation.
+- **Commands executed** — `python -B -m unittest discover -s tests -p test_standard_vit.py -v` and Git diff/synchronization checks.
+- **Actual measured results** — 10 tests passed in 2.417 s. The partially filled accumulation matched the equivalent concatenated batches. Resume reproduced loss and final tensors exactly and rejected a modified checkpoint.
+- **Software verification status** — Temporary Parquet/image/XML fixtures covered paired identity, leakage, missing files and annotated unknown exposure. MLS/MSP/energy orientation and tied AUROC passed.
+- **Known errors and limitations** — The first fixture used JPEG colors that quantized to identical bytes and triggered duplicate protection. Distinct fixture colors corrected the fixture.
+- **Pending implementation tasks** — Connect the guarded CLI, semantic diagnosis and production evidence validation. Run the complete test suite.
+- **Research decisions requiring approval** — Production cohort, shared recipe, calibration and resource assessment.
+- **Paths to supporting files** — [Verification report](STANDARD_VIT_VERIFICATION_REPORT.md) and [test suite](../tests/test_standard_vit.py).
+- **Relevant Git commit identifiers** — Architecture checkpoint `63bc2fb`.
+
 ## 2026-12-10 · Verified fully trainable ViT and paired initialization
 
 - **Last updated date** — 2026-12-10.

@@ -1,0 +1,24 @@
+{
+  "model": "vit_base_patch16_224",
+  "resolution": 224,
+  "master_seed": 42,
+  "minimum_supported_paired_trials": 3,
+  "primary_knownness": "mls",
+  "training_enabled": false,
+  "primary": {
+    "VIT-E01": {"condition": "original", "initialization": "scratch"},
+    "VIT-E02": {"condition": "foreground", "initialization": "scratch"}
+  },
+  "conditional": {
+    "VIT-F01": {"condition": "original", "initialization": "vit_base_patch16_224.augreg_in1k"},
+    "VIT-F02": {"condition": "foreground", "initialization": "vit_base_patch16_224.augreg_in1k"}
+  },
+  "optional_benchmark": {
+    "VIT-BENCHMARK": {
+      "condition": "original",
+      "initialization": "scratch",
+      "datasets": ["cifar10", "cifarplus10", "cifarplus50", "tinyimagenet"],
+      "training_enabled": false
+    }
+  }
+}
