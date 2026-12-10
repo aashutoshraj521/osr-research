@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-10 — DINOv3 backbone and objectives
+
+Added scratch B/16 and S/16 and single-process DINO, iBOT, KoLeo and Gram objectives.
+
 ## 2026-12-10 - Standard Hiera-Base (`hiera_base_224`) Classifier Module & Documentation
 
 Implemented the standard 2D Hiera-Base (`hiera_base_224`) image-classification wrapper in `src/models/__init__.py` and `src/models/hiera.py` using the pinned `timm==1.0.31` library (`pretrained=False`, dynamic positive integer `num_classes`, raw classification logits `[B, K]`, upstream `forward_features` `[B, 49, 768]` + `forward_head(..., pre_logits=True)` pooled features `[B, 768]`, fixed `[B, 3, 224, 224]` input validation, `51,524,968` parameters at `K=1000`, all `requires_grad=True`, and dual `src.models` / `models` import compatibility). Added CPU acceptance tests in `tests/test_hiera.py` (`7/7` tests passing in `6.387s`; full repository suite `61/61` tests passing in `147.378s` with `PYTHONPATH=src`), added architecture documentation in `docs/models/HIERA.md`, and updated `docs/PROJECT_STATUS.md`. Training, dataset reconstruction, OSR scoring, and dataset-dependent evaluation were not executed.

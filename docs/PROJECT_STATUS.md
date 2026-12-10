@@ -1,5 +1,15 @@
 # Project status
 
+## DINOv3 backbone and objectives checkpoint (2026-12-10)
+
+- **Phase and authorization** Dataset-independent implementation of the researcher's two DINOv3 profiles.
+- **Completed** Scratch B/16 and S/16, patch-only axial RoPE, student and EMA teacher, DINO, iBOT, KoLeo and Gram objective functions.
+- **Files** `src/models/dinov3.py`, `src/models/__init__.py` and `src/dinov3/ssl.py`.
+- **Commands and measured results** Ran a synthetic Python forward, backward and AdamW update on CPU with `PYTHONPATH=src`. B/16 had 85,666,560 backbone parameters and S/16 had 21,599,616. Both produced 196 patch tokens for 224 × 224 and 42 for 96 × 112. DINO, iBOT and KoLeo were finite. Teacher gradients were absent.
+- **Verification and limitations** Initial synthetic checkpoint. Full run integration, persistence and OSR evaluation were pending at this checkpoint.
+- **Continuation and approval** Complete the native training path using the matched cohort and evaluation interfaces. Production sampling, cohort, evaluation policy and training budget require reviewed inputs.
+- **Supporting files and Git** Base `c6541b7`. Implementation checkpoint subject “Implement scratch DINOv3 backbones and SSL objectives”.
+
 Updated 2026-12-10 | Standard Hiera-Base (`hiera_base_224`) Classifier Interface | Implemented `src/models/hiera.py` via pinned `timm==1.0.31` (`61/61` tests OK, `7/7` Hiera tests OK; training & dataset-dependent evaluation NOT executed; external `ILSVRC2012_img_train.tar` background transfer in progress)
 
 ## Standard Hiera-Base (`hiera_base_224`) Classifier Implementation & Verification (2026-12-10)
