@@ -1,5 +1,15 @@
 # Project status
 
+## Guarded OSR lifecycle checkpoint (2026-12-11)
+
+- **Phase and approved tasks** Prepare the real-data OSR lifecycle and perform dataset-independent verification.
+- **Completed implementation and files** Added `scripts/osr.py`, operation-specific production evidence, independent calibration, evaluation, paired reporting, recovery and real-feature reference checks under `src/osr/`.
+- **Commands and measured results** All seven OSR subcommands displayed help. Python compiled all 14 OSR Python files in memory and imported the scoring and integration modules. Configuration validated with SHA-256 `27aa2911b454a8328bf41568d932b24e3bec67aa66c14939603e97d2f85270b4`. Production stays disabled.
+- **Verification status and limitations** Static verification only. Fit, calibration, real-data verification, evaluation and bootstrap await approved real features.
+- **Pending implementation and decisions** Publish the runbook and final audit. Review per-class support, numeric tolerances, memory and analysis choices after acquisition.
+- **Supporting files and Git** Scorer and export checkpoint `9c083241ef6c8161a644e85a6b0a31a3a7b4a39c`. See [production evidence](PRODUCTION_APPROVAL.md) and the [OSR configuration](../configs/osr.json).
+
+
 ## OSR scorer and feature export checkpoint (2026-12-11)
 
 - **Phase and approved tasks** Implement S01–S08 for frozen recognition classifiers. Execute dataset-independent checks only.

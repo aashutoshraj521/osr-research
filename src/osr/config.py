@@ -22,8 +22,9 @@ def shape(value, template, path):
         if value is not None and type(value) is not int:
             raise ValueError(f"{path}: expected integer or null")
     elif type(template) is float:
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"{path}: expected a finite positive number")
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0 or (value == 0 and template != 0):
+            minimum = "nonnegative" if template == 0 else "positive"
+            raise ValueError(f"{path}: expected a finite {minimum} number")
     elif type(template) is int:
         if type(value) is not int or value <= 0:
             raise ValueError(f"{path}: expected a positive integer")
@@ -36,13 +37,9 @@ def load_config(path=DEFAULT_CONFIG):
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     # These two fields admit positive real numbers, including integral JSON values.
     template["methods"]["energy"]["temperature"] = 1.0
-    template["methods"]["mahalanobis"]["jitter"] = 1.0
-    jitter = config.get("methods", {}).get("mahalanobis", {}).get("jitter") if isinstance(config, dict) else None
-    if type(jitter) not in (int, float) or not math.isfinite(jitter) or jitter < 0:
-        raise ValueError("Mahalanobis jitter must be finite and nonnegative")
-    checked = {**config, "methods": {**config["methods"],
-               "mahalanobis": {**config["methods"]["mahalanobis"], "jitter": 1.0}}}
-    shape(checked, template, "osr")
+    template["methods"]["gmm"]["min_membership"] = 5.0
+    template["methods"]["mahalanobis"]["jitter"] = 0.0
+    shape(config, template, "osr")
     transform = config["feature_transform"]
     if (config["schema"] != 1 or config["seed"] != 42 or config["fitting_precision"] != "float64"
             or transform["representation"] != "native_pooled"

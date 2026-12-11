@@ -6,7 +6,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from standard_vit.repro import digest, exclusive_writer
+from standard_vit.repro import digest, exclusive_writer, json_digest
 from .serialization import read_package, write_package
 
 
@@ -66,8 +66,9 @@ def effective_parameters(path, artifact):
         for key in ("model_id", "checkpoint_sha256", "class_to_index", "recipe_sha256")
     ):
         raise ValueError("Classifier parameters belong to another model or class mapping")
-    if metadata["model_id"] == "siglip2_base_patch16_224" and not metadata.get("text"):
-        raise ValueError("SigLIP 2 sidecar lacks text cache provenance")
+    if metadata["model_id"] == "siglip2_base_patch16_224" and (
+            not metadata.get("text") or json_digest(metadata["text"]) != artifact.identity.get("text_cache_sha256")):
+        raise ValueError("SigLIP 2 sidecar text cache provenance differs from the feature exports")
     shape = (len(artifact.classes), artifact.width("classifier_input"))
     if arrays["weight"].shape != shape or arrays["bias"].shape != (shape[0],):
         raise ValueError("Classifier parameter dimensions do not match feature space")

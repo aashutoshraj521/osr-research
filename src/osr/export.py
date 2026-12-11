@@ -30,6 +30,11 @@ def bind_export(metadata, model, parameters=None):
             "representation": metadata.get("feature_representation", "pooled"),
         }),
     )
+    if metadata.get("teacher_sha256"):
+        contract["teacher_sha256"] = metadata["teacher_sha256"]
+    if metadata.get("text"):
+        text = metadata["text"]
+        contract["text_cache_sha256"] = json_digest(text)
     if parameters is not None:
         if not contract["raw_logits_available"] or contract["normalization"] != native_normalization:
             raise ValueError("COSTARR export requires a trained classifier with native pooled features")

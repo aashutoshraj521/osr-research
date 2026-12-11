@@ -173,10 +173,11 @@ def main(argv=None):
         stage = args.stage if action == "features" else ("finetune" if action == "evaluate" else "pretrain")
         model, checkpoint = load_model(root, base, stage, device, scratch=scratch)
         chosen = args.condition or condition
-        provenance = {**base, "checkpoint_sha256": checkpoint["sha256"], "stage": stage,
+        provenance = {**base, "checkpoint_sha256": checkpoint["sha256"],
+                      "stage": "supervised-only" if scratch else stage,
                       "evaluation_condition": chosen, "supervised_only": scratch}
         provenance["feature_contract"] = feature_contract(
-            {**provenance, "seed_run": f"convnextv2:{stage}"}, model_id=config["model"], logits=stage == "finetune",
+            {**provenance, "seed_run": f"convnextv2:{provenance['stage']}"}, model_id=config["model"], logits=stage == "finetune",
             normalization=("spatial_mean_then_affine_layer_norm" if stage == "finetune"
                            else "spatial_mean_then_nonaffine_layer_norm_eps_1e-6"),
         )

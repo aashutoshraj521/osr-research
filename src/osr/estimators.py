@@ -165,7 +165,8 @@ def fit_mixture(values, sources, options, random_state):
                           membership=membership.tolist() if np.isfinite(membership).all() else None)
             if not model.converged_:
                 raise ValueError("EM did not converge")
-            if not math.isfinite(bic) or not np.isfinite(model.means_).all() or not np.isfinite(membership).all():
+            if (not math.isfinite(bic) or not math.isfinite(model.lower_bound_)
+                    or not np.isfinite(model.means_).all() or not np.isfinite(membership).all()):
                 raise ValueError("Nonfinite fit likelihood, mean or membership")
             if not np.isfinite(model.covariances_).all() or np.any(model.covariances_ <= 0):
                 raise ValueError("Nonpositive or nonfinite component covariance")

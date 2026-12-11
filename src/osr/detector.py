@@ -53,6 +53,8 @@ class Detector:
 
     @classmethod
     def fit(cls, method, config, artifact, *, classifier=None, workspace=None):
+        if not config["production_enabled"]:
+            raise PermissionError("The scoring configuration disables production detector fitting")
         if method not in METHODS or not config["methods"][method]["enabled"]:
             raise ValueError(f"Detector method is unknown or disabled: {method}")
         if artifact.partitions != {"known_train"} or artifact.view != artifact.reference_view:
@@ -180,6 +182,15 @@ def fit_parameters(method, config, artifact, classifier_path, workspace):
     moments, extrema, report = streaming_moments(
         artifact, column, method, params, config, classifier, known_width=width)
     report.update(estimated_fit_bytes=max(baseline, pca_peak), feature_dimension=width)
+    if method != "costarr":
+        nearest = np.full(classes, np.inf)
+        stride = config["resources"]["class_block"]
+        for start in range(0, classes, stride):
+            stop = min(start + stride, classes)
+            distances = cdist(moments.mean[start:stop], moments.mean, metric="euclidean")
+            distances[np.arange(stop - start), np.arange(start, stop)] = np.inf
+            nearest[start:stop] = distances.min(axis=1)
+        report["nearest_other_centroid_distance"] = nearest.tolist()
     if method == "costarr":
         span = extrema[1] - extrema[0]
         if not np.isfinite(span) or span <= 0:
@@ -229,8 +240,11 @@ def fit_gmm(artifact, config, params, counts, width, workspace):
     weights = np.zeros((classes, largest))
     components = np.zeros(classes, dtype=np.int64)
     report = {"classes": [], "estimated_fit_bytes": peak}
+    from standard_vit.evidence import git_commit
+
     identity = {
         "features": artifact.fingerprints, "classifier": artifact.identity, "config": config,
+        "estimator_revision": git_commit(),
         "sklearn": version("scikit-learn"), "numpy": version("numpy"),
     }
     fingerprint = json_digest(identity)

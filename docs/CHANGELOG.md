@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-11 — Added the guarded OSR lifecycle, paired reporting and deferred numerical verification commands.
+
 - 2026-12-11 — Added the frozen-classifier OSR scorer core and six-family feature export adapters. Numerical verification awaits approved real features.
 
 ## 2026-12-11 — Six-architecture readiness handoff

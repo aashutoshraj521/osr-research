@@ -49,6 +49,8 @@ class Features:
         self.widths = {}
         expected = {sample.instance_id: sample for sample in cohort.samples if sample.partition in partitions}
         self.classes = dict(cohort.classes.classes)
+        if len(self.classes) < 2 or set(self.classes.values()) != set(range(len(self.classes))):
+            raise ValueError("Known-class mapping must be contiguous and include at least two classes")
         self.fingerprints = []
         self.parameter_sha = None
         self.source_counts = None
@@ -74,13 +76,17 @@ class Features:
                     or not re.fullmatch(r"[a-f0-9]{40}", str(contract.get("code_revision")))
                     or not isinstance(contract.get("software"), dict)):
                 raise ValueError(f"Incomplete or incompatible classifier provenance: {path}; re-export current native features")
+            if contract["model_id"] == "siglip2_base_patch16_224" and not is_sha(contract.get("text_cache_sha256")):
+                raise ValueError("SigLIP 2 requires frozen text cache provenance")
+            if contract["model_id"] == "dinov3_vitb16" and not is_sha(contract.get("teacher_sha256")):
+                raise ValueError("DINOv3 requires the checkpointed EMA teacher identity")
             if contract.get("training_condition") not in VIEWS and not (
                     contract.get("model_id") == "siglip2_base_patch16_224"
                     and contract.get("training_condition") is None
                     and contract.get("reference_condition") == cohort.identity.get("selection_condition")):
                 raise ValueError("Unsupported classifier training or reference condition")
             names = set(parquet.schema_arrow.names)
-            if not set(ROW_FIELDS) | {"box_idx", "prediction", "features", "logits"} <= names:
+            if not (set(ROW_FIELDS) | {"box_idx", "prediction", "features", "logits"}) <= names:
                 raise ValueError("Export lacks required row, feature or raw-logit columns")
             widths = {"features": width, "logits": len(self.classes)}
             if "classifier_input" in names:
