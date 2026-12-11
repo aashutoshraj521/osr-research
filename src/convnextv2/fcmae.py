@@ -79,23 +79,39 @@ def masked_encode(encoder, images, hidden):
     return x
 
 
-def patch_targets(images, valid, normalized):
-    """Return float32 targets, valid RGB elements, means and inverse deviations."""
+def normalization_terms(target, selected):
+    count = selected.sum(-1, keepdim=True)
+    mean = target.masked_fill(~selected, 0).sum(-1, keepdim=True) / count.clamp_min(1)
+    centered = (target - mean).masked_fill(~selected, 0)
+    variance = centered.square().sum(-1, keepdim=True) / (count - 1).clamp_min(1)
+    inv_std = (variance + 1e-6).rsqrt()
+    return centered * inv_std, mean, inv_std
+
+
+def patch_targets(images, valid, normalized, *, foreground=None, normalize_background=False):
+    """Return FP32 targets, defined RGB elements and inverse-transform statistics."""
     target = patchify(images.float())
     valid = patchify(valid).repeat_interleave(3, dim=-1)
     if not normalized:
         return target, valid, None, None
-    count = valid.sum(-1, keepdim=True)
-    mean = target.masked_fill(~valid, 0).sum(-1, keepdim=True) / count.clamp_min(1)
-    centered = (target - mean).masked_fill(~valid, 0)
-    variance = centered.square().sum(-1, keepdim=True) / (count - 1).clamp_min(1)
-    inv_std = (variance + 1e-6).rsqrt()
-    return centered * inv_std, valid, mean, inv_std
+    if foreground is None:
+        values, mean, inv_std = normalization_terms(target, valid)
+        return values, valid, mean, inv_std
+    selected = patchify(foreground).repeat_interleave(3, dim=-1) & valid
+    values, mean, inv_std = normalization_terms(target, selected)
+    if not normalize_background:
+        return values, selected, mean, inv_std
+    bg, bg_mean, bg_inv_std = normalization_terms(target, valid & ~selected)
+    return values + bg, valid, torch.where(selected, mean, bg_mean), torch.where(selected, inv_std, bg_inv_std)
 
 
-def reconstruction_error(images, prediction, valid, normalized):
-    targets, elements, mean, inv_std = patch_targets(images, valid, normalized)
-    squared = (prediction.float() - targets).square().masked_fill(~elements, 0)
+def reconstruction_error(images, prediction, valid, normalized, *, foreground=None,
+                         normalize_background=False, scored=None):
+    targets, elements, mean, inv_std = patch_targets(
+        images, valid, normalized, foreground=foreground, normalize_background=normalize_background,
+    )
+    used = elements if scored is None else elements & scored.repeat_interleave(3, dim=-1)
+    squared = (prediction.float() - targets).masked_fill(~used, 0).square()
     return squared, elements, mean, inv_std
 
 
@@ -105,6 +121,30 @@ def reconstruction_loss_terms(images, prediction, hidden, valid, normalized):
     scored = hidden.flatten(1) & (count > 0)
     patch_mse = squared.sum(-1) / count.clamp_min(1)
     return patch_mse.masked_fill(~scored, 0).sum(), scored.sum()
+
+
+def masked_pixel_regions(hidden, valid, foreground):
+    masked = patchify(valid) & hidden.flatten(1)[..., None]
+    selected = patchify(foreground)
+    return masked & selected, masked & ~selected
+
+
+def weighted_reconstruction_terms(images, prediction, hidden, valid, foreground, normalized, *,
+                                  background_weight, target_normalization):
+    fg, bg = masked_pixel_regions(hidden, valid, foreground)
+    include_background = background_weight > 0
+    squared, _, _, _ = reconstruction_error(
+        images, prediction, valid, normalized,
+        foreground=foreground if target_normalization == "foreground" else None,
+        normalize_background=include_background, scored=fg | bg if include_background else fg,
+    )
+    error = squared.unflatten(-1, (-1, 3)).mean(-1)
+    numerator = error.masked_fill(~fg, 0).sum().double()
+    denominator = fg.sum().double()
+    if include_background:
+        numerator = numerator + background_weight * error.masked_fill(~bg, 0).sum().double()
+        denominator = denominator + background_weight * bg.sum().double()
+    return numerator, denominator
 
 
 class FCMAE(nn.Module):

@@ -11,7 +11,7 @@ from standard_vit.metrics import calibration_threshold, evaluate_test_rows, pred
 from standard_vit.repro import atomic_write
 
 from .data import evaluation_batches, loader
-from .trainer import build_model, latest, read_checkpoint, stage_identity
+from .trainer import build_model, latest, read_checkpoint, recipe_checkpoint_format, stage_identity
 
 
 def load_model(root, base, stage, device, *, scratch=False):
@@ -21,7 +21,9 @@ def load_model(root, base, stage, device, *, scratch=False):
         parent = parent_record["sha256"]
     directory = root / ("supervised-only" if scratch else stage)
     identity = stage_identity(base, stage, parent=parent, scratch=scratch)
-    checkpoint, record = read_checkpoint(directory, identity, complete=True)
+    checkpoint, record = read_checkpoint(
+        directory, identity, complete=True, checkpoint_format=recipe_checkpoint_format(base["recipe"]),
+    )
     model = build_model(base["recipe"], len(base["class_to_index"]), stage)
     model.load_state_dict(checkpoint["model"], strict=True)
     return model.to(device).eval(), record

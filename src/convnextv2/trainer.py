@@ -1,5 +1,6 @@
 """Single-device FCMAE and cross-entropy stages with restartable AdamW."""
 
+from collections import Counter
 from collections.abc import Iterator
 import math
 from pathlib import Path
@@ -17,11 +18,18 @@ from standard_vit.repro import (
     atomic_write, capture_rng, digest, initialize_rng, restore_rng, seed, write_json,
 )
 
-from .config import require_budget
+from .config import loss_settings, require_budget
 from .data import epoch_groups, evaluation_batches, loader
-from .fcmae import FCMAE, patch_grid, patchify, random_mask, reconstruction_loss_terms, transfer_encoder
+from .fcmae import (
+    FCMAE, patch_grid, patchify, random_mask, reconstruction_loss_terms, spatial_mask,
+    transfer_encoder, weighted_reconstruction_terms,
+)
 
 CHECKPOINT_FORMAT = "osr-convnextv2-v1"
+
+
+def recipe_checkpoint_format(recipe):
+    return "osr-convnextv2-v2" if "reconstruction_loss" in recipe["fcmae"] else CHECKPOINT_FORMAT
 
 
 def latest(directory, *, record=None):
@@ -66,7 +74,8 @@ def stage_identity(base, stage, *, parent=None, scratch=False):
 def build_model(config, classes, stage):
     classifier = build_convnextv2_base(classes, drop_path_rate=config[stage]["drop_path"])
     if stage == "pretrain":
-        return FCMAE(classifier.encoder, **config["fcmae"])
+        return FCMAE(classifier.encoder, mask_ratio=config["fcmae"]["mask_ratio"],
+                     norm_pix_loss=config["fcmae"]["norm_pix_loss"])
     return classifier
 
 
@@ -79,7 +88,9 @@ def setup_model(root, base, stage, scratch, *, resume=False):
         if resume:
             _, record = latest(root / "pretrain")
         else:
-            checkpoint, record = read_checkpoint(root / "pretrain", identity, complete=True)
+            checkpoint, record = read_checkpoint(
+                root / "pretrain", identity, complete=True, checkpoint_format=recipe_checkpoint_format(base["recipe"]),
+            )
             transfer = transfer_encoder(model, checkpoint["model"])
         return model, stage_identity(base, stage, parent=record["sha256"]), transfer
     return model, stage_identity(base, stage, scratch=scratch), transfer
@@ -99,11 +110,55 @@ def mask_batch(batch, ratio, *, epoch=None):
     return hidden, int((eligible & hidden).sum())
 
 
-def batch_terms(model, batch, device, stage, hidden=None):
+def mask_coverage(batch, hidden):
+    valid = batch["valid"]
+    hidden_pixels = spatial_mask(hidden, 32)
+    scored = valid & hidden_pixels
+    stats = {
+        "sample_exposures": len(valid),
+        "eligible_patches": int(patchify(valid).any(-1).sum()),
+        "masked_eligible_patches": int(patchify(scored).any(-1).sum()),
+        "masked_valid_pixels": int(scored.sum()),
+        "artificial_padding_pixels": int((~valid).sum()),
+        "hidden_artificial_padding_pixels": int((hidden_pixels & ~valid).sum()),
+        "input_pixels": valid.numel(),
+    }
+    if "foreground_mask" in batch:
+        covered = scored & batch["has_segment"][:, None, None, None]
+        foreground = covered & batch["foreground_mask"]
+        stats.update(
+            samples_with_masks=int(batch["has_segment"].sum()),
+            masked_pixels_with_masks=int(covered.sum()),
+            masked_foreground_pixels=int(foreground.sum()),
+            masked_background_pixels=int((covered & ~batch["foreground_mask"]).sum()),
+            samples_without_masked_foreground=int((batch["has_segment"] & ~foreground.flatten(1).any(1)).sum()),
+        )
+    return stats
+
+
+def summarize_coverage(stats):
+    covered = stats.get("masked_pixels_with_masks", 0)
+    return {
+        **stats, "foreground_coverage_among_masked_pixels": stats["masked_foreground_pixels"] / covered
+        if covered else None,
+        "artificial_padding_fraction": stats["artificial_padding_pixels"] / stats["input_pixels"],
+    }
+
+
+def batch_terms(model, batch, device, stage, hidden=None, *, objective=None):
     images = batch["image"].to(device, non_blocking=True)
     if stage == "pretrain":
         valid = batch["valid"].to(device, non_blocking=True)
         prediction, hidden = model(images, hidden=hidden.to(device), valid=valid)
+        if objective and objective["reconstruction_loss"] == "foreground_weighted":
+            if not bool(batch["has_segment"].all()):
+                raise ValueError("Foreground reconstruction requires a verified mask for each sample")
+            foreground = batch["foreground_mask"].to(device, non_blocking=True)
+            numerator, count = weighted_reconstruction_terms(
+                images, prediction, hidden, valid, foreground, model.norm_pix_loss,
+                background_weight=objective["background_weight"], target_normalization=objective["target_normalization"],
+            )
+            return numerator, count, None
         numerator, count = reconstruction_loss_terms(images, prediction, hidden, valid, model.norm_pix_loss)
         return numerator, count, None
     labels = batch["label"].to(device, non_blocking=True)
@@ -112,22 +167,27 @@ def batch_terms(model, batch, device, stage, hidden=None):
 
 
 @torch.inference_mode()
-def validate(model, dataset, runtime, device, stage, amp_dtype):
+def validate(model, dataset, runtime, device, stage, amp_dtype, *, objective=None):
     model.eval()
     total = numerator = hits = 0
+    coverage = Counter()
     batches = evaluation_batches(dataset, runtime["micro_batch_size"])
     for batch in loader(dataset, batches, runtime, device):
         hidden = mask_batch(batch, model.mask_ratio)[0] if stage == "pretrain" else None
+        if hidden is not None:
+            coverage.update(mask_coverage(batch, hidden))
         with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
-            value, count, correct = batch_terms(model, batch, device, stage, hidden)
+            value, count, correct = batch_terms(model, batch, device, stage, hidden, objective=objective)
         numerator += float(value)
-        total += int(count)
+        total += float(count) if stage == "pretrain" else count
         if correct is not None:
             hits += int(correct)
     if not total or not math.isfinite(numerator):
-        raise ValueError("Known validation must produce a nonempty, finite objective")
+        raise ValueError(f"Known validation must produce a nonempty, finite objective. Mask coverage: {dict(coverage)}")
     return {"validation_loss": numerator / total, "validation_units": total, **(
-        {"validation_top1": hits / total} if stage == "finetune" else {}
+        {"validation_top1": hits / total} if stage == "finetune" else {
+            "validation_mask_coverage": summarize_coverage(coverage), "validation_reconstruction_denominator": total,
+        }
     )}
 
 
@@ -143,15 +203,28 @@ def learning_rate_multiplier(step, opts):
 
 
 def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype, clip, epoch,
-                     *, restore_buffers_on_overflow=False):
+                     *, restore_buffers_on_overflow=False, objective=None, coverage=None):
     count = sum(len(batch["image"]) for batch in batches)
     if stage == "pretrain":
-        masks, counts = zip(*(mask_batch(batch, model.mask_ratio, epoch=epoch) for batch in batches))
-        count = sum(counts)
+        masks = [mask_batch(batch, model.mask_ratio, epoch=epoch)[0] for batch in batches]
+        stats = Counter()
+        for batch, mask in zip(batches, masks, strict=True):
+            stats.update(mask_coverage(batch, mask))
+        if objective and objective["reconstruction_loss"] == "foreground_weighted":
+            if stats["samples_with_masks"] != stats["sample_exposures"]:
+                raise ValueError("Foreground reconstruction requires a verified mask for each sample")
+            count = (stats["masked_foreground_pixels"]
+                     + objective["background_weight"] * stats["masked_background_pixels"])
+        else:
+            count = stats["masked_eligible_patches"]
     else:
         masks = [None] * len(batches)
+        if not count:
+            raise ValueError("Training update requires at least one sample")
     if not count:
-        raise ValueError("Training group has no eligible reconstruction patches")
+        ids = [iid for batch in batches for iid in batch["instance_id"]]
+        raise ValueError(f"Zero effective reconstruction weight at epoch {epoch} for instances {ids}. "
+                         f"Mask coverage: {dict(stats)}. No update was performed. Review mask coverage and batch budget.")
     buffers = []
     if restore_buffers_on_overflow and scaler.is_enabled():
         buffers = [(buffer, buffer.detach().clone()) for buffer in model.buffers()]
@@ -161,7 +234,7 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
         total = 0.0
         for batch, mask in zip(batches, masks, strict=True):
             with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
-                numerator, _, _ = batch_terms(model, batch, device, stage, mask)
+                numerator, _, _ = batch_terms(model, batch, device, stage, mask, objective=objective)
             value = float(numerator.detach())
             if not math.isfinite(value):
                 raise FloatingPointError(f"Nonfinite {stage} objective")
@@ -183,6 +256,8 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
         scaler.update()
         if scaler.get_scale() >= scale:
             optimizer.zero_grad(set_to_none=True)
+            if coverage is not None and stage == "pretrain":
+                coverage.update(stats)
             return total / count, count
         for buffer, initial in buffers:
             buffer.copy_(initial)
@@ -198,6 +273,8 @@ def git_head():
 def fit(train, validation, root, base, stage, device, *, resume=False, scratch=False, report=print):
     config = base["recipe"]
     require_budget(config, stage)
+    objective = loss_settings(config)
+    checkpoint_format = recipe_checkpoint_format(config)
     runtime, opts = config["runtime"], config[stage]
     if (not len(validation) or not len(train)
             or any(row.partition != "known_train" or row.label < 0 for row in train.rows)
@@ -230,7 +307,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
     progress = {"optimizer_steps": 0, "epoch": 0, "update_in_epoch": 0, "sample_exposures": 0}
     record = None
     if resume:
-        state, record = read_checkpoint(directory, identity)
+        state, record = read_checkpoint(directory, identity, checkpoint_format=checkpoint_format)
         saved_environment = state["provenance"]["environment"]
         keys = ("device", "python", "torch", "torchvision", "timm", "cuda_runtime", "gpu")
         if any(current_environment.get(key) != saved_environment.get(key) for key in keys):
@@ -244,6 +321,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
         del state
     report({"stage": stage, "budget": budget, "environment": current_environment, "encoder_transfer": transfer})
     train_numerator = train_units = 0
+    train_coverage = Counter()
     while progress["optimizer_steps"] < opts["steps"]:
         epoch = progress["epoch"]
         train.epoch = epoch
@@ -257,7 +335,8 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
             started = time.perf_counter()
             lr = scheduler.get_last_lr()[0]
             loss, units = optimizer_update(model, [next(batches) for _ in group], optimizer, scaler,
-                                           device, stage, amp_dtype, opts["gradient_clip"], epoch)
+                                           device, stage, amp_dtype, opts["gradient_clip"], epoch,
+                                           objective=objective, coverage=train_coverage)
             train_numerator += loss * units
             train_units += units
             scheduler.step()
@@ -273,17 +352,21 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
             if end_epoch:
                 progress.update(epoch=epoch + 1, update_in_epoch=0)
             if end_epoch or step == opts["steps"] or step % runtime["checkpoint_every"] == 0:
-                metrics = validate(model, validation, runtime, device, stage, amp_dtype)
+                metrics = validate(model, validation, runtime, device, stage, amp_dtype, objective=objective)
+                if stage == "pretrain":
+                    metrics.update(**objective, train_reconstruction_denominator=train_units,
+                                   train_mask_coverage=summarize_coverage(train_coverage))
                 metrics.update(train_loss=train_numerator / train_units, train_units=train_units, learning_rate=lr,
                                train_images_per_second=effective / elapsed, peak_gpu_allocated_bytes=peak)
                 record = save_checkpoint(
                     directory, identity, step, record, model=model.state_dict(), optimizer=optimizer.state_dict(),
                     scheduler=scheduler.state_dict(), scaler=scaler.state_dict(), progress=progress,
                     rng=capture_rng(device, sampler), provenance=provenance, budget=budget,
-                    encoder_transfer=transfer, metrics=metrics,
+                    encoder_transfer=transfer, metrics=metrics, checkpoint_format=checkpoint_format,
                 )
                 report({**progress, **metrics, "checkpoint_sha256": record["sha256"]})
                 train_numerator = train_units = 0
+                train_coverage.clear()
             if step == opts["steps"]:
                 break
     return record

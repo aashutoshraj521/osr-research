@@ -7,14 +7,14 @@ import random
 
 import numpy as np
 from PIL import Image, ImageOps
-import pyarrow.parquet as pq
 import torch
+import pyarrow.parquet as pq
 from torch.utils.data import DataLoader, Dataset
 from torchvision.transforms import functional as TF
 
 from ablation import fit, letterbox
 from standard_vit.repro import seed
-from storage import unpack_mask
+from storage import reconstruct_native_mask, unpack_mask
 
 
 def bucket_for(size, buckets):
@@ -32,61 +32,161 @@ def aligned_mask(mask, size, target, *, flip=False):
     return torch.from_numpy(canvas[:, ::-1].copy() if flip else canvas)
 
 
-def diagnostic_masks(manifest, rows):
-    selected = {row.instance_id for row in rows}
-    columns = (
-        "instance_id", "mask_packed", "mask_height", "mask_width", "mask_bit_order",
-        "mask_encoding_version", "mask_packed_sha256", "foreground_pixel_count",
-        "crop_x0", "crop_y0", "crop_w", "crop_h", "pad_left", "pad_top",
-        "orig_width", "orig_height",
-    )
-    records = {}
-    with pq.ParquetFile(manifest) as table:
-        if not set(columns) <= set(table.schema_arrow.names):
-            return records
-        for batch in table.iter_batches(columns=columns, batch_size=512):
-            use = [i for i, iid in enumerate(batch.column("instance_id").to_pylist()) if iid in selected]
-            if use:
-                for record in batch.take(use).to_pylist():
-                    if record["mask_packed"] is not None:
-                        records[record["instance_id"]] = record
-    return records
+MASK_COLUMNS = (
+    "instance_id", "mask_packed", "mask_height", "mask_width", "mask_bit_order",
+    "mask_encoding_version", "mask_packed_sha256", "foreground_pixel_count",
+    "crop_x0", "crop_y0", "crop_w", "crop_h", "pad_left", "pad_top", "orig_width", "orig_height",
+)
+MASK_BATCH_ROWS = 32
+MASK_CACHE_BYTES = 32 * 1024 ** 2
 
 
-def native_diagnostic_mask(record, condition, size):
-    if record is None:
-        return None
-    mask = unpack_mask(
+def oriented_size(path, condition):
+    with Image.open(path) as image:
+        orientation = image.getexif().get(274, 1)
+        if orientation not in range(1, 9):
+            raise ValueError("Image has an invalid EXIF orientation")
+        if condition == "foreground" and orientation != 1:
+            raise ValueError("Stored foreground PNG has an unexpected EXIF orientation")
+        return image.size[::-1] if orientation in (5, 6, 7, 8) else image.size
+
+
+class PackedMaskIndex:
+    """Index row locations, then read packed masks with worker-local Parquet handles."""
+
+    def __init__(self, manifest, rows):
+        self.manifest = manifest
+        selected = {row.instance_id for row in rows}
+        self.locations = {}
+        self.file = self.cached_table = self.cached_group = None
+        with pq.ParquetFile(manifest) as table:
+            self.missing_columns = sorted(set(MASK_COLUMNS) - set(table.schema_arrow.names))
+            if self.missing_columns:
+                return
+            for group in range(table.num_row_groups):
+                ids = table.read_row_group(group, columns=["instance_id"]).column("instance_id").to_pylist()
+                for offset, iid in enumerate(ids):
+                    if iid in selected:
+                        if iid in self.locations:
+                            raise ValueError(f"Duplicate packed mask record for {iid}")
+                        self.locations[iid] = (group, offset)
+
+    def __getstate__(self):
+        return dict(self.__dict__, file=None, cached_table=None, cached_group=None)
+
+    def close(self):
+        if self.file is not None:
+            self.file.close()
+        self.file = self.cached_table = self.cached_group = None
+
+    def get(self, instance_id):
+        location = self.locations.get(instance_id)
+        if location is None:
+            return None
+        if self.file is None:
+            self.file = pq.ParquetFile(self.manifest)
+        group, offset = location
+        if group != self.cached_group:
+            self.cached_group, self.cached_table = None, None
+            meta = self.file.metadata.row_group(group)
+            projected_bytes = sum(
+                meta.column(i).total_uncompressed_size for i in range(meta.num_columns)
+                if meta.column(i).path_in_schema in MASK_COLUMNS
+            )
+            if projected_bytes <= MASK_CACHE_BYTES:
+                table = self.file.read_row_group(group, columns=list(MASK_COLUMNS))
+                if table.nbytes <= MASK_CACHE_BYTES:
+                    self.cached_group, self.cached_table = group, table
+                return table.slice(offset, 1).to_pylist()[0]
+        if self.cached_group == group:
+            return self.cached_table.slice(offset, 1).to_pylist()[0]
+        for batch in self.file.iter_batches(
+            row_groups=[group], columns=list(MASK_COLUMNS), batch_size=MASK_BATCH_ROWS,
+        ):
+            if offset < batch.num_rows:
+                return batch.slice(offset, 1).to_pylist()[0]
+            offset -= batch.num_rows
+        raise ValueError(f"Missing indexed Parquet row for {instance_id}")
+
+    def audit(self, rows):
+        """Verify selected records sequentially and report affected source/instance IDs."""
+        by_id = {row.instance_id: row for row in rows}
+        errors = []
+        groups = defaultdict(dict)
+        for iid, (group, offset) in self.locations.items():
+            groups[group][offset] = iid
+
+        def failure(iid, reason):
+            row = by_id[iid]
+            errors.append({"instance_id": iid, "source_image_id": row.source_id, "reason": str(reason)})
+
+        for iid in by_id.keys() - self.locations.keys():
+            failure(iid, f"Missing mask columns {self.missing_columns}" if self.missing_columns
+                    else "Missing packed mask record")
+        with pq.ParquetFile(self.manifest) as table:
+            for group, positions in groups.items():
+                offset = 0
+                for batch in table.iter_batches(
+                    row_groups=[group], columns=list(MASK_COLUMNS), batch_size=MASK_BATCH_ROWS,
+                ):
+                    for local in range(batch.num_rows):
+                        iid = positions.get(offset + local)
+                        if iid is None:
+                            continue
+                        row = by_id[iid]
+                        try:
+                            record = batch.slice(local, 1).to_pylist()[0]
+                            mask = unpack_record(record)
+                            original = oriented_size(row.original, "original")
+                            foreground = oriented_size(row.foreground, "foreground")
+                            map_native_mask(record, mask, "original", original)
+                            map_native_mask(record, mask, "foreground", foreground)
+                        except (ValueError, OSError, TypeError) as error:
+                            failure(iid, error)
+                    offset += batch.num_rows
+        return {"checked_instances": len(rows), "invalid_instances": len(errors),
+                "errors": sorted(errors, key=lambda error: error["instance_id"])}
+
+
+def unpack_record(record):
+    if record["mask_packed"] is None or not record["mask_packed_sha256"] or not record["foreground_pixel_count"]:
+        raise ValueError("Missing packed mask, SHA-256 or positive foreground pixel count")
+    return unpack_mask(
         record["mask_packed"], record["mask_height"], record["mask_width"],
         bit_order=record["mask_bit_order"], encoding_version=record["mask_encoding_version"],
         expected_sha256=record["mask_packed_sha256"], expected_fg_count=record["foreground_pixel_count"],
     )
+
+
+def map_native_mask(record, mask, condition, size):
     if condition == "original":
-        w, h = record["crop_w"], record["crop_h"]
-        x, y = record["crop_x0"], record["crop_y0"]
-        left, top = record["pad_left"], record["pad_top"]
-        if size != (record["orig_width"], record["orig_height"]) or not (
-            0 <= x < x + w <= size[0] and 0 <= y < y + h <= size[1]
-            and 0 <= left < left + w <= mask.shape[1] and 0 <= top < top + h <= mask.shape[0]
-        ):
-            raise ValueError("Stored foreground mask geometry does not match source image")
-        source = np.zeros(size[::-1], dtype=bool)
-        source[y:y + h, x:x + w] = mask[top:top + h, left:left + w]
-        return source
+        if size != (record["orig_width"], record["orig_height"]):
+            raise ValueError("Stored source dimensions differ from EXIF-transposed image dimensions")
+        return reconstruct_native_mask(
+            mask, size[1], size[0], record["crop_y0"], record["crop_x0"],
+            record["crop_h"], record["crop_w"], record["pad_top"], record["pad_left"],
+        )
     if mask.shape != size[::-1]:
         raise ValueError("Stored foreground mask geometry does not match foreground image")
     return mask
 
 
+def native_diagnostic_mask(record, condition, size):
+    if record is None or record["mask_packed"] is None:
+        return None
+    return map_native_mask(record, unpack_record(record), condition, size)
+
+
 class BucketDataset(Dataset):
     def __init__(self, samples, partitions, condition, settings, *, training=False, masks=None, images=None,
-                 seed_run=""):
+                 seed_run="", require_masks=False):
         self.rows = [row for row in samples if row.partition in partitions]
         self.condition = condition
         self.settings = settings
         self.training = training
         self.seed_run = seed_run
         self.masks = masks
+        self.require_masks = require_masks
         self.epoch = 0
         self.paths = [getattr(row, condition) if images is None else images[row.instance_id] for row in self.rows]
         self.shapes = []
@@ -97,9 +197,7 @@ class BucketDataset(Dataset):
                 if len(buckets) == 1:
                     cache[path] = buckets[0]
                 else:
-                    with Image.open(path) as image:
-                        size = image.size[::-1] if image.getexif().get(274) in (5, 6, 7, 8) else image.size
-                    cache[path] = bucket_for(size, buckets)
+                    cache[path] = bucket_for(oriented_size(path, condition), buckets)
             self.shapes.append(cache[path])
 
     def __len__(self):
@@ -110,6 +208,8 @@ class BucketDataset(Dataset):
         height, width = self.shapes[index]
         target = width, height
         with Image.open(self.paths[index]) as image:
+            if self.masks is not None and self.condition == "foreground" and image.getexif().get(274, 1) != 1:
+                raise ValueError(f"Unexpected EXIF orientation for foreground instance {row.instance_id}")
             image = ImageOps.exif_transpose(image).convert("RGB")
         flip = self.training and random.Random(seed(
             "convnextv2_flip", source=row.source_id, instance=row.instance_id,
@@ -130,10 +230,16 @@ class BucketDataset(Dataset):
             "condition": self.condition, "difficulty": row.difficulty, "label": row.label,
         }
         if self.masks is not None:
-            mask = native_diagnostic_mask(self.masks.get(row.instance_id), self.condition, image.size)
+            try:
+                mask = native_diagnostic_mask(self.masks.get(row.instance_id), self.condition, image.size)
+                if mask is None and self.require_masks:
+                    raise ValueError("Missing required packed target-instance mask")
+            except (ValueError, OSError, TypeError) as error:
+                raise ValueError(f"Mask for {row.instance_id} (source {row.source_id}): {error}") from error
             sample["has_segment"] = mask is not None
-            sample["segment"] = (aligned_mask(mask, image.size, target, flip=flip) if mask is not None
-                                 else torch.zeros((height, width), dtype=torch.bool))
+            aligned = (aligned_mask(mask, image.size, target, flip=flip) if mask is not None
+                       else torch.zeros((height, width), dtype=torch.bool))
+            sample["foreground_mask"] = aligned[None] & sample["valid"]
         return sample
 
     def summary(self):

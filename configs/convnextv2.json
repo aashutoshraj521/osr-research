@@ -1,7 +1,13 @@
 {
   "seed": 42,
   "model": "convnextv2_base",
-  "fcmae": {"mask_ratio": 0.60, "norm_pix_loss": true},
+  "fcmae": {
+    "mask_ratio": 0.60,
+    "norm_pix_loss": true,
+    "reconstruction_loss": "foreground_weighted",
+    "background_weight": 0.0,
+    "target_normalization": "foreground"
+  },
   "input": {
     "buckets": [[224, 224]],
     "resampling": "bicubic",

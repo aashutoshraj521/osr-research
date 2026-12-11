@@ -25,7 +25,7 @@ from storage import decode, unpack_mask
 from .config import read_json
 
 
-def read_study(path):
+def read_study(path, *, include_training_geometry=True):
     path = Path(path).resolve()
     spec = read_json(path)
     fields = {"bbox_root", "foreground_root", "class_split", "cohort", "sampling", "selection_condition"}
@@ -55,7 +55,8 @@ def read_study(path):
     exposure["verified_image_paths"] = verify_paired_images(samples)
     exposure["multi_label_sources"] = len(audit["multi_label_annotations"])
     exposure["multi_label_selected_sources"] = len(audit["conflicting_cohort_labels"])
-    exposure["training_geometry"] = training_geometry(manifest, samples)
+    if include_training_geometry:
+        exposure["training_geometry"] = training_geometry(manifest, samples)
     return samples, classes, manifest, identity, exposure
 
 

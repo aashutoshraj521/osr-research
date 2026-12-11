@@ -1,17 +1,19 @@
 """Run the two ConvNeXt V2-Base profiles through shared OSR data and metrics."""
 
 import argparse
+from contextlib import ExitStack
 import csv
 import json
 from pathlib import Path
+import time
 
-from dinov3.data import read_study
+from dinov3.data import read_study, training_geometry
 from dinov3.trainer import select_device
 from standard_vit.data import PARTITIONS, rooted
 from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
 
-from .config import DEFAULT, PROFILES, load_config, require_budget
-from .data import BucketDataset, diagnostic_masks
+from .config import DEFAULT, PROFILES, load_config, loss_settings, require_budget
+from .data import BucketDataset, PackedMaskIndex
 from .diagnostics import reconstruct
 from .evaluate import evaluate, extract_features, load_model
 from .trainer import fit
@@ -52,6 +54,21 @@ def bind_pair(directory, base):
             write_json(contract, identity)
 
 
+def checked_mask_index(manifest, rows, root):
+    start = time.perf_counter()
+    masks = PackedMaskIndex(manifest, rows)
+    audit = masks.audit(rows)
+    audit["seconds"] = time.perf_counter() - start
+    audit_path = root / "mask-audit.json"
+    write_json(audit_path, audit)
+    if audit["invalid_instances"]:
+        raise ValueError(f"{audit['invalid_instances']} invalid or missing target-instance masks. "
+                         f"See {audit_path}. Resolve the shared reviewed cohort before either profile trains.")
+    report({"mask_audit": str(audit_path), "checked_instances": audit["checked_instances"],
+            "mask_audit_seconds": audit["seconds"]})
+    return masks
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -86,7 +103,7 @@ def main(argv=None):
     action = args.action
     config = load_config(args.config)
     if action == "validate-config":
-        report({"model": config["model"], "config_sha256": json_digest(config)})
+        report({"model": config["model"], "config_sha256": json_digest(config), **loss_settings(config)})
         return
     if action in TRAINING:
         require_budget(config, action)
@@ -111,17 +128,29 @@ def main(argv=None):
     device = select_device(args.device)
     condition = PROFILES[args.profile]
     root = args.run_dir / args.profile
-    with exclusive_writer(root / "writer.lock"):
-        samples, classes, manifest, data, exposure = read_study(args.data)
+    with exclusive_writer(root / "writer.lock"), ExitStack() as resources:
+        samples, classes, manifest, data, exposure = read_study(args.data, include_training_geometry=False)
         base = {
             "profile": args.profile, "condition": condition, "recipe": config,
             "config_sha256": json_digest(config), "data": data, "class_to_index": classes.classes,
         }
-        bind_pair(args.run_dir, base)
         settings = config["input"]
+        weighted = loss_settings(config)["reconstruction_loss"] == "foreground_weighted"
+        require_masks = weighted and action in {"pretrain", "reconstruct"}
+        masks = None
+        if require_masks:
+            partitions = {"known_train", "known_validation"} if action == "pretrain" else {args.partition}
+            eligible = [row for row in samples if row.partition in partitions]
+            masks = checked_mask_index(manifest, eligible, root)
+            resources.callback(masks.close)
+        bind_pair(args.run_dir, base)
         if action in TRAINING:
-            train = BucketDataset(samples, {"known_train"}, condition, settings, training=True)
-            validation = BucketDataset(samples, {"known_validation"}, data["selection_condition"], settings)
+            if require_masks:
+                exposure["training_geometry"] = training_geometry(manifest, samples)
+            train = BucketDataset(samples, {"known_train"}, condition, settings, training=True,
+                                  masks=masks, require_masks=require_masks)
+            validation = BucketDataset(samples, {"known_validation"}, data["selection_condition"], settings,
+                                       masks=masks, require_masks=require_masks)
             report({**base, "exposure": exposure, "training": train.summary(), "validation": validation.summary()})
             fit(train, validation, root, base, action, device, resume=args.resume, scratch=scratch, report=report)
             return
@@ -147,8 +176,10 @@ def main(argv=None):
             extract_features(model, dataset, base, device, stage, args.output, metadata)
         else:
             rows = [row for row in samples if row.partition == args.partition]
-            masks = diagnostic_masks(manifest, rows)
-            dataset = BucketDataset(rows, {args.partition}, chosen, settings, masks=masks)
+            if masks is None:
+                masks = PackedMaskIndex(manifest, rows)
+                resources.callback(masks.close)
+            dataset = BucketDataset(rows, {args.partition}, chosen, settings, masks=masks, require_masks=require_masks)
             metrics = reconstruct(model, dataset, base, device, grid_dir=args.grid_dir, grids=args.grids)
             write_json(args.output, {**provenance, "partition": args.partition, **metrics})
         report({"profile": args.profile, "checkpoint_sha256": checkpoint["sha256"], "output": str(args.output)})
