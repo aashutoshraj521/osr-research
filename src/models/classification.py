@@ -1,13 +1,14 @@
-"""Explicit classification interface for the five recognition backbones."""
+"""Explicit classification interface for the recognition backbones."""
 
 from .convnextv2 import CONVNEXTV2_MODEL_ID, build_convnextv2_base
 from .dinov3 import DinoLinearClassifier, build_dinov3
 from .hiera import HIERA_MODEL_ID, build_hiera_base_224
 from .resnet50 import RESNET50_MODEL_ID, build_resnet50
+from .siglip2 import SIGLIP2_MODEL_ID, build_siglip2
 
 
 def build_classifier(model_id, num_classes, **options):
-    """Construct a scratch classifier. DINOv3 builds a frozen backbone and trainable probe."""
+    """Construct the requested classifier with its architecture-specific options."""
     if model_id == "vit_base_patch16_224":
         from standard_vit.model import build_model
 
@@ -18,6 +19,7 @@ def build_classifier(model_id, num_classes, **options):
         HIERA_MODEL_ID: build_hiera_base_224,
         CONVNEXTV2_MODEL_ID: build_convnextv2_base,
         RESNET50_MODEL_ID: build_resnet50,
+        SIGLIP2_MODEL_ID: build_siglip2,
     }
     if model_id not in builders:
         raise ValueError(f"Unknown recognition classifier: {model_id}")

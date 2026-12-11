@@ -1,0 +1,66 @@
+"""Fixed-grid SigLIP 2 image tower and known-class image-text classifier."""
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+SIGLIP2_MODEL_ID = "siglip2_base_patch16_224"
+
+
+class Siglip2Classifier(nn.Module):
+    def __init__(self, vision, text_embeddings, logit_scale, logit_bias):
+        super().__init__()
+        self.vision = vision.requires_grad_(True)
+        self.num_features = vision.config.hidden_size
+        self.input_size = vision.config.image_size
+        self.num_classes = len(text_embeddings)
+        if (text_embeddings.ndim != 2 or text_embeddings.shape != (self.num_classes, self.num_features)
+                or self.num_classes < 2 or not text_embeddings.isfinite().all()
+                or not torch.allclose(text_embeddings.float().norm(dim=-1),
+                                      text_embeddings.new_ones(self.num_classes, dtype=torch.float32),
+                                      atol=1e-6, rtol=1e-6)):
+            raise ValueError("Expected unit text embeddings in contiguous known-class order")
+        self.register_buffer("text_embeddings", text_embeddings.detach().float().clone(), persistent=False)
+        self.logit_scale = nn.Parameter(logit_scale.detach().float().clone())
+        self.logit_bias = nn.Parameter(logit_bias.detach().float().clone())
+
+    def forward_features(self, images):
+        if images.ndim != 4 or tuple(images.shape[1:]) != (3, self.input_size, self.input_size):
+            raise ValueError(f"SigLIP 2 requires RGB tensors at fixed {self.input_size} x {self.input_size}")
+        return self.vision(pixel_values=images, interpolate_pos_encoding=False).pooler_output
+
+    def matching(self, pooled):
+        with torch.autocast(pooled.device.type, enabled=False):
+            alignment = F.normalize(pooled.float(), dim=-1)
+            cosine = alignment @ self.text_embeddings.float().T
+            scale = self.logit_scale.float().exp()
+            logits = cosine * scale + self.logit_bias.float()
+        if not (torch.isfinite(scale) & (scale > 0)).all() or not logits.isfinite().all():
+            raise FloatingPointError("SigLIP 2 similarity scale or logits are outside the finite FP32 range")
+        return logits, cosine, alignment
+
+    def forward_with_features(self, images):
+        pooled = self.forward_features(images)
+        return self.matching(pooled)[0], pooled.float()
+
+    def forward(self, images):
+        return self.forward_with_features(images)[0]
+
+
+def build_siglip2(num_classes, *, vision, text_embeddings, logit_scale, logit_bias):
+    if len(text_embeddings) != num_classes:
+        raise ValueError("SigLIP 2 class count must match its ordered text cache")
+    return Siglip2Classifier(vision, text_embeddings, logit_scale, logit_bias)
+
+
+def class_aware_loss(logits, labels):
+    """Return mean BCE and positive/negative means over their own pair counts."""
+    if labels.dtype != torch.long or labels.shape != (len(logits),):
+        raise ValueError("Require one integer known-class index per image")
+    targets = F.one_hot(labels, num_classes=logits.shape[1]).bool()
+    terms = F.binary_cross_entropy_with_logits(logits.float(), targets.float(), reduction="none")
+    # Report each term using its own denominator and keep training at the B*K mean.
+    with torch.no_grad():
+        positive = terms.gather(1, labels[:, None]).mean()
+        negative = terms.masked_fill(targets, 0).sum() / (terms.numel() - len(labels))
+    return terms.mean(), positive, negative

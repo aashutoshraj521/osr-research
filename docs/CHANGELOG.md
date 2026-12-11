@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — SigLIP 2 integration and verification
+
+Added the pinned Base/16 recognition model, shared known-class text cache, paired sigmoid fine-tuning, pretrained reference, visual and concept scorers, and native-mask diagnostics. Verified the official weights and one FP16 update, checked exact fixture resumption, and passed the six-family regression suite.
+
 ## 2026-12-11 — SigLIP 2 authorization
 
 Recorded the approved two-profile integration, pretrained reference evaluation and dataset-independent verification scope.

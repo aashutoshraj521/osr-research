@@ -1,0 +1,165 @@
+"""Paired full visual fine-tuning with class-aware sigmoid loss and epoch resume."""
+
+from collections import Counter
+from hashlib import sha256
+from pathlib import Path
+
+import torch
+from timm.optim import param_groups_weight_decay
+
+from convnextv2.data import epoch_groups, loader
+from convnextv2.evaluate import batches_for
+from convnextv2.trainer import git_head, learning_rate_multiplier, read_checkpoint, save_checkpoint
+from dinov3.trainer import environment
+from models.siglip2 import class_aware_loss
+from resnet50.trainer import amp_precision
+from standard_vit.repro import bind_initialization, capture_rng, digest, initialize_rng, restore_rng, seed
+
+CHECKPOINT_FORMAT = "osr-siglip2-v1"
+LOSS_KEYS = ("loss", "positive_pair_mean", "negative_pair_mean")
+
+
+def update(model, batches, optimizer, scaler, device, dtype, clip):
+    count = sum(len(batch["image"]) for batch in batches)
+    for _ in range(16):
+        optimizer.zero_grad(set_to_none=True)
+        totals = [0., 0., 0.]
+        for batch in batches:
+            images, labels = batch["image"].to(device), batch["label"].to(device)
+            with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
+                logits = model(images)
+            terms = class_aware_loss(logits, labels)
+            scaler.scale(terms[0] * (len(images) / count)).backward()
+            for i, value in enumerate(terms):
+                totals[i] += float(value.detach()) * len(images)
+        scaler.unscale_(optimizer)
+        norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip, error_if_nonfinite=not scaler.is_enabled())
+        if not norm.isfinite():
+            scaler.update(new_scale=scaler.get_scale() * 0.5)
+            continue
+        scaler.step(optimizer)
+        scaler.update()
+        return dict(zip(LOSS_KEYS, totals, strict=True))
+    raise FloatingPointError("SigLIP 2 exceeded the retry budget for nonfinite FP16 gradients")
+
+
+@torch.inference_mode()
+def validate(model, validation, base, device):
+    model.eval()
+    totals = Counter()
+    for batch in batches_for(validation, base, device):
+        labels = batch["label"].to(device)
+        logits = model(batch["image"].to(device))
+        terms = class_aware_loss(logits, labels)
+        totals.update({name: float(value) * len(labels) for name, value in zip(LOSS_KEYS, terms, strict=True)})
+        totals["correct"] += int((logits.argmax(1) == labels).sum())
+    return {"validation_top1": totals["correct"] / len(validation),
+            **{f"validation_{name}": totals[name] / len(validation) for name in LOSS_KEYS}}
+
+
+def run_provenance(base, device, dtype):
+    sources = sorted(Path(__file__).resolve().parent.glob("*.py"))
+    source_root = sources[0].parents[1]
+    sources.extend(source_root / file for file in (
+        "models/siglip2.py", "models/classification.py", "convnextv2/data.py", "convnextv2/evaluate.py",
+        "convnextv2/trainer.py", "dinov3/data.py", "dinov3/trainer.py", "resnet50/trainer.py",
+        "standard_vit/repro.py", "standard_vit/data.py", "ablation.py",
+    ))
+    observed_environment = environment(device)
+    observed_environment.pop("free_bytes", None)
+    observed_environment["torch_threads"] = torch.get_num_threads()
+    return {
+        "git_commit": git_head(), "code_sha256": sha256("".join(map(digest, sources)).encode()).hexdigest(),
+        "environment": observed_environment, "precision": str(dtype or torch.float32),
+        "initialization_sha256": base["text"]["metadata"]["weights_sha256"],
+        "master_seed": base["recipe"]["seed"], "seed_run": base["seed_run"],
+        "global_seed": seed("training", run=base["seed_run"], stream="global"),
+    }
+
+
+def fit(model, train, validation, root, base, device, *, resume=False, report=print):
+    runtime, training = (base["recipe"][key] for key in ("runtime", "training"))
+    for dataset, partition in ((train, "known_train"), (validation, "known_validation")):
+        if not len(dataset) or any(row.partition != partition or row.label < 0 for row in dataset.rows):
+            raise ValueError(f"Require exclusively labeled {partition} exposures")
+    if resume != (root / "latest.json").is_file():
+        raise ValueError("An existing run requires --resume, and --resume requires latest.json")
+
+    initialize_rng(base["seed_run"], device)
+    model.to(device)
+    dtype = amp_precision(device, runtime["precision"])
+    provenance = run_provenance(base, device, dtype)
+    bind_initialization(root.parent, provenance["initialization_sha256"])
+    effective = runtime["micro_batch_size"] * runtime["accumulation"]
+    updates, dropped = divmod(len(train), effective)
+    if not updates:
+        raise ValueError("Known training sample count is below the effective batch size")
+    schedule = {**training, "steps": updates * training["epochs"],
+                "warmup_steps": updates * training["warmup_epochs"]}
+    optimizer = torch.optim.AdamW(param_groups_weight_decay(model, training["weight_decay"]),
+                                  lr=training["lr"], foreach=False)
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: learning_rate_multiplier(step, schedule))
+    scaler = torch.amp.GradScaler(device.type, enabled=dtype == torch.float16)
+    sampler = torch.Generator()
+    budget = {"effective_batch_size": effective, "updates_per_epoch": updates, "epochs": training["epochs"],
+              "training_samples": len(train), "known_validation_samples": len(validation),
+              "planned_optimizer_steps": schedule["steps"], "dropped_tail_per_epoch": dropped,
+              "planned_sample_exposures": schedule["steps"] * effective}
+    record = best_record = best_metric = None
+    completed = 0
+    if resume:
+        state, record = read_checkpoint(root, base, checkpoint_format=CHECKPOINT_FORMAT)
+        # A documentation-only commit may change Git HEAD without changing the training source.
+        if any(state["provenance"][key] != value for key, value in provenance.items() if key != "git_commit"):
+            raise ValueError("Resume requires the same implementation, environment and initialization")
+        model.load_state_dict(state["model"], strict=True)
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        scaler.load_state_dict(state["scaler"])
+        restore_rng(state["rng"], sampler, device)
+        completed, best_record, best_metric = state["epoch"], state["best_checkpoint"], state["best_metric"]
+        if record["optimizer_steps"] != completed * updates or state["global_step"] != completed * updates:
+            raise ValueError("Stored optimizer progress disagrees with the epoch boundary")
+        del state
+    report({"budget": budget, "provenance": provenance})
+    for epoch in range(completed, training["epochs"]):
+        train.epoch = epoch
+        plan = epoch_groups(train, runtime, epoch, sampler)
+        batches = iter(loader(train, [batch for group in plan for batch in group], runtime, device))
+        totals = Counter()
+        model.train()
+        for group in plan:
+            totals.update(update(model, [next(batches) for _ in group], optimizer, scaler, device,
+                                 dtype, training["clip_grad_norm"]))
+            scheduler.step()
+        metrics = validate(model, validation, base, device)
+        step = (epoch + 1) * updates
+        if best_metric is None or metrics["validation_top1"] > best_metric:
+            best_metric = metrics["validation_top1"]
+            best_record = save_checkpoint(root / "best", base, step, best_record,
+                                          checkpoint_format=CHECKPOINT_FORMAT, model=model.state_dict(),
+                                          epoch=epoch + 1, provenance=provenance)
+        metrics.update({f"train_{key}": totals[key] / (updates * effective) for key in LOSS_KEYS},
+                       sample_exposures=step * effective,
+                       physical_batch_counts=dict(Counter(len(batch) for group in plan for batch in group)),
+                       log_similarity_scale=float(model.logit_scale.detach().item()),
+                       similarity_bias=float(model.logit_bias.detach().item()))
+        record = save_checkpoint(root, base, step, record, checkpoint_format=CHECKPOINT_FORMAT,
+                                 model=model.state_dict(), optimizer=optimizer.state_dict(),
+                                 scheduler=scheduler.state_dict(), scaler=scaler.state_dict(),
+                                 rng=capture_rng(device, sampler), epoch=epoch + 1, global_step=step,
+                                 best_metric=best_metric, best_checkpoint=best_record, metrics=metrics,
+                                 budget=budget, provenance=provenance)
+        report({"epoch": epoch + 1, "global_step": step, **metrics, "checkpoint_sha256": record["sha256"]})
+    return record
+
+
+def restore_best(model, root, base):
+    final, _ = read_checkpoint(root, base, checkpoint_format=CHECKPOINT_FORMAT)
+    if final["epoch"] != base["recipe"]["training"]["epochs"]:
+        raise ValueError("Complete the configured run before evaluating its best checkpoint")
+    best_record = final["best_checkpoint"]
+    del final
+    state, record = read_checkpoint(root / "best", base, checkpoint_format=CHECKPOINT_FORMAT, record=best_record)
+    model.load_state_dict(state["model"], strict=True)
+    return {**record, "epoch": state["epoch"], "provenance": state["provenance"]}

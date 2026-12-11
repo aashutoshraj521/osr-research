@@ -15,6 +15,7 @@ The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 f
 - [Hiera-Base supervised training and verification](docs/models/HIERA.md)
 - [DINOv3 SSL, Gram and linear probe](docs/models/DINOV3.md)
 - [ResNet-50 supervised training](docs/models/RESNET50.md)
+- [SigLIP 2 paired fine-tuning and pretrained evaluation](docs/models/SIGLIP2.md)
 
 ## Running the pipeline
 
