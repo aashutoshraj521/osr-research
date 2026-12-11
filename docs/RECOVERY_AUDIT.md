@@ -127,3 +127,11 @@ Fetched main matched clean 793902a, no pending work. No Python writer at startup
 
 ### Phase A regression follow-up
 The initial production template change exposed two failures in 52 tests. A premature verified inventory path broke pre-inventory use and fixed XML counts can conflict with small fixture configs. Leave the path null and supply counts only in the external final config. Enforce them in production preflight. A 52-test rerun passed, followed by 54/54 in 105.703 s with gate tests. The first real smoke read exposed split versus source_split in the new helper. Corrected the helper and its fixture, then verified both focused tests and seven instances across five sources. No recovered artifacts changed. FileStandardInfo allocation figures in PRE_DATASET_READINESS.md supersede earlier logical-length estimates.
+
+## 10 December 2026 · Standard ViT worktree recovery
+
+The canonical feature worktree started at `25e66d3`, even with the fetched remote branch. It held eight modified and six untracked files. The draft already exposed a CLI, synthetic paired training, evaluation, basic CLS analysis, mask diagnostics and trial summaries. Rerunning its focused suite passed 13 tests in 2.887 s. Main was at `c6541b7` with a separate Hiera commit and overlapping status and changelog files.
+
+Recovered gaps included a forgeable dataset receipt and weak resource shape check, no approval binding or standalone readiness command, target-condition recalibration by default, validation-fitted proximity, no paired stability or resource timing command, and incomplete lifecycle reporting. These are gaps in the recovered draft. They do not invalidate the prior full-size smoke or epoch recovery measurements.
+
+The active train JPEG transfer had 5,226 of 70,524 verified pieces and 10,959,716,352 recorded bytes of 147,897,477,120. The partial length was 10,959,716,352 bytes and the writer lock was unavailable for exclusive read. D: reported 968,833,433,600 free bytes. Acquisition and preprocessing controls were left untouched.

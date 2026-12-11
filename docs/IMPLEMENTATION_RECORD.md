@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.6  \|  11 December 2026  \|  Preprocessing specification v1.2 and recognition implementations
+Version 1.7  \|  11 December 2026  \|  Preprocessing specification v1.2 and recognition implementations
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -23,7 +23,7 @@ Purpose: authoritative, cumulative implementation instructions for the clean OSR
 
 This is the canonical versioned decision record. Each adopted change replaces the active rule and is recorded with date, version and source. Keep the latest copy in the clean project alongside the pinned configuration and source-code provenance. Do not interpret exploratory options in the validation archive as active settings.
 
-Scope ends at native-resolution foreground dataset construction. The reproducibility policy also governs training.
+Sections 01–08 specify native-resolution dataset construction and reproducibility. Subsequent sections record adopted recognition implementation decisions.
 
 ## 02 / Runtime and dataset ingestion
 
@@ -432,6 +432,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.7 / 2026-12-11 | Integrated the previously approved standard ViT-B/16 recognition specification in §12. Preprocessing stays at v1.2 and the metadata schema at 1.2.0. |
 | 1.6 / 2026-12-11 | Record the Architecture 04 audit and approved foreground-weighted FCMAE in §10.1. |
 | 1.5 / 2026-12-10 | Record the approved scratch TorchVision ResNet-50 V1.5 implementation in §11. |
 | 1.4 / 2026-12-10 | Record the approved ConvNeXt V2-Base and FCMAE implementation in §10. Preprocessing remains at v1.2 and Arrow schema at 1.2.0. |
@@ -509,3 +510,11 @@ The original and foreground profiles use the shared canonical paired exposure li
 The supervised objective is plain known-class cross-entropy. The reference configuration uses 90 epochs, SGD momentum 0.9, weight decay 0.0001, five warmup epochs and cosine decay with a reference learning rate of 0.1 at effective batch size 256. Optional linear scaling uses effective batch size on one device. Warmup and cosine advance on successful optimizer updates. The effective update groups contain the same number of exposures in each profile. BatchNorm calculates statistics in the physical batches, whose sizes are logged. The shared known-validation top-1 selects the earliest checkpoint in a tie. Epoch-boundary resume restores parameters, buffers, optimizer, scheduler, scaler, RNG and progress from verified rotating checkpoints. [Recipe](../configs/resnet50.json) · [Training implementation](../src/resnet50/trainer.py)
 
 Cross-evaluation uses MLS and negative energy from a single logits pass per partition. Threshold calibration uses known validation in the training image condition at 95% known acceptance. Test-swept AUROC, OSCR and TNR at 95% known TPR are reported separately. Parquet exports carry checkpoint and manifest digests, class and cohort identities, preprocessing, partition, seed, raw logits and pooled embeddings. Synthetic checks exercised the square and rectangular paths, raw logits parity, intermediate shapes, gradient-based attribution compatibility, SGD, paired initialization, BatchNorm restore, all four cross-evaluations and known-training export. [PowerShell commands](models/RESNET50.md) · [Measured verification](PROJECT_STATUS.md#standard-resnet-50-v15-2026-12-10)
+
+## 12 / Standard ViT-B/16 architecture and initialization
+
+Instantiate timm 1.0.31 `vit_base_patch16_224` with `pretrained=False` and one output per approved known class. The fixed reference grid accepts RGB 224 × 224 and projects 16 × 16 patches in row-major order. The standard model prepends one trainable CLS token, adds learned absolute positions once, applies 12 encoder blocks at width 768 with 12 attention heads and a GELU MLP at width 3,072, and uses final layer normalization and the CLS representation for classification.
+
+Train all parameters end to end with hard-label multiclass cross-entropy on logits from one ordinary forward pass per micro-batch. Use the exact same randomly initialized state file and SHA-256 for the original and foreground conditions within each trial. Derive initialization from master seed 42 and the trial identifier using seed derivation v1. The paired initialization and representative updates across the encoder were verified with generated RGB inputs. The [approved plan](EXPERIMENT_PLAN.md) defines the experimental conditions. The [verification report](STANDARD_VIT_VERIFICATION_REPORT.md) contains the measured architecture evidence.
+
+Use Maximum Logit Score as the primary knownness score. Secondary MSP and energy knownness use the same checkpoints and logits. Calibration fits on known validation images of the checkpoint's training condition and transfers the threshold to either input condition. Checkpoint selection uses known validation top-1 under the shared selection protocol. Both conditions restore the same verified initial tensors, share paired sampler and flip RNG streams and checkpoint at epoch boundaries. The read-only feature adapter returns the final normalized CLS vector immediately before the head. See the [verification report](STANDARD_VIT_VERIFICATION_REPORT.md) for measured software checks.

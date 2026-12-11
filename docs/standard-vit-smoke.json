@@ -1,0 +1,164 @@
+{
+  "verification": "synthetic RGB only",
+  "weights": {
+    "model": "vit_base_patch16_224",
+    "timm": "1.0.31",
+    "torch": "2.10.0+cu128",
+    "strategy": "scratch",
+    "pretrained_sha256": null,
+    "known": [
+      "synthetic-a",
+      "synthetic-b",
+      "synthetic-c"
+    ],
+    "trial": 0,
+    "seed": 1299560015
+  },
+  "initial_sha256": "136d61deb0d0f4b2e8448a6e5d8a92503b6c47b044bc391b25070eb8d916c8b5",
+  "paired_tensor_sha256": "756b2eb89aa28524afcee045944eb2b88ccd44a80cde2e314d5300f1696a8015",
+  "shapes": {
+    "input": [
+      2,
+      3,
+      224,
+      224
+    ],
+    "logits": [
+      2,
+      3
+    ],
+    "patch_projection": [
+      2,
+      768,
+      14,
+      14
+    ],
+    "patches": [
+      2,
+      196,
+      768
+    ],
+    "positioned": [
+      2,
+      197,
+      768
+    ],
+    "block_00": [
+      2,
+      197,
+      768
+    ],
+    "block_01": [
+      2,
+      197,
+      768
+    ],
+    "block_02": [
+      2,
+      197,
+      768
+    ],
+    "block_03": [
+      2,
+      197,
+      768
+    ],
+    "block_04": [
+      2,
+      197,
+      768
+    ],
+    "block_05": [
+      2,
+      197,
+      768
+    ],
+    "block_06": [
+      2,
+      197,
+      768
+    ],
+    "block_07": [
+      2,
+      197,
+      768
+    ],
+    "block_08": [
+      2,
+      197,
+      768
+    ],
+    "block_09": [
+      2,
+      197,
+      768
+    ],
+    "block_10": [
+      2,
+      197,
+      768
+    ],
+    "block_11": [
+      2,
+      197,
+      768
+    ],
+    "normalized": [
+      2,
+      197,
+      768
+    ],
+    "cls_pool": [
+      2,
+      768
+    ]
+  },
+  "parameters": {
+    "total": 85800963,
+    "trainable": 85800963,
+    "frozen": 0,
+    "position": 151296,
+    "head": 2307
+  },
+  "loss": 0.884765625,
+  "gradient_l2": {
+    "patch": 8.055365562438965,
+    "position": 0.35576972365379333,
+    "cls": 0.35281404852867126,
+    "block_0": 6.490975856781006,
+    "block_5": 2.065385341644287,
+    "block_11": 1.2012877464294434,
+    "head": 6.3863348960876465,
+    "normalization": 0.12349969148635864
+  },
+  "maximum_parameter_change": {
+    "patch": 0.0010003596544265747,
+    "position": 0.0010007992386817932,
+    "cls": 0.0009999996982514858,
+    "block_0": 0.001000925898551941,
+    "block_5": 0.0010009407997131348,
+    "block_11": 0.001000910997390747,
+    "head": 0.001000925898551941,
+    "normalization": 0.0010100007057189941
+  },
+  "precision": "bf16",
+  "device": "cuda",
+  "gpu": "NVIDIA RTX 4000 Ada Generation",
+  "python": "3.12.10",
+  "cuda": "12.8",
+  "packages": {
+    "torch": "2.10.0+cu128",
+    "torchvision": "0.25.0+cu128",
+    "timm": "1.0.31"
+  },
+  "peak_cuda_bytes": 1844385792,
+  "forward_allocation_delta_bytes": 358172672,
+  "optimizer_tensor_bytes": 686408312,
+  "forward_seconds": 0.591072000002896,
+  "backward_seconds": 0.1708437999986927,
+  "update_seconds": 0.17096640000090702,
+  "synthetic_images_per_second": 2.143893409044196,
+  "optimizer_updates_per_second": 1.071946704522098,
+  "loader_seconds": 0.013314800002262928,
+  "synthetic_loader_images_per_second": 150.20879019287472
+}

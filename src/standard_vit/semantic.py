@@ -1,0 +1,327 @@
+"""CLS feature analysis and native-mask diagnostics for frozen checkpoints."""
+
+import random
+from collections import defaultdict
+
+import torch
+import numpy as np
+from PIL import Image
+from torch.nn import functional as F
+
+from ablation import composite, letterbox, matched
+from storage import decode, load_final_sample, reconstruct_native_mask
+from .data import InputTransform
+from .model import cls_features
+from .metrics import knownness
+from .repro import seed
+
+
+def difficulty_subsets(rows):
+    categories = sorted({row["difficulty"] for row in rows
+                         if row["partition"] == "unknown_test" and row["difficulty"]})
+    known = [row for row in rows if row["partition"] == "known_test"]
+    return {category: known + [row for row in rows if row["partition"] == "unknown_test"
+                               and row["difficulty"] == category] for category in categories}
+
+
+def class_geometry(features, labels):
+    if len(features) == 0 or len(features) != len(labels) or (labels < 0).any():
+        raise ValueError("Class geometry requires aligned known features")
+    means, compactness = [], {}
+    for label in torch.unique(labels):
+        members = features[labels == label]
+        centroid = members.mean(0)
+        means.append(centroid)
+        compactness[str(int(label))] = float((members - centroid).square().sum(-1).mean())
+    return {"within_mean_sq_distance": compactness,
+            "between_mean_distance": float(torch.pdist(torch.stack(means).float()).mean())
+            if len(means) > 1 else None}
+
+
+def retrieval_accuracy(query, gallery, query_labels, gallery_labels, query_groups, gallery_groups, k=1):
+    if (k < 1 or not len(query) or len(gallery) < k
+            or len(query) != len(query_labels) or len(query) != len(query_groups)
+            or len(gallery) != len(gallery_labels) or len(gallery) != len(gallery_groups)):
+        raise ValueError("Retrieval requires aligned data and an available k")
+    groups = {group: index for index, group in enumerate(sorted(set(query_groups) | set(gallery_groups)))}
+    query_ids = torch.tensor([groups[group] for group in query_groups], device=query.device)
+    gallery_ids = torch.tensor([groups[group] for group in gallery_groups], device=query.device)
+    base = F.normalize(gallery.float(), dim=-1)
+    hits = 0
+    for start in range(0, len(query), 128):
+        stop = start + 128
+        allowed = query_ids[start:stop, None] != gallery_ids[None, :]
+        if (allowed.sum(1) < k).any():
+            raise ValueError("Too few gallery examples after excluding same-source exposures")
+        affinity = F.normalize(query[start:stop].float(), dim=-1) @ base.T
+        nearest = affinity.masked_fill(~allowed, -torch.inf).argsort(descending=True, stable=True)[:, :k]
+        hits += int((gallery_labels[nearest] == query_labels[start:stop, None]).any(dim=1).sum())
+    return hits / len(query)
+
+
+def foreground_attribution(attribution, foreground_fraction):
+    if (attribution.shape != foreground_fraction.shape or attribution.ndim < 2
+            or not attribution.isfinite().all() or not foreground_fraction.isfinite().all()
+            or (foreground_fraction < 0).any() or (foreground_fraction > 1).any()):
+        raise ValueError("Expected aligned finite attribution and foreground membership")
+    weights = attribution.abs().flatten(1)
+    totals = weights.sum(-1)
+    return (weights * foreground_fraction.flatten(1)).sum(-1) / totals.masked_fill(totals == 0, torch.nan)
+
+
+def background_probe(rgb, foreground_mask, replacement=None):
+    if (rgb.ndim != 4 or rgb.shape[1] != 3 or rgb.dtype != torch.uint8
+            or foreground_mask.shape != rgb.shape[:1] + rgb.shape[2:] or foreground_mask.dtype != torch.bool):
+        raise ValueError("Expected NCHW uint8 RGB and an aligned NHW Boolean mask")
+    mask = foreground_mask.unsqueeze(1)
+    if replacement is None:
+        return rgb.masked_fill(mask, 0)
+    if replacement.shape != rgb.shape or replacement.dtype != rgb.dtype:
+        raise ValueError("Replacement must match the RGB tensor")
+    return torch.where(mask, rgb, replacement)
+
+
+@torch.inference_mode()
+def extract_features(model, batches, device, checkpoint):
+    model.eval()
+    values, rows = [], []
+    columns = ("instance_id", "source_image_id", "source_split", "wnid", "partition", "condition", "difficulty")
+    for batch in batches:
+        images = batch["image"].to(device)
+        features = cls_features(model, images).float().cpu()
+        if (features.ndim != 2 or features.shape != (len(images), model.embed_dim)
+                or not features.isfinite().all()):
+            raise ValueError("Feature extraction requires finite pre-head CLS embeddings")
+        values.append(features)
+        rows.extend({**{key: batch[key][i] for key in columns}, "label": int(label), "known": label >= 0}
+                    for i, label in enumerate(batch["label"].tolist()))
+    if not values:
+        raise ValueError("Feature extraction requires a nonempty cohort")
+    return {"cls": torch.cat(values), "rows": rows, "checkpoint_sha256": checkpoint,
+            "feature_dimension": model.embed_dim}
+
+
+def feature_report(reference, test, *, projection=None):
+    if any(row["partition"] != "known_train" or not row["known"] for row in reference["rows"]):
+        raise ValueError("Semantic reference fitting requires known training exposures")
+    if any(row["partition"] not in {"known_test", "unknown_test"} for row in test["rows"]):
+        raise ValueError("Semantic queries require final test exposures")
+    if reference["checkpoint_sha256"] != test["checkpoint_sha256"]:
+        raise ValueError("Fit and query features must come from the same checkpoint")
+    gallery_rows, test_rows = reference["rows"], test["rows"]
+    gallery_groups = [row["source_image_id"] for row in gallery_rows]
+    if ({row["instance_id"] for row in gallery_rows} & {row["instance_id"] for row in test_rows}
+            or set(gallery_groups) & {row["source_image_id"] for row in test_rows}):
+        raise ValueError("Semantic reference and query cohorts share instances or source groups")
+    labels = torch.tensor([row["label"] for row in gallery_rows])
+    targets = torch.tensor([row["label"] for row in test_rows])
+    known = targets >= 0
+    gallery = F.normalize(reference["cls"].float(), dim=-1)
+    queries = F.normalize(test["cls"].float(), dim=-1)
+    centres = F.normalize(torch.stack([gallery[labels == label].mean(0) for label in labels.unique()]), dim=-1)
+    nearest = [value for block in queries[~known].split(256) for value in (block @ centres.T).amax(1).tolist()]
+    by_difficulty = defaultdict(list)
+    unknown_rows = [row for row in test_rows if not row["known"]]
+    for row, value in zip(unknown_rows, nearest, strict=True):
+        by_difficulty[row["difficulty"] or "unlabeled"].append(value)
+
+    def describe(values):
+        return {"count": len(values), "mean_cosine": sum(values) / len(values) if values else None}
+
+    query_groups = [row["source_image_id"] for row in test_rows if row["known"]]
+    result = {
+        "normalization": "unit L2 before distances or cosine similarity",
+        "feature_dimension": test["feature_dimension"],
+        "known_class_geometry": class_geometry(queries[known], targets[known]) if known.any() else
+        {"unavailable": "No known test features"},
+        "class_identity_retrieval": {
+            f"hit_at_{k}": retrieval_accuracy(queries[known], gallery, targets[known], labels,
+                                             query_groups, gallery_groups, k=k)
+            for k in (1, 5) if len(gallery) >= k and known.any()
+        },
+        "retrieval_reference": "known_train",
+        "unknown_nearest_centroid_cosine": {"reference": "known_train",
+                                           "all": describe(nearest),
+                                           "by_difficulty": {key: describe(values)
+                                                             for key, values in sorted(by_difficulty.items())}},
+    }
+    if projection == "pca":
+        result["projection"] = pca(gallery, queries, test_rows)
+    return result
+
+
+def pca(reference, queries, rows):
+    if min(reference.shape) < 2:
+        return {"unavailable": "PCA requires at least two reference features and dimensions"}
+    mean = reference.mean(0)
+    centered = reference - mean
+    eigenvalues, eigenvectors = torch.linalg.eigh(centered.T @ centered)
+    variance = eigenvalues.clamp_min(0)
+    if variance.sum() == 0:
+        return {"unavailable": "Known training features have zero variance"}
+    values = (queries - mean) @ eigenvectors[:, -2:].flip(1)
+    return {
+        "method": "pca", "fit_partition": "known_train",
+        "explained_variance_fraction": (variance[-2:].flip(0) / variance.sum()).tolist(),
+        "points": [{"instance_id": row["instance_id"], "wnid": row["wnid"], "coordinates": coords}
+                   for row, coords in zip(rows, values.tolist(), strict=True)],
+    }
+
+
+def representation_stability(original, foreground):
+    columns = ("instance_id", "source_image_id", "source_split", "wnid", "partition", "label", "difficulty")
+
+    def indexed(artifact, condition):
+        if any(row["condition"] != condition for row in artifact["rows"]):
+            raise ValueError("Incorrect input conditions for matched stability")
+        identities = [tuple(row[key] for key in columns) for row in artifact["rows"]]
+        if len(set(identities)) != len(identities):
+            raise ValueError("Duplicate identities in matched stability dataset")
+        return {identity: index for index, identity in enumerate(identities)}
+
+    left, right = indexed(original, "original"), indexed(foreground, "foreground")
+    if (not left or left.keys() != right.keys()
+            or original["checkpoint_sha256"] != foreground["checkpoint_sha256"]
+            or original["feature_dimension"] != foreground["feature_dimension"]):
+        raise ValueError("Stability requires matched inputs from the same checkpoint and feature space")
+    first = F.normalize(original["cls"], dim=-1)
+    second = F.normalize(foreground["cls"][[right[key] for key in left]], dim=-1)
+    cosine = F.cosine_similarity(first, second)
+    l2 = torch.linalg.vector_norm(first - second, dim=1)
+    rows = [{"instance_id": key[0], "source_image_id": key[1], "wnid": key[3],
+             "cosine": float(sim), "l2": float(distance)}
+            for key, sim, distance in zip(left, cosine, l2, strict=True)]
+    return {"count": len(rows), "mean_cosine": float(cosine.mean()), "mean_l2": float(l2.mean()),
+            "normalization": "unit L2", "rows": rows}
+
+
+def select_donors(samples, spec):
+    ids = spec["instance_ids"]
+    swaps = spec.get("swap_donors", {})
+    swap_seed = spec.get("swap_seed")
+    if (not isinstance(ids, list) or not ids or any(not isinstance(i, str) for i in ids)
+            or len(set(ids)) != len(ids) or not isinstance(swaps, dict) or not set(swaps) <= set(ids)
+            or any(not isinstance(donor, str) for donor in swaps.values())
+            or (swap_seed is not None and (type(swap_seed) is not int or swap_seed < 0))):
+        raise ValueError("Use unique diagnostic IDs, valid donor IDs and an optional nonnegative swap seed")
+    known_test = {sample.instance_id: sample for sample in samples if sample.partition == "known_test"}
+    if not set(ids) | set(swaps.values()) <= known_test.keys():
+        raise ValueError("Targets and donors must belong to known test")
+
+    def distinct(target, donor):
+        return target.source_id != donor.source_id and target.source_digest != donor.source_digest
+
+    chosen = dict(swaps)
+    for identity in ids:
+        target = known_test[identity]
+        if identity in chosen:
+            if not distinct(target, known_test[chosen[identity]]):
+                raise ValueError("Background donors must come from a distinct source and source digest")
+        elif swap_seed is not None:
+            # Uniform among distinct sources using a stable representative per source.
+            by_source = {}
+            for donor in sorted(known_test.values(), key=lambda row: row.instance_id):
+                if distinct(target, donor):
+                    by_source.setdefault(donor.source_id, donor.instance_id)
+            if not by_source:
+                raise ValueError("No distinct known-test donor is available")
+            draw = seed("background_swap", source=target.source_id, instance=identity, run=str(swap_seed))
+            chosen[identity] = random.Random(draw).choice(list(by_source.values()))
+    return chosen
+
+
+def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False):
+    """Evaluate native-mask interventions on approved held-out test instances."""
+    import pyarrow.parquet as pq
+
+    ids = spec["instance_ids"]
+    swaps = select_donors(cohort.samples, spec)
+    requested = set(ids) | set(swaps.values())
+    samples = {s.instance_id: s for s in cohort.samples if s.instance_id in requested}
+    records = {}
+    columns = ["instance_id", "mask_packed", "mask_height", "mask_width", "mask_encoding_version",
+               "mask_bit_order", "mask_packed_sha256", "foreground_pixel_count", "canvas_size",
+               "final_image_path", "final_image_sha256", "orig_height", "orig_width", "crop_x0",
+               "crop_y0", "crop_w", "crop_h", "pad_top", "pad_left"]
+    with cohort.manifest.open("rb") as stream:
+        for batch in pq.ParquetFile(stream).iter_batches(columns=columns, batch_size=128):
+            for row in batch.to_pylist():
+                if row["instance_id"] in requested:
+                    records[row["instance_id"]] = row
+            if records.keys() == requested:
+                break
+    if records.keys() != requested:
+        raise ValueError("Diagnostic mask records are missing")
+    transform = InputTransform(recipe)
+    model.eval()
+
+    def original(instance):
+        row = records[instance]
+        foreground, mask, _ = load_final_sample(cohort.foreground_root, record=row)
+        native = reconstruct_native_mask(mask, row["orig_height"], row["orig_width"], row["crop_y0"],
+                                         row["crop_x0"], row["crop_h"], row["crop_w"], row["pad_top"],
+                                         row["pad_left"])
+        rgb, _, _, _ = decode(samples[instance].original.read_bytes())
+        if rgb.shape[:2] != native.shape:
+            raise ValueError("Diagnostic image and reconstructed native mask dimensions differ")
+        return rgb, native, matched(rgb, row, foreground, mask)
+
+    @torch.inference_mode()
+    def represent(rgb):
+        tensor = transform(Image.fromarray(rgb)).unsqueeze(0).to(device)
+        tokens = model.forward_features(tensor)
+        feature = model.forward_head(tokens, pre_logits=True).float()
+        logits = model.forward_head(tokens).float()
+        return F.normalize(feature, dim=-1), int(logits.argmax(-1)), float(knownness(logits).item())
+
+    rows = []
+    for instance in ids:
+        rgb, mask, crop = original(instance)
+        base, prediction, score = represent(rgb)
+        target = samples[instance]
+        views = {"background": composite(np.zeros_like(rgb), mask, rgb),
+                 "foreground": composite(rgb, mask, np.zeros_like(rgb)), "natural_crop": crop}
+        row = {"instance_id": instance, "source_image_id": target.source_id, "wnid": target.wnid,
+               "label": target.label, "original_prediction": prediction, "original_mls": score}
+        if instance in swaps:
+            donor_id = swaps[instance]
+            donor, donor_mask, _ = original(donor_id)
+            donor = composite(np.zeros_like(donor), donor_mask, donor)
+            replacement = np.asarray(Image.fromarray(donor).resize((rgb.shape[1], rgb.shape[0]),
+                                                                    Image.Resampling.BILINEAR))
+            views["swapped"] = composite(rgb, mask, replacement)
+            row.update(donor=donor_id, donor_source_image_id=samples[donor_id].source_id,
+                       donor_source_sha256=samples[donor_id].source_digest)
+        if attribution:
+            normalized = transform(Image.fromarray(rgb)).unsqueeze(0).to(device).requires_grad_()
+            gradient, = torch.autograd.grad(model(normalized)[0, target.label], normalized)
+            aligned = letterbox(mask.astype(np.uint8), (224, 224), resample=Image.Resampling.NEAREST)
+            mass = foreground_attribution(gradient.abs().sum(1),
+                                          torch.as_tensor(aligned, device=device).unsqueeze(0)).item()
+            row["foreground_gradient_mass"] = mass if np.isfinite(mass) else None
+        row["views"] = {}
+        for name, probe in views.items():
+            features, predicted, mls = represent(probe)
+            row["views"][name] = {
+                "prediction": predicted, "mls": mls, "mls_delta": mls - score,
+                "matches_original_prediction": predicted == prediction,
+                "cls_cosine": float(F.cosine_similarity(base, features)),
+                "cls_l2": float(torch.linalg.vector_norm(base - features)),
+            }
+        rows.append(row)
+
+    summary = {}
+    for name in ("background", "foreground", "natural_crop", "swapped"):
+        entries = [(row, row["views"][name]) for row in rows if name in row["views"]]
+        if not entries:
+            summary[name] = {"unavailable": "No eligible configured probes"}
+            continue
+        count = len(entries)
+        accuracy = sum(probe["prediction"] == row["label"] for row, probe in entries) / count
+        original_accuracy = sum(row["original_prediction"] == row["label"] for row, _ in entries) / count
+        summary[name] = {"count": count, "accuracy": accuracy, "accuracy_delta": accuracy - original_accuracy,
+                         "prediction_consistency": sum(p["matches_original_prediction"] for _, p in entries) / count,
+                         **{f"mean_{key}": sum(p[key] for _, p in entries) / count
+                            for key in ("mls_delta", "cls_cosine", "cls_l2")}}
+    return {"rows": rows, "summary": summary, "swap_seed": spec.get("swap_seed"),
+            "attribution": "absolute target-logit input gradient" if attribution else None}

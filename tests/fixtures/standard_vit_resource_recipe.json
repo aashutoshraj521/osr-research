@@ -1,0 +1,35 @@
+{
+  "epochs": 2,
+  "micro_batch_size": 2,
+  "accumulation": 2,
+  "warmup_updates": 1,
+  "workers": 0,
+  "pin_memory": false,
+  "gradient_checkpointing": false,
+  "lr": 0.001,
+  "min_lr": 0.0001,
+  "weight_decay": 0.01,
+  "label_smoothing": 0.0,
+  "drop_path_rate": 0.0,
+  "flip_probability": 0.5,
+  "known_acceptance": 0.95,
+  "energy_temperature": 1.0,
+  "gradient_clip": null,
+  "mean": [
+    0.5,
+    0.5,
+    0.5
+  ],
+  "std": [
+    0.5,
+    0.5,
+    0.5
+  ],
+  "betas": [
+    0.9,
+    0.999
+  ],
+  "precision": "bf16",
+  "resampling": "bilinear",
+  "selection_condition": "original"
+}
