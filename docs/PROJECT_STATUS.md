@@ -1,5 +1,133 @@
 # Project status
 
+## Foreground-aware FCMAE and Architecture 04 audit (2026-12-11)
+
+- **Scope and start state** The researcher authorized a dataset-independent audit and foreground-aware loss for the two existing ConvNeXt V2 profiles. Local and fetched remote `main` matched at `4bf2bcd`, including the newer verified ResNet-50 commit. The working tree was clean.
+- **Completed** Verified the pinned Base encoder, dense masking and one-block decoder. Added foreground-weighted loss and target statistics, packed-mask inspection, fractional-weight accumulation, coverage and diagnostics, and objective-bound checkpoints. The immutable preprocessing parameters and classification inference path are preserved.
+- **Files** [FCMAE math](../src/convnextv2/fcmae.py), [mask loader](../src/convnextv2/data.py), [stage trainer](../src/convnextv2/trainer.py), [diagnostics](../src/convnextv2/diagnostics.py), [tests](../tests/test_convnextv2.py), [recipe](../configs/convnextv2.json), [smoke configuration](../configs/convnextv2.smoke.json) and [Windows runbook](models/CONVNEXTV2.md). The shared cohort reader now exposes a switch so training geometry reporting is optional for the standard FCMAE baseline.
+- **Verification** The final Architecture 04 suite passed 12 tests in 15.313 seconds (exit 0). The repository suite passed 82 tests in 142.150 seconds (exit 0), and the Architecture 04 suite was rerun after retaining the legacy diagnostic JSON fields. Both configs parsed and each subcommand returned help with exit 0. The tests cover analytical pixel weights, zero direct gradients outside scored pixels, independent foreground target statistics, fractional and empty micro-batches, exact same-host resume, EXIF/flip/letterbox alignment, corrupt-mask and identity failures, and a spawned DataLoader worker.
+- **Software corrections** The first architecture test expected PyTorch's GELU class; timm supplies an equivalent wrapper, now checked against the GELU equation. A direct module import exposed Windows DLL ordering with PyArrow loaded before PyTorch. Import order was corrected. The mask reader now explicitly closes main-process Parquet handles so Windows can release temporary metadata files after verification.
+- **CUDA measurements** The full Base check on RTX 4000 Ada used FP16 autocast at 224 × 320. Output was `[1,70,3072]` with 6,124 scored foreground pixels. Direct outside-selection gradient count was zero. Finite, nonzero stem, decoder and mask-token gradients were confirmed. Peak allocation was 1,027,764,736 bytes and peak reservation was 1,075,838,976 bytes. A warmed loss-only forward/backward benchmark averaged 1.814 ms and 3,888,640 incremental peak bytes for the standard loss, and 2.106 ms and 4,517,888 bytes for the foreground loss.
+- **CPU measurements** The sequential preflight audited 13 synthetic instances in 19.29 ms. Repeated loading of eight tiny original images averaged 0.854 ms per image without masks and 1.811 ms with lazy mask lookup, unpacking and alignment. These timings are fixture measurements. Dense encoder and decoder compute covers the full configured grids. Peak production memory, cache behavior and throughput remain pending.
+- **External state** Validation was recorded complete at 6,744,924,160 bytes and 3,217 of 3,217 pieces with SHA-256 `c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0`. The training manifest at 10:37:01 IST recorded 16,194,207,744 of 147,897,477,120 verified bytes and 7,722 of 70,524 pieces. The partial's logical length was 16,208,887,808 bytes, D: had 963,549,691,904 free bytes, and the downloader and its child and lock were present. The observation was read-only.
+- **Limits and pending work** MinkowskiEngine parity and production mask/memory performance remain unverified. Known/unknown split and matched cohort approval, acquisition and preprocessing, preflight on real records, scheduling and hardware budgets, and the two actual training/evaluation runs remain pending. The shared design estimates the preprocessing effect under the approved objective. Assessing the objective itself requires a separately approved ablation.
+- **Next step and stop point** Use the [PowerShell runbook](models/CONVNEXTV2.md) after production inputs and the paired budget are approved. Stopped after synthetic verification with the existing downloader left running.
+- **Git provenance** Implementation checkpoint `4695562b7632b0cf792699308b0572f5bdf725db`. Documentation checkpoint subject “Document foreground-aware FCMAE audit and verification”.
+
+### Verification commands
+
+~~~powershell
+$python = "..\test research\.venv\Scripts\python.exe"
+$env:PYTHONPATH = "src"
+& $python -B -m unittest discover -s tests -p test_convnextv2.py -v
+& $python -B -m unittest discover -s tests -v
+& $python -B scripts/convnextv2.py validate-config
+& $python -B scripts/convnextv2.py validate-config --config configs/convnextv2.smoke.json
+foreach ($action in @("pretrain", "finetune", "evaluate", "features", "reconstruct")) {
+    & $python -B scripts/convnextv2.py $action --help
+}
+git diff --check
+~~~
+
+<details>
+<summary>Synthetic CUDA verification and loss overhead</summary>
+
+~~~powershell
+@'
+import time
+import torch
+from models import build_convnextv2_base
+from convnextv2.fcmae import FCMAE, patchify, reconstruction_loss_terms, spatial_mask, weighted_reconstruction_terms
+torch.set_num_threads(2)
+torch.manual_seed(42)
+device = torch.device('cuda:0')
+model = FCMAE(build_convnextv2_base(2).encoder).to(device).eval()
+images = torch.randn(1, 3, 224, 320, device=device)
+valid = torch.ones_like(images[:, :1], dtype=torch.bool)
+valid[..., :8] = False
+foreground = torch.zeros_like(valid)
+foreground[..., 44:160, 65:210] = True
+with torch.autocast('cuda', dtype=torch.float16):
+    prediction, hidden = model(images, valid=valid)
+foreground_masked = patchify(valid & foreground & spatial_mask(hidden, 32)).repeat_interleave(3, -1)
+prediction.retain_grad()
+value, weight = weighted_reconstruction_terms(
+    images, prediction, hidden, valid, foreground, True,
+    background_weight=0., target_normalization='foreground',
+)
+(value / weight).backward()
+assert torch.isfinite(value) and prediction.grad[foreground_masked].abs().sum() > 0
+assert torch.count_nonzero(prediction.grad[~foreground_masked]) == 0
+for p in (model.encoder.stem[0].weight, model.decoder.conv_dw.weight, model.mask_token):
+    assert torch.isfinite(p.grad).all() and p.grad.abs().sum() > 0
+print(dict(gpu=torch.cuda.get_device_name(), output=list(prediction.shape), weight=int(weight),
+           peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
+           direct_grad_outside_selection=int(torch.count_nonzero(prediction.grad[~foreground_masked]))))
+def measure(weighted):
+    def loss():
+        p = prediction.detach().requires_grad_()
+        if weighted:
+            n, d = weighted_reconstruction_terms(images, p, hidden, valid, foreground, True,
+                                                background_weight=0., target_normalization='foreground')
+        else:
+            n, d = reconstruction_loss_terms(images, p, hidden, valid, True)
+        (n / d).backward()
+    for _ in range(5):
+        loss()
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    start = time.perf_counter()
+    for _ in range(20):
+        loss()
+    torch.cuda.synchronize()
+    return dict(milliseconds=round((time.perf_counter() - start) * 50, 3),
+                incremental_peak=torch.cuda.max_memory_allocated() - base)
+print(dict(standard_loss=measure(False), foreground_loss=measure(True)))
+'@ | & $python -B -
+~~~
+
+</details>
+
+<details>
+<summary>Synthetic CPU mask retrieval timing</summary>
+
+~~~powershell
+$env:PYTHONPATH = "src;tests"
+@'
+import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from convnextv2.data import PackedMaskIndex, BucketDataset
+from convnextv2.config import DEFAULT, load_config
+from dinov3.data import read_study
+from test_dinov3 import fixture
+from test_convnextv2 import with_mask_geometry
+with TemporaryDirectory() as temp:
+    root = Path(temp)
+    data = fixture(root)
+    manifest = root / 'annotations' / 'metadata.parquet'
+    with_mask_geometry(manifest)
+    samples, _, _, _, _ = read_study(data)
+    start = time.perf_counter()
+    index = PackedMaskIndex(manifest, samples)
+    report = index.audit(samples)
+    print(dict(instances=len(samples), audit_ms=round((time.perf_counter() - start)*1000, 2),
+               invalid=report['invalid_instances']))
+    settings = load_config(DEFAULT.with_name('convnextv2.smoke.json'))['input']
+    for current in (None, index):
+        dataset = BucketDataset(samples, {'known_train'}, 'original', settings, masks=current)
+        start = time.perf_counter()
+        for _ in range(120):
+            for i in range(len(dataset)):
+                dataset[i]
+        print(dict(mask=bool(current), mean_sample_ms=round(1000*(time.perf_counter()-start)/(len(dataset)*120), 3)))
+    index.close()
+'@ | & $python -B -
+~~~
+
+</details>
+
 ## Standard ResNet-50 V1.5 (2026-12-10)
 
 - **Last updated** 2026-12-10 IST.

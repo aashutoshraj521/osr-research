@@ -1,6 +1,6 @@
 # ConvNeXt V2-Base on Windows
 
-The paired profiles are `CNX-E01` for original images and `CNX-E02` for stored black-background foreground instances. Both use the same approved source-group cohort and recipe under one run root. See the [implementation record](../IMPLEMENTATION_RECORD.md#10--convnext-v2-base-and-fcmae) and [project status](../PROJECT_STATUS.md).
+The paired profiles are `CNX-E01` for original images and `CNX-E02` for stored black-background foreground instances. Both use foreground-aware FCMAE and the same approved source-group cohort and recipe under one run root. See the [implementation record](../IMPLEMENTATION_RECORD.md#10--convnext-v2-base-and-fcmae) and [project status](../PROJECT_STATUS.md).
 
 ## Prepare the inputs
 
@@ -23,13 +23,33 @@ Copy `configs/convnextv2.json` to an external recipe file, then fill the runtime
 
 The authors' pretraining reference uses 800 epochs, 40 warmup epochs, a base learning rate of 0.00015 at effective batch 256, weight decay 0.05 and normalized targets. The project config takes an absolute learning rate. It reports matched optimizer updates, full and partial epochs, effective batch size, planned exposure counts, dropped tails, per-condition bucket counts and the canonical mask-scale summaries. Original images are repeated when the supplied exposure list contains multiple boxes for a source. The underlying unique original and foreground instance counts may differ even when exposures are matched. Inspect these differences before comparing trained models.
 
+## Choose the reconstruction objective
+
+Both checked-in recipes select `foreground_weighted`, `background_weight=0.0`, `norm_pix_loss=true` and `target_normalization="foreground"`. Every scored foreground pixel has weight one. Valid background and artificial letterbox padding have zero weight in this configuration. The random patch selection uses the same validity-aware procedure in both profiles. It is independent of segmentation.
+
+Pretraining verifies the packed bytes, SHA-256, foreground count and both image coordinate frames for every selected known-training and known-validation instance. Each profile writes `mask-audit.json` in its run directory. Missing or invalid masks stop the run and list the associated instance and source IDs. Fix the canonical records or update the reviewed cohort for both profiles before retrying. A zero-weight micro-batch contributes zero to its effective batch. A zero-weight effective batch fails before AdamW or the scheduler advances and reports its instance list and mask coverage. Repeating the same recipe and checkpoint produces the same masks.
+
+Use `target_normalization="valid"` for whole-valid-patch target statistics. With foreground normalization and a positive fractional background weight, valid background RGB elements use their own statistics within the patch. This also defines targets for background-only patches. Training and validation report the effective denominator and separate counts for samples, masked eligible patches, foreground/background pixels and artificial padding.
+
+For a future standard FCMAE ablation, set these three fields in an external copy of the recipe and choose a fresh paired run directory.
+
+~~~json
+{
+  "reconstruction_loss": "standard_fcmae",
+  "background_weight": 1.0,
+  "target_normalization": "valid"
+}
+~~~
+
+Standard mode averages per-patch MSE over scored patches and can train without segmentation masks. A saved pre-revision recipe with all three fields absent selects exactly the v1 standard mode and retains its original config hash. Use that original recipe, cohort and directory to resume or read v1 checkpoints. Recipes with explicit objective fields use v2, including explicit standard recipes. `pair.json` and the checkpoint identity bind the exact recipe, so a weighted run and a standard run use different roots.
+
 ## Pretrain and fine-tune after approval
 
 ~~~powershell
 $python = "..\test research\.venv\Scripts\python.exe"
 $data = "D:/OSR-Runs/convnextv2/dataset.json"
-$recipe = "D:/OSR-Runs/convnextv2/approved-recipe.json"
-$runRoot = "D:/OSR-Runs/convnextv2/paired-run"
+$recipe = "D:/OSR-Runs/convnextv2/approved-fg-recipe.json"
+$runRoot = "D:/OSR-Runs/convnextv2/paired-fg-run"
 $entry = "scripts/convnextv2.py"
 $common = @("--data", $data, "--config", $recipe, "--run-dir", $runRoot, "--device", "cuda:0")
 $original = $common + @("--profile", "CNX-E01")
@@ -72,6 +92,6 @@ foreach ($profile in @("CNX-E01", "CNX-E02")) {
 
 For evaluation-only matched crops, background swaps or background-only probes, supply an optional `--test-images` CSV with `instance_id,image` columns. Paths are relative to the CSV. Supply exactly one reviewed probe image per approved final test ID. Calibration still reads canonical known-validation images. The output records the probe image digest mapping. The tool accepts probe images prepared in the shared preprocessing workflow.
 
-Feature artifacts are Parquet tables keyed by source and instance IDs, with a fixed-size feature vector and, after fine-tuning, raw logits, predicted known-class indices and MLS. Checkpoint SHA-256, class mapping, cohort hashes and image condition travel in the file metadata. Select another approved partition with `features --partition`. Reconstruction grids use fixed per-instance evaluation seeds and list image IDs in the report. When targets are normalized, RGB reconstruction and color error panels use the observed target patch statistics for diagnostic visualization. The target/complement masks describe the selected instance. In original images, the complement can include other objects. Missing usable masks leave the corresponding metrics unavailable.
+Feature artifacts are Parquet tables keyed by source and instance IDs, with a fixed-size feature vector and, after fine-tuning, raw logits, predicted known-class indices and MLS. Checkpoint SHA-256, class mapping, cohort hashes and image condition travel in the file metadata. Select another approved partition with `features --partition`. Reconstruction grids use fixed per-instance evaluation seeds and list image IDs in the report. When targets are normalized, RGB reconstruction and color error panels use the observed target patch statistics for diagnostic visualization. The target mask describes the selected instance. Diagnostics report the active objective and effective denominator, mask coverage and foreground MSE. The standard metric is available when the active targets use compatible valid-patch statistics. In the primary zero-background configuration the background metrics are unavailable and unsupported masked regions are blanked in decoder panels. The eight panels include the segmentation, foreground-only reconstruction, weight map and foreground error. The complement can include other objects. In standard mode, missing masks leave foreground-specific metrics unavailable.
 
-These two profiles test the effect of training input preprocessing under the common FCMAE pipeline. Isolating the contribution of FCMAE would require a separate supervised-only comparison. Reconstruction MSE measures pixel error. Semantic separability and open-set rejection require separate measurements on the trained encoders.
+These two profiles test the effect of training input preprocessing under the shared foreground-aware objective, subject to differences in framing, scale and padding. Estimating the effect of the new objective would require a separate controlled comparison with standard FCMAE. Reconstruction MSE measures pixel error. Semantic separability and open-set rejection require separate measurements on the trained encoders.

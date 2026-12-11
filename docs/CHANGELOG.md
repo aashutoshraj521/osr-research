@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — Foreground-aware ConvNeXt V2 pretraining
+
+Audited the Base encoder and dense masked decoder. Added the paired foreground-weighted objective, packed-mask preflight, coverage reporting, and explicit standard FCMAE checkpoint compatibility.
+
 ## 2026-12-10 — Standard ResNet-50 V1.5
 
 Added scratch ResNet-50 with paired original and foreground recipes, shared cohort and bucket loading, resumable SGD, raw pooled and intermediate features, calibrated MLS and energy cross-evaluation, and a Windows runbook.
