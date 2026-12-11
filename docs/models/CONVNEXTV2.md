@@ -1,5 +1,7 @@
 # ConvNeXt V2-Base on Windows
 
+Production training requires the canonical receipt and the researcher’s stage-specific approval digest. Add `production_config` to the paired study JSON and set each named evidence array from the shared contract before using the training commands. [Production training evidence](../PRODUCTION_APPROVAL.md)
+
 The run root binds both profiles to the same recipe and cohort and records a shared scratch tensor digest per stage before encoder transfer. Resume verifies that digest along with code revision, environment, stage and complete recipe. Older compatible files can still be evaluated. Checkpoints without the scratch digest lack the provenance required for resume.
 
 The paired profiles are `CNX-E01` for original images and `CNX-E02` for stored black-background foreground instances. Both use foreground-aware FCMAE and the same approved source-group cohort and recipe under one run root. See the [implementation record](../IMPLEMENTATION_RECORD.md#10--convnext-v2-base-and-fcmae) and [project status](../PROJECT_STATUS.md).
@@ -59,17 +61,17 @@ $foreground = $common + @("--profile", "CNX-E02")
 
 & $python -B $entry validate-config --config $recipe
 
-& $python -B $entry pretrain @original --authorize-training
-& $python -B $entry pretrain @foreground --authorize-training
+& $python -B $entry pretrain @original @pretrainEvidence --authorize-training
+& $python -B $entry pretrain @foreground @pretrainEvidence --authorize-training
 # Resume an interrupted pretraining stage
-& $python -B $entry pretrain @original --authorize-training --resume
-& $python -B $entry pretrain @foreground --authorize-training --resume
+& $python -B $entry pretrain @original @pretrainEvidence --authorize-training --resume
+& $python -B $entry pretrain @foreground @pretrainEvidence --authorize-training --resume
 
-& $python -B $entry finetune @original --authorize-training
-& $python -B $entry finetune @foreground --authorize-training
+& $python -B $entry finetune @original @finetuneEvidence --authorize-training
+& $python -B $entry finetune @foreground @finetuneEvidence --authorize-training
 # Resume an interrupted fine-tuning stage
-& $python -B $entry finetune @original --authorize-training --resume
-& $python -B $entry finetune @foreground --authorize-training --resume
+& $python -B $entry finetune @original @finetuneEvidence --authorize-training --resume
+& $python -B $entry finetune @foreground @finetuneEvidence --authorize-training --resume
 ~~~
 
 For CPU verification set the device to `cpu` with FP32. Resume from the last saved optimizer update with the same resolved recipe, cohort, stage and device software. Work after that update is replayed. Keep the completed pretraining checkpoint while using the corresponding fine-tuned model. Use the mode flag `--supervised-only` on the same fine-tuning, feature and evaluation commands for the separate scratch capability if later authorized. The default supervised stage requires completed FCMAE.

@@ -1,6 +1,7 @@
 """Bind independently approved production inputs to verified local artifacts."""
 
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -71,13 +72,11 @@ def verify_archives(paths, identity):
 def check_approval(path, trusted_sha256, *, dataset, receipt, settings, strategy, evidence, policy, commit,
                    model_id=None):
     """Verify the approval whose digest the researcher provides through a trusted channel."""
-    if not re.fullmatch(r"[a-f0-9]{64}", trusted_sha256 or "") or digest(path) != trusted_sha256:
-        raise ValueError("Researcher approval SHA-256 is missing or differs")
-    approval = read_json(path)
     expected = {
         "schema": 1, "dataset": dataset, "dataset_receipt_sha256": digest(receipt),
         "recipe_sha256": json_digest(settings), "initialization": strategy, "repository_commit": commit,
         "resource_evidence_sha256": digest(evidence), "annotation_policy_sha256": digest(policy),
+        "sampling": "matched_instance_exposures",
         "input_policy": {"layout": "letterbox", "size": 224, "resampling": settings["resampling"],
                          "mean": settings["mean"], "std": settings["std"]},
         "calibration_policy": {"cohort": "known_validation", "transfer": "training_matched",
@@ -85,11 +84,19 @@ def check_approval(path, trusted_sha256, *, dataset, receipt, settings, strategy
     }
     if model_id is not None:
         expected["model"] = model_id
+    validate_approval(path, trusted_sha256, expected)
+    if not Path(policy).read_text(encoding="utf-8-sig").strip():
+        raise ValueError("Document the approved resolution of annotation exposure and source-label conflicts")
+    return trusted_sha256
+
+
+def validate_approval(path, trusted_sha256, expected):
+    payload = Path(path).read_bytes()
+    if not re.fullmatch(r"[a-f0-9]{64}", trusted_sha256 or "") or hashlib.sha256(payload).hexdigest() != trusted_sha256:
+        raise ValueError("Researcher approval SHA-256 is missing or differs")
+    approval = json.loads(payload)
     if not isinstance(approval, dict):
         raise ValueError("Researcher approval must be a JSON object")
     mismatches = sorted(key for key, value in expected.items() if approval.get(key) != value)
     if mismatches:
         raise ValueError(f"Researcher approval is missing or stale for: {', '.join(mismatches)}")
-    if not Path(policy).read_text(encoding="utf-8-sig").strip():
-        raise ValueError("Document the approved resolution of annotation exposure and source-label conflicts")
-    return trusted_sha256

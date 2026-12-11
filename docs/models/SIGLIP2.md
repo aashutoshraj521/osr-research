@@ -1,5 +1,7 @@
 # SigLIP 2 Base/16 on Windows
 
+Production training requires the canonical receipt and the researcher’s stage-specific approval digest. Add `production_config` to the paired study JSON and set each named evidence array from the shared contract before using the training commands. [Production training evidence](../PRODUCTION_APPROVAL.md)
+
 `SIGLIP2-E01` fine-tunes on original photographs. `SIGLIP2-E02` uses their matched foreground instances. `SIGLIP2-PRETRAINED` evaluates the original Google checkpoint with the same known prompts. See the [implementation record](../IMPLEMENTATION_RECORD.md#13--siglip-2-base16-recognition) for the pinned weights, parameter counts, preprocessing and loss.
 
 ## Prepare the runtime and cache
@@ -32,11 +34,11 @@ After production data and the paired recipe are approved, use the following comm
 
 ```powershell
 $studyArgs = @('--config', $config, '--data', $study, '--cache-dir', $cache, '--device', 'cuda:0')
-& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 --authorize-training
-& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E02 --repeat 1 --authorize-training
+& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 @stageEvidence --authorize-training
+& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E02 --repeat 1 @stageEvidence --authorize-training
 
 # Resume the interrupted original profile from its most recent complete epoch.
-& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 --authorize-training --resume
+& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 @stageEvidence --authorize-training --resume
 ```
 
 Set `--device cpu` for lightweight checks. For other approved repeats, pass the same `--repeat` to both profiles. Resume uses the same runtime, implementation, recipe, cohort and cache and can replay an unfinished epoch.

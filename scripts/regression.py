@@ -27,7 +27,7 @@ def indexed(path):
     return rows
 
 
-def compare(config):
+def compare(config, *, read_only=False):
     cfg = yaml.safe_load(config.read_text())
     base = Path(cfg["destination"])
     legacy, current = [base/f"smoke-v1.{i}" for i in (1, 2)]
@@ -78,12 +78,15 @@ def compare(config):
     if after >= before:
         raise ValueError("No storage reduction")
     payload = json.dumps(result,indent=2).encode()
-    write(current/"regression.json",payload)
-    write(Path("docs/storage/regression.json"),payload)
+    if not read_only:
+        write(current/"regression.json",payload)
+        write(Path("docs/storage/regression.json"),payload)
     print(result)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config",type=Path,default=Path("configs/production.yaml"))
-    compare(parser.parse_args().config)
+    parser.add_argument("--read-only", action="store_true", help="Preserve the published regression reports")
+    args = parser.parse_args()
+    compare(args.config, read_only=args.read_only)

@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — Six-family production approval
+
+Added canonical data and researcher approval checks to every production training stage. Verified the existing SigLIP 2 snapshot offline and added a read-only preprocessing regression mode.
+
 ## 2026-12-11 — SigLIP 2 integration and verification
 
 Added the pinned Base/16 recognition model, shared known-class text cache, paired sigmoid fine-tuning, pretrained reference, visual and concept scorers, and native-mask diagnostics. Verified the official weights and one FP16 update, checked exact fixture resumption, and passed the six-family regression suite.

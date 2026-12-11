@@ -10,6 +10,7 @@ import time
 from dinov3.data import read_study, training_geometry
 from dinov3.trainer import select_device
 from standard_vit.data import PARTITIONS, rooted
+from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
 
 from .config import DEFAULT, PROFILES, load_config, loss_settings, require_budget
@@ -84,6 +85,7 @@ def main(argv=None):
         if name in TRAINING:
             cmd.add_argument("--resume", action="store_true")
             cmd.add_argument("--authorize-training", action="store_true", required=True)
+            add_training_evidence(cmd)
         else:
             cmd.add_argument("--output", type=Path, required=True)
             cmd.add_argument("--condition", choices=tuple(PROFILES.values()))
@@ -125,11 +127,18 @@ def main(argv=None):
             parser.error("Evaluation output paths must be new")
         if action == "reconstruct" and args.grids and args.grid_dir.exists():
             parser.error("Use a new grid directory")
+    verified = approval = None
+    if action in TRAINING:
+        stage = "supervised-only" if scratch else action
+        initialization = "scratch" if action == "pretrain" or scratch else "completed_fcmae"
+        cohort, receipt, approval = authorize_training(args, config, config["model"], stage, initialization)
+        verified = (cohort, receipt)
     device = select_device(args.device)
     condition = PROFILES[args.profile]
     root = args.run_dir / args.profile
     with exclusive_writer(root / "writer.lock"), ExitStack() as resources:
-        samples, classes, manifest, data, exposure = read_study(args.data, include_training_geometry=False)
+        samples, classes, manifest, data, exposure = read_study(args.data, include_training_geometry=False,
+                                                               verified=verified)
         base = {
             "profile": args.profile, "condition": condition, "recipe": config,
             "config_sha256": json_digest(config), "data": data, "class_to_index": classes.classes,
@@ -145,6 +154,7 @@ def main(argv=None):
             resources.callback(masks.close)
         bind_pair(args.run_dir, base)
         if action in TRAINING:
+            bind_training_approval(root / stage, approval, resume=args.resume)
             if require_masks:
                 exposure["training_geometry"] = training_geometry(manifest, samples)
             train = BucketDataset(samples, {"known_train"}, condition, settings, training=True,

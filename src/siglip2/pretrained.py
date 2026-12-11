@@ -89,11 +89,11 @@ class Pretrained:
         from huggingface_hub import hf_hub_download
         from transformers import SiglipModel
 
-        weights = hf_hub_download(self.source, "model.safetensors", **self.options)
+        weights = Path(hf_hub_download(self.source, "model.safetensors", **self.options))
         if digest(weights) != WEIGHTS_SHA256:
             raise ValueError("Pinned Google SigLIP 2 weight checksum differs")
         model, loading = SiglipModel.from_pretrained(
-            self.source, **self.options, use_safetensors=True, output_loading_info=True,
+            weights.parent, local_files_only=True, config=self.config, use_safetensors=True, output_loading_info=True,
             dtype=torch.float32, attn_implementation="sdpa",
         )
         if any(loading.values()):

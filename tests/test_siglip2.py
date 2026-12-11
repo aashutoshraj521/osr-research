@@ -23,7 +23,7 @@ from siglip2.config import DEFAULT, PROFILES, REFERENCE, load_config
 from siglip2.evaluate import SCORES, alignment_values, concept_scores
 from siglip2.pretrained import Pretrained, prompt_rows, text_cache
 from standard_vit.repro import digest
-from test_dinov3 import fixture
+from test_dinov3 import FIXTURE_EVIDENCE, fixture, fixture_authorization
 
 
 class Siglip2MathTests(unittest.TestCase):
@@ -198,14 +198,15 @@ class Siglip2IntegrationTests(unittest.TestCase):
                 if report.get("epoch") == 1:
                     raise InterruptedError("fixture interruption")
 
-            with patch("siglip2.cli.Pretrained", side_effect=lambda recipe, **_: self.assets(recipe)):
+            with (patch("siglip2.cli.Pretrained", side_effect=lambda recipe, **_: self.assets(recipe)),
+                  patch("siglip2.cli.authorize_training", side_effect=fixture_authorization)):
                 with patch("siglip2.cli.report", side_effect=stop_after_epoch_one):
                     with self.assertRaises(InterruptedError):
-                        invoke("train", original, "--authorize-training")
+                        invoke("train", original, "--authorize-training", *FIXTURE_EVIDENCE)
                 with patch("siglip2.cli.report"):
-                    invoke("train", original, "--authorize-training", "--resume")
-                    invoke("train", original, "--authorize-training", run_dir=root / "uninterrupted")
-                    invoke("train", foreground, "--authorize-training")
+                    invoke("train", original, "--authorize-training", *FIXTURE_EVIDENCE, "--resume")
+                    invoke("train", original, "--authorize-training", *FIXTURE_EVIDENCE, run_dir=root / "uninterrupted")
+                    invoke("train", foreground, "--authorize-training", *FIXTURE_EVIDENCE)
                     for profile in (original, foreground, REFERENCE):
                         thresholds = {}
                         for condition in ("original", "foreground"):

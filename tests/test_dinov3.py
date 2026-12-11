@@ -30,6 +30,19 @@ def small_backbone(**options):
     return DinoVisionTransformer(64, 2, 1, activation_checkpointing=True)
 
 
+FIXTURE_EVIDENCE = ["--receipt", "fixture-receipt.json", "--approval", "fixture-approval.json",
+                    "--approval-sha256", "0" * 64]
+
+
+def fixture_authorization(args, recipe, model, stage, initialization):
+    """Isolate the external approval boundary for the small model lifecycle tests."""
+    from standard_vit.study import Cohort, dataset_report
+
+    samples, classes, manifest, identity, _ = read_study(args.data, include_training_geometry=False)
+    cohort = Cohort(classes, samples, identity, manifest, manifest.parent.parent)
+    return cohort, dataset_report(cohort), {"fixture": True, "model": model, "stage": stage}
+
+
 def small_ssl(config, *, gram=False):
     return DinoSSL(small_backbone(), config["dino_head"], config["ibot_head"], config["loss"],
                    config["gram"] if gram else None)

@@ -5,12 +5,15 @@ import json
 from pathlib import Path
 
 from standard_vit.data import PARTITIONS
+from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import exclusive_writer, json_digest, write_json
 
 from .config import CONDITIONS, DEFAULT, load_config
 from .data import MultiCrop, SSLDataset, diagnostic_masks, read_study
 from .linear import evaluate, export_features, fit_linear
 from .trainer import base_identity, fit_ssl, select_device
+
+TRAINING = {"ssl", "gram", "linear"}
 
 
 def report(values):
@@ -42,6 +45,7 @@ def main(argv=None):
             command.add_argument("--pair-root", type=Path, help="Shared root of both runs. Defaults to the run directory's parent.")
             command.add_argument("--resume", action="store_true")
             command.add_argument("--authorize-training", action="store_true", required=True)
+            add_training_evidence(command)
     args = parser.parse_args(argv)
     config = load_config(args.config)
     if args.action == "validate-config":
@@ -51,18 +55,31 @@ def main(argv=None):
         parser.error("--output must be a JSON path")
     if args.action == "features" and (args.output.suffix.lower() != ".parquet" or args.output.exists()):
         parser.error("--output must be a new Parquet path")
+    verified = approval = approval_dir = None
+    if args.action in TRAINING:
+        stage, initialization = args.action, "scratch"
+        approval_dir = args.run_dir / stage
+        if stage == "gram":
+            initialization = "completed_ssl"
+        elif stage == "linear":
+            initialization = f"frozen_ema_teacher:{args.source_stage}"
+            approval_dir /= args.source_stage
+            stage = f"linear:{args.source_stage}"
+        cohort, receipt, approval = authorize_training(args, config, config["model"]["model_id"], stage, initialization)
+        verified = (cohort, receipt)
     device = select_device(args.device)
     condition = CONDITIONS[args.profile]
     with exclusive_writer(args.run_dir / "writer.lock"):
-        samples, classes, manifest, data, exposure = read_study(args.data)
+        samples, classes, manifest, data, exposure = read_study(args.data, verified=verified)
         if exposure["multi_label_selected_sources"]:
             raise ValueError("Resolve conflicting labels for repeated original images in the reviewed cohort")
         base = base_identity(config, data, args.profile, condition)
-        if args.action in ("ssl", "gram", "linear"):
+        if args.action in TRAINING:
             from convnextv2.cli import bind_pair
 
             pair_root = (args.pair_root or args.run_dir.resolve().parent) / "dinov3-pair"
             bind_pair(pair_root, {**base, "class_to_index": classes.classes})
+            bind_training_approval(approval_dir, approval, resume=args.resume)
         report({"profile": args.profile, "condition": condition, "dataset": data, "exposure": exposure})
         if args.action in ("ssl", "gram"):
             gram = args.action == "gram"

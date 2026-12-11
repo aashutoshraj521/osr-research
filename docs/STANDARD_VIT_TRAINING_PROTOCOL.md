@@ -30,6 +30,8 @@ The approval JSON fields are shown below. Get `dataset` verbatim from the valida
 | Field | Required value |
 | --- | --- |
 | `schema` | `1` |
+| `model` | `vit_base_patch16_224` for ViT and `hiera_base_224` for Hiera |
+| `sampling` | Researcher-approved `matched_instance_exposures` |
 | `dataset` | Receipt's complete `dataset` object |
 | `dataset_receipt_sha256` | SHA-256 of the exact receipt bytes |
 | `recipe_sha256` | Resource report's recipe digest |

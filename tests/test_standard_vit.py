@@ -380,6 +380,7 @@ class PairedDataTests(unittest.TestCase):
                 "schema": 1, "dataset": cohort.identity, "dataset_receipt_sha256": digest(receipt),
                 "recipe_sha256": json_digest(settings), "repository_commit": commit, "initialization": "scratch",
                 "annotation_policy_sha256": digest(policy), "resource_evidence_sha256": digest(resources),
+                "sampling": "matched_instance_exposures",
                 "input_policy": {"layout": "letterbox", "size": 224, "resampling": settings["resampling"],
                                  "mean": settings["mean"], "std": settings["std"]},
                 "calibration_policy": {"cohort": "known_validation", "transfer": "training_matched",
@@ -389,7 +390,7 @@ class PairedDataTests(unittest.TestCase):
                 write_json(approval, approval_data)
                 with self.assertRaisesRegex(ValueError, "model"):
                     invoke("check-readiness", *common, "--profile", original, "--approval-sha256", digest(approval))
-                approval_data["model"] = model_id
+            approval_data["model"] = model_id
             write_json(approval, approval_data)
             first = [*common, "--profile", original]
             with self.assertRaisesRegex(ValueError, "missing"):

@@ -1,5 +1,7 @@
 # ResNet-50 V1.5 on Windows
 
+Production training requires the canonical receipt and the researcher’s stage-specific approval digest. Add `production_config` to the paired study JSON and set each named evidence array from the shared contract before using the training commands. [Production training evidence](../PRODUCTION_APPROVAL.md)
+
 `RESNET-ORIGINAL` and `RESNET-FOREGROUND` use one recipe and the same source-matched cohort. Each repeat trains two independent classifiers with identical initial parameters and BatchNorm buffers. Both runs use the same number of optimizer updates and exposures. The selected checkpoint is the earliest epoch with the best top-1 accuracy on the shared known-validation condition declared by the study.
 
 Use a reviewed dataset JSON and the canonical manifests described in the [ConvNeXt V2 cohort runbook](CONVNEXTV2.md). It supplies `bbox_root`, `foreground_root`, `class_split`, `cohort`, `sampling: "matched_instance_exposures"` and `selection_condition`. Conflicting labels for the same original source require cohort review. Repeated instances with the same source label are counted as separate exposures. Use the existing pinned Python environment.
@@ -19,7 +21,7 @@ Use the commands below after the production dataset, split, cohort and training 
 foreach ($repeat in 1..3) {
     foreach ($profile in @('RESNET-ORIGINAL', 'RESNET-FOREGROUND')) {
         & $python -B scripts/resnet50.py train --profile $profile --repeat $repeat --config $config `
-            --data $study --run-dir $runs --device cuda:0 --authorize-training
+            --data $study --run-dir $runs --device cuda:0 @stageEvidence --authorize-training
         if ($LASTEXITCODE) { throw "Training failed for $profile, repeat $repeat" }
     }
 }
@@ -29,7 +31,7 @@ Resume one interrupted run at its last published epoch with the same code, recip
 
 ```powershell
 & $python -B scripts/resnet50.py train --profile RESNET-ORIGINAL --repeat 1 --config $config `
-    --data $study --run-dir $runs --device cuda:0 --authorize-training --resume
+    --data $study --run-dir $runs --device cuda:0 @stageEvidence --authorize-training --resume
 ```
 
 Each completed classifier can evaluate both image conditions without retraining. `ResNet-E1` and `ResNet-E2` use the original checkpoint. `ResNet-E3` and `ResNet-E4` use the foreground checkpoint. Within each pair the test order is original, then foreground. Per-checkpoint thresholds are calibrated at 95% known acceptance on training-condition known validation. The JSON has separate calibrated operating-point and test-swept metrics, with higher scores favoring known classes for both MLS and negative energy. The Parquet artifact carries raw logits and pooled embeddings for rescoring.

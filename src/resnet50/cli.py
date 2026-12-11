@@ -12,6 +12,7 @@ from dinov3.data import read_study
 from dinov3.trainer import select_device
 from models import RESNET50_FEATURE_DIM
 from standard_vit.data import PARTITIONS
+from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import exclusive_writer, json_digest, write_json
 
 from .config import DEFAULT, EVALUATIONS, PROFILES, load_config
@@ -35,6 +36,7 @@ def main(argv=None):
         if action == "train":
             command.add_argument("--resume", action="store_true")
             command.add_argument("--authorize-training", action="store_true", required=True)
+            add_training_evidence(command)
         else:
             command.add_argument("--condition", choices=tuple(PROFILES.values()))
             command.add_argument("--output", type=Path, required=True)
@@ -63,12 +65,16 @@ def main(argv=None):
     if any(path.exists() or path.suffix.lower() != suffix for path, suffix in outputs):
         parser.error("Use new .json metrics and .parquet artifact paths")
 
+    verified = approval = None
+    if args.action == "train":
+        cohort, receipt, approval = authorize_training(args, config, config["model"], "train", "scratch")
+        verified = (cohort, receipt)
     device = select_device(args.device)
     condition = PROFILES[args.profile]
     seed_run = f"resnet50:repeat-{args.repeat}"
     root = args.run_dir / f"repeat-{args.repeat}" / args.profile
     with exclusive_writer(root / "writer.lock"):
-        samples, classes, _, data, exposure = read_study(args.data)
+        samples, classes, _, data, exposure = read_study(args.data, verified=verified)
         if exposure["multi_label_selected_sources"]:
             raise ValueError("Resolve conflicting labels for repeated original images in the reviewed cohort")
         base = {
@@ -79,6 +85,7 @@ def main(argv=None):
         settings = config["input"]
         if args.action == "train":
             bind_pair(args.run_dir, base)
+            bind_training_approval(root, approval, resume=args.resume)
             train = BucketDataset(samples, {"known_train"}, condition, settings, training=True, seed_run=seed_run)
             validation = BucketDataset(samples, {"known_validation"}, data["selection_condition"], settings,
                                        seed_run=seed_run)

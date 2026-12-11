@@ -1,0 +1,49 @@
+# Production training evidence
+
+All six recognition CLIs require explicit launch authorization and verified, researcher-approved inputs before optimization. The ViT and Hiera runbooks retain their dedicated readiness commands and resource evidence. Use this contract for DINOv3, ConvNeXt V2, ResNet-50 and SigLIP 2. [ViT and Hiera protocol](STANDARD_VIT_TRAINING_PROTOCOL.md)
+
+## Canonical data receipt
+
+Use the paired study JSON with `bbox_root`, `foreground_root`, `class_split`, `cohort`, `sampling`, `selection_condition` and `production_config`. The latter points to the effective build YAML used to produce the canonical datasets. Paths in the study JSON resolve relative to the file. Use `matched_instance_exposures` only when the researcher has approved that sampling policy for the reviewed cohort. Physical repetitions of original images follow the selected foreground instances. Choose one approved known-validation view in `selection_condition`.
+
+~~~powershell
+$python = '..\test research\.venv\Scripts\python.exe'
+& $python -B scripts/validate_training_data.py --data 'D:/OSR-Study/dataset.json' `
+    --receipt 'D:/OSR-Study/dataset-receipt.json'
+~~~
+
+Validation checks canonical archive status and inventory, build fingerprint, schemas, dataset and active membership counts, class mappings, exact source partition separation, annotated known-only training, and selected image and XML digests. A receipt records the reviewed cohort and summary; it grants no approval. Before training, the gate recomputes the receipt checks and streams the current archives against the expected MD5 and finalized inventory SHA-256. Keep approved artifacts immutable.
+
+## Stage approval
+
+The researcher approves the complete resolved recipe and budget, class split, matched cohort, repeated-source policy and initialization. Obtain the SHA-256 of the approved JSON through the researcher's trusted channel. The hash compares bytes and cannot authenticate a name written inside the file. Use the exact fields below and values from the selected stage. JSON formatting does not affect the canonical recipe digest printed by `validate-config`.
+
+| JSON field | Value |
+| --- | --- |
+| `schema` | `1` |
+| `model` | Model ID from `validate-config` |
+| `stage` | Stage identifier from the table below |
+| `initialization` | Value from the table below |
+| `repository_commit` | Full Git SHA of the clean approved checkout |
+| `recipe_sha256` | Canonical JSON digest from `validate-config` |
+| `dataset` | Exact `dataset` object in the validation receipt |
+| `dataset_receipt_sha256` | SHA-256 of the receipt file bytes |
+| `sampling` | The approved `matched_instance_exposures` policy |
+
+| Architecture | Stage | Initialization |
+| --- | --- | --- |
+| DINOv3 | `ssl` | `scratch` |
+| DINOv3 | `gram` | `completed_ssl` |
+| DINOv3 | `linear:ssl` or `linear:gram` | `frozen_ema_teacher:ssl` or `frozen_ema_teacher:gram` |
+| ConvNeXt V2 | `pretrain` | `scratch` |
+| ConvNeXt V2 | `finetune` | `completed_fcmae` |
+| ConvNeXt V2 | `supervised-only` | `scratch` for a separately approved stage |
+| ResNet-50 | `train` | `scratch` |
+| SigLIP 2 | `train` | Object with `checkpoint`, `revision` and `weights_sha256` from the fixed checkpoint record |
+
+Pass `--authorize-training` and splat the stage's evidence arguments into the matching training or resume command. Resume requires the same approved recipe, cohort, code and initialization and a stage-local approval record. Child stages also check their own parent checkpoint identity. Existing legacy checkpoints can still use their original evaluation configuration, while resuming requires evidence recorded at launch.
+
+~~~powershell
+$stageEvidence = @('--receipt', 'D:/OSR-Study/dataset-receipt.json',
+    '--approval', 'D:/OSR-Study/approved-stage.json', '--approval-sha256', '<researcher-provided SHA-256>')
+~~~

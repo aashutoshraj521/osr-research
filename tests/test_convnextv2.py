@@ -25,7 +25,7 @@ from dinov3.data import read_study
 from models import build_convnextv2_base
 from models.convnextv2 import ConvNeXtV2Classifier
 from storage import pack_mask
-from test_dinov3 import fixture
+from test_dinov3 import FIXTURE_EVIDENCE, fixture, fixture_authorization
 
 
 def small_classifier(num_classes, *, drop_path_rate=0.0):
@@ -390,7 +390,8 @@ class ConvNeXtTests(unittest.TestCase):
     def test_training_resume_evaluation_and_profiles(self):
         with (TemporaryDirectory() as tmp,
               patch("convnextv2.trainer.build_convnextv2_base", small_classifier),
-              patch("convnextv2.cli.report")):
+              patch("convnextv2.cli.report"),
+              patch("convnextv2.cli.authorize_training", side_effect=fixture_authorization)):
             root = Path(tmp)
             blocked = root / "blocked"
             blocked.mkdir()
@@ -424,14 +425,14 @@ class ConvNeXtTests(unittest.TestCase):
             run = root / "run" / "CNX-E01"
             resumable = root / "resumed" / "CNX-E01"
             for action in ("pretrain", "finetune"):
-                call(action, "--authorize-training")
+                call(action, "--authorize-training", *FIXTURE_EVIDENCE)
                 def interrupt(value):
                     if value.get("optimizer_steps") == 1:
                         raise InterruptedError
 
                 with patch("convnextv2.cli.report", interrupt), self.assertRaises(InterruptedError):
-                    call(action, "--authorize-training", runs="resumed")
-                call(action, "--authorize-training", "--resume", runs="resumed")
+                    call(action, "--authorize-training", *FIXTURE_EVIDENCE, runs="resumed")
+                call(action, "--authorize-training", *FIXTURE_EVIDENCE, "--resume", runs="resumed")
                 expected = torch.load(latest(run / action)[0], weights_only=True, map_location="cpu")
                 actual = torch.load(latest(resumable / action)[0], weights_only=True, map_location="cpu")
                 for key, tensor in expected["model"].items():
@@ -439,8 +440,8 @@ class ConvNeXtTests(unittest.TestCase):
                 self.assertEqual(expected["progress"], actual["progress"])
                 self.assertEqual(expected["scheduler"], actual["scheduler"])
                 self.assertEqual(actual["format"], "osr-convnextv2-v2")
-            call("pretrain", "--authorize-training", profile="CNX-E02")
-            call("finetune", "--authorize-training", profile="CNX-E02")
+            call("pretrain", "--authorize-training", *FIXTURE_EVIDENCE, profile="CNX-E02")
+            call("finetune", "--authorize-training", *FIXTURE_EVIDENCE, profile="CNX-E02")
             for profile in ("CNX-E01", "CNX-E02"):
                 for condition in ("original", "foreground"):
                     metrics = root / f"{profile}-{condition}.json"
@@ -481,7 +482,7 @@ class ConvNeXtTests(unittest.TestCase):
             cfg["fcmae"].update(STANDARD_LOSS)
             config_path.write_text(json.dumps(cfg), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "same config and data"):
-                call("pretrain", "--authorize-training", "--resume")
+                call("pretrain", "--authorize-training", *FIXTURE_EVIDENCE, "--resume")
             with self.assertRaisesRegex(ValueError, "Checkpoint condition"):
                 identity = torch.load(latest(run / "pretrain")[0], weights_only=True)["identity"]
                 read_checkpoint(run / "pretrain", identity)
@@ -493,7 +494,8 @@ class ConvNeXtTests(unittest.TestCase):
 
     def test_legacy_recipe_and_mask_failure(self):
         with (TemporaryDirectory() as temp, patch("convnextv2.trainer.build_convnextv2_base", small_classifier),
-              patch("convnextv2.cli.report")):
+              patch("convnextv2.cli.report"),
+              patch("convnextv2.cli.authorize_training", side_effect=fixture_authorization)):
             root = Path(temp)
             data = fixture(root)  # Original fixture lacks crop and padding fields.
             manifest = root / "annotations" / "metadata.parquet"
@@ -503,7 +505,7 @@ class ConvNeXtTests(unittest.TestCase):
             config_path = root / "recipe.json"
             cfg = load_config(DEFAULT.with_name("convnextv2.smoke.json"))
             argv = ["pretrain", "--profile", "CNX-E01", "--data", str(data), "--run-dir", str(root / "run"),
-                    "--config", str(config_path), "--device", "cpu", "--authorize-training"]
+                    "--config", str(config_path), "--device", "cpu", "--authorize-training", *FIXTURE_EVIDENCE]
             cfg["fcmae"]["background_weight"] = True
             config_path.write_text(json.dumps(cfg), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "background_weight must be numeric"):

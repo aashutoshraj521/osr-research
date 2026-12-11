@@ -15,7 +15,7 @@ from resnet50.cli import main
 from resnet50.config import DEFAULT, EVALUATIONS, PROFILES, load_config
 from resnet50.trainer import initialize_model
 from standard_vit.metrics import knownness
-from test_dinov3 import fixture
+from test_dinov3 import FIXTURE_EVIDENCE, fixture, fixture_authorization
 
 
 class ResNet50Tests(unittest.TestCase):
@@ -112,13 +112,15 @@ class ResNet50Tests(unittest.TestCase):
                 if value.get("epoch") == 1:
                     raise InterruptedError("synthetic interruption")
 
-            with patch("resnet50.cli.report", side_effect=interrupt):
+            with (patch("resnet50.cli.report", side_effect=interrupt),
+                  patch("resnet50.cli.authorize_training", side_effect=fixture_authorization)):
                 with self.assertRaises(InterruptedError):
-                    main(["train", *args(original), "--authorize-training"])
-            with patch("resnet50.cli.report"):
-                main(["train", *args(original), "--authorize-training", "--resume"])
-                main(["train", *args(foreground), "--authorize-training"])
-                main(["train", *args(original, root / "control"), "--authorize-training"])
+                    main(["train", *args(original), "--authorize-training", *FIXTURE_EVIDENCE])
+            with (patch("resnet50.cli.report"),
+                  patch("resnet50.cli.authorize_training", side_effect=fixture_authorization)):
+                main(["train", *args(original), "--authorize-training", *FIXTURE_EVIDENCE, "--resume"])
+                main(["train", *args(foreground), "--authorize-training", *FIXTURE_EVIDENCE])
+                main(["train", *args(original, root / "control"), "--authorize-training", *FIXTURE_EVIDENCE])
 
             def state(run_dir, profile):
                 path = run_dir / "repeat-1" / profile

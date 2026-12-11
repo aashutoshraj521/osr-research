@@ -15,6 +15,7 @@ from dinov3.trainer import select_device
 from standard_vit.config import read_json
 from standard_vit.data import ClassSplit, InputTransform, PARTITIONS
 from standard_vit.metrics import knownness
+from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
 from standard_vit.semantic import diagnostic_report
 
@@ -50,6 +51,7 @@ def parse_args(argv):
         command.add_argument("--device", default="cuda:0")
         if name == "train":
             command.add_argument("--authorize-training", action="store_true", required=True)
+            add_training_evidence(command)
             command.add_argument("--resume", action="store_true")
             continue
         command.add_argument("--output", type=Path, required=True)
@@ -82,9 +84,9 @@ def parse_args(argv):
     return args
 
 
-def read_pair(path):
+def read_pair(path, *, verified=None):
     path = path.resolve()
-    samples, classes, manifest, identity, exposure = read_study(path, include_training_geometry=False)
+    samples, classes, manifest, identity, exposure = read_study(path, include_training_geometry=False, verified=verified)
     if exposure["multi_label_selected_sources"]:
         raise ValueError("Resolve conflicting labels for repeated original images in the reviewed cohort")
     spec = read_json(path)
@@ -93,6 +95,8 @@ def read_pair(path):
     foreground_mapping = read_json(foreground_root / "annotations" / "class_mapping.json")
     if mapping != foreground_mapping or not set().union(*classes.partitions.values()) <= mapping.keys():
         raise ValueError("The paired canonical mappings must agree and cover the approved split")
+    if identity.get("dataset_class_mapping", json_digest(mapping)) != json_digest(mapping):
+        raise ValueError("The canonical class mapping changed after validation")
     return SimpleNamespace(samples=samples, classes=classes, manifest=manifest, foreground_root=foreground_root,
                            mapping=mapping, identity={**identity, "dataset_class_mapping": json_digest(mapping)},
                            exposure=exposure)
@@ -123,6 +127,12 @@ def main(argv=None):
     if hasattr(args, "repeat") and not 1 <= args.repeat <= recipe["repeats"]:
         raise ValueError("--repeat must select a configured paired seed")
 
+    verified = approval = None
+    if args.action == "train":
+        initialization = {"checkpoint": recipe["checkpoint"], "revision": recipe["revision"],
+                          "weights_sha256": WEIGHTS_SHA256}
+        cohort, receipt, approval = authorize_training(args, recipe, recipe["model"], "train", initialization)
+        verified = (cohort, receipt)
     assets = Pretrained(recipe, download=args.action == "prepare" and not args.local_only)
     if args.action == "prepare":
         native = assets.load()
@@ -137,7 +147,7 @@ def main(argv=None):
         classes, mapping = ClassSplit.from_json(args.class_split), read_json(args.class_mapping)
         split_sha256 = digest(args.class_split)
     else:
-        cohort = read_pair(args.data)
+        cohort = read_pair(args.data, verified=verified)
         classes, mapping, split_sha256 = cohort.classes, cohort.mapping, cohort.identity["class_split"]
     prompts = prompt_rows(classes.classes, mapping, recipe["prompt_template"])
     metadata = assets.cache_metadata(prompts, split_sha256)
@@ -179,6 +189,7 @@ def main(argv=None):
 
         if args.action == "train":
             bind_pair(args.run_dir, base)
+            bind_training_approval(root, approval, resume=args.resume)
             # Bind the prompt/cache identity across both profiles and all paired repeats.
             bind_pair(args.run_dir / "text", {**base, "data": base["text"]})
             training = dataset({"known_train"}, condition, training=True)

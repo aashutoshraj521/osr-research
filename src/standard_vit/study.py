@@ -32,14 +32,18 @@ class Cohort:
     archives: dict | None = None
 
 
-def load_cohort(path):
+def load_cohort(path, *, paired_options=False):
     path = Path(path)
     spec = read_json(path)
     keys = {"bbox_root", "foreground_root", "class_split", "cohort", "production_config"}
-    if (not isinstance(spec, dict) or spec.keys() != keys
+    options = {"sampling", "selection_condition"} if paired_options else set()
+    if (not isinstance(spec, dict) or spec.keys() != keys | options
             or any(not isinstance(value, str) or not value for value in spec.values())):
         raise ValueError("Supply canonical roots, class split, cohort and effective production configuration")
-    paths = {key: (path.parent / value).resolve() for key, value in spec.items()}
+    if paired_options and (spec["sampling"] != "matched_instance_exposures"
+                           or spec["selection_condition"] not in {"original", "foreground"}):
+        raise ValueError("Require matched instance exposures and one shared known-validation condition")
+    paths = {key: (path.parent / spec[key]).resolve() for key in keys}
     production = yaml.safe_load(paths["production_config"].read_text(encoding="utf-8-sig"))
     if not isinstance(production, dict):
         raise ValueError("The effective production configuration must be a YAML mapping")
@@ -103,6 +107,7 @@ def load_cohort(path):
         "active_validation": digest(fg / "splits/validation.csv"),
         "acquisition_manifest": digest(acquisition),
         **{key: hashes[key] for key in archives},
+        **{key: spec[key] for key in options},
     }
     classes = ClassSplit.from_json(paths["class_split"])
     class_mapping = read_json(paths["bbox_root"] / "metadata/class_mapping.json")
@@ -139,6 +144,7 @@ def check_receipt(cohort, path):
         raise ValueError("Dataset verification receipt does not match the current inputs or exposure policy")
     if proof != dataset_report(cohort):
         raise ValueError("Dataset verification receipt differs from the current file and annotation checks")
+    return proof
 
 
 def production_gate(args, profile, settings, cohort):
@@ -151,7 +157,7 @@ def production_gate(args, profile, settings, cohort):
     approval = check_approval(
         args.approval, args.approval_sha256, dataset=cohort.identity, receipt=args.receipt,
         settings=settings, strategy=profile["initialization"], evidence=args.resources,
-        policy=args.annotation_policy, commit=commit, model_id=model_id if model_id != VIT_MODEL else None,
+        policy=args.annotation_policy, commit=commit, model_id=model_id,
     )
     device = torch.device(args.device)
     evidence = read_json(args.resources)

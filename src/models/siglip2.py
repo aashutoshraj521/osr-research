@@ -21,11 +21,14 @@ class Siglip2Classifier(nn.Module):
                                       atol=1e-6, rtol=1e-6)):
             raise ValueError("Expected unit text embeddings in contiguous known-class order")
         self.register_buffer("text_embeddings", text_embeddings.detach().float().clone(), persistent=False)
+        if any(value.numel() != 1 or not value.isfinite().all() for value in (logit_scale, logit_bias)):
+            raise ValueError("Expected one finite shared logit scale parameter and bias")
         self.logit_scale = nn.Parameter(logit_scale.detach().float().clone())
         self.logit_bias = nn.Parameter(logit_bias.detach().float().clone())
 
     def forward_features(self, images):
-        if images.ndim != 4 or tuple(images.shape[1:]) != (3, self.input_size, self.input_size):
+        if (images.ndim != 4 or not len(images) or not images.is_floating_point()
+                or tuple(images.shape[1:]) != (3, self.input_size, self.input_size)):
             raise ValueError(f"SigLIP 2 requires RGB tensors at fixed {self.input_size} x {self.input_size}")
         return self.vision(pixel_values=images, interpolate_pos_encoding=False).pooler_output
 
@@ -55,7 +58,9 @@ def build_siglip2(num_classes, *, vision, text_embeddings, logit_scale, logit_bi
 
 def class_aware_loss(logits, labels):
     """Return mean BCE and positive/negative means over their own pair counts."""
-    if labels.dtype != torch.long or labels.shape != (len(logits),):
+    if (logits.ndim != 2 or not len(logits) or logits.shape[1] < 2
+            or labels.dtype != torch.long or labels.shape != (len(logits),)
+            or ((labels < 0) | (labels >= logits.shape[1])).any()):
         raise ValueError("Require one integer known-class index per image")
     targets = F.one_hot(labels, num_classes=logits.shape[1]).bool()
     terms = F.binary_cross_entropy_with_logits(logits.float(), targets.float(), reduction="none")

@@ -1,5 +1,14 @@
 # Project status
 
+## Six-family production preflight checkpoint (2026-12-11)
+
+- **Date and phase** 2026-12-11 IST, dataset-independent readiness.
+- **Approved task** Align production authorization and verify the existing SigLIP 2 runtime without acquiring any weights.
+- **Completed and files** Added the canonical [stage approval and dataset receipt](PRODUCTION_APPROVAL.md) for DINOv3, ConvNeXt V2, ResNet-50 and SigLIP 2. ViT and Hiera approvals now bind the model and repeated-source policy explicitly. SigLIP 2 loads from the checksummed revision snapshot and rejects invalid class indices before the loss. The [preprocessing regression](../scripts/regression.py) has a report-preserving verification mode.
+- **Verification and measurements** With `PYTHONPATH=src;tests;.cache\siglip2-deps;.cache\siglip2-transitive`, the focused `python -B -m unittest test_production_approval test_siglip2 test_convnextv2 test_resnet50 test_standard_vit -v` passed 39/39 in 43.113 s, exit 0. The eight architecture-stage entry points accepted locally generated canonical fixture evidence and rejected stale approval or changed archive bytes before device/model creation. SigLIP 2 `prepare --local-only` verified the pinned SHA-256 and native architecture with offline mode set. `python -B scripts/regression.py --read-only` matched seven preserved instances and one diagnostic in 37.946 s wall time, exit 0.
+- **Known limits and pending work** No production receipt was created. The verified inventory, real cohort and approved budget are outstanding. Shared feature analysis and the final regression are the next software checkpoint; detector choices and silhouette/padding probe definitions await scientific approval.
+- **Evidence and Git** [Historical five-family evidence](ARCHITECTURE_INTEGRATION_AUDIT.md) and [SigLIP 2 runbook](models/SIGLIP2.md). Base `8c739e4ced4de14cbca3b58cf0fedf8e96ba2402`; checkpoint subject “Enforce canonical production approval across recognition stages”. The active downloader was observed read-only.
+
 ## Architecture 06 SigLIP 2 verification (2026-12-11)
 
 - **Date** 2026-12-11 IST.

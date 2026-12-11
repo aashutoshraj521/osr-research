@@ -25,9 +25,22 @@ from storage import decode, unpack_mask
 from .config import read_json
 
 
-def read_study(path, *, include_training_geometry=True):
+def read_study(path, *, include_training_geometry=True, verified=None):
     path = Path(path).resolve()
     spec = read_json(path)
+    if verified is not None or isinstance(spec, dict) and "production_config" in spec:
+        from standard_vit.study import dataset_report, load_cohort
+
+        cohort, report = verified or (load_cohort(path, paired_options=True), None)
+        report = report or dataset_report(cohort)
+        if not report["verified"]:
+            raise ValueError("Resolve the canonical cohort's training exposure or repeated-source label conflicts")
+        exposure = {**report["exposures"], "verified_image_paths": report["checked_images"],
+                    "multi_label_sources": len(report["annotations"]["multi_label_annotations"]),
+                    "multi_label_selected_sources": 0}
+        if include_training_geometry:
+            exposure["training_geometry"] = training_geometry(cohort.manifest, cohort.samples)
+        return cohort.samples, cohort.classes, cohort.manifest, cohort.identity, exposure
     fields = {"bbox_root", "foreground_root", "class_split", "cohort", "sampling", "selection_condition"}
     if not isinstance(spec, dict) or spec.keys() != fields:
         raise ValueError(f"Dataset specification needs fields {sorted(fields)}")
