@@ -332,6 +332,20 @@ class HieraAcceptanceTests(unittest.TestCase):
         self.assertGreater(model.backbone.head.fc.weight.grad.abs().sum().item(), 0.0)
         self.assertGreater(model.backbone.head.fc.bias.grad.abs().sum().item(), 0.0)
 
+        stem = model.backbone.patch_embed.proj.weight
+        before = stem.detach().clone()
+        self.assertEqual(torch.count_nonzero(stem.grad).item(), 0)
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+        self.assertEqual({id(p) for group in optimizer.param_groups for p in group["params"]},
+                         {id(p) for p in model.parameters()})
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        F.cross_entropy(model(x), targets).backward()
+        self.assertTrue(stem.grad.isfinite().all())
+        self.assertGreater(torch.count_nonzero(stem.grad).item(), 0)
+        optimizer.step()
+        self.assertFalse(torch.equal(stem, before))
+
         model.zero_grad(set_to_none=True)
         wf_logits, wf_pooled = model.forward_with_features(x)
         self.assertTrue(wf_logits.requires_grad)

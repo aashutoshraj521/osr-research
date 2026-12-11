@@ -6,6 +6,9 @@ from pathlib import Path
 
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "standard_vit.json"
+VIT_MODEL = "vit_base_patch16_224"
+HIERA_MODEL = "hiera_base_224"
+HIERA_DEFAULT = DEFAULT.with_name("hiera.json")
 FALLBACK = "vit_base_patch16_224.augreg_in1k"
 
 
@@ -41,7 +44,20 @@ def profiles(path=DEFAULT):
             for name, settings in spec[group].items()}
 
 
-def recipe(path):
+def hiera_profiles(path=HIERA_DEFAULT):
+    spec = read_json(path)
+    primary = {
+        "HIERA-ORIGINAL": {"condition": "original", "initialization": "scratch"},
+        "HIERA-FOREGROUND": {"condition": "foreground", "initialization": "scratch"},
+    }
+    expected = {"model": HIERA_MODEL, "resolution": 224, "master_seed": 42, "training_enabled": False,
+                "primary": primary}
+    if spec != expected or spec["training_enabled"] is not False:
+        raise ValueError("Require the two fixed-resolution Hiera-Base scratch profiles and master seed 42")
+    return {name: {**entry, "group": "primary"} for name, entry in primary.items()}
+
+
+def recipe(path, *, model_id=VIT_MODEL):
     settings = read_json(path)
     if not isinstance(settings, dict):
         raise ValueError("Training recipe must be a JSON object")
@@ -89,6 +105,9 @@ def recipe(path):
                               "resampling", "selection_condition"}
     if settings.keys() != allowed:
         raise ValueError(f"Unexpected recipe keys: {sorted(settings.keys() - allowed)}")
+    if model_id == HIERA_MODEL and (settings["label_smoothing"] or settings["drop_path_rate"]
+                                   or settings["gradient_checkpointing"]):
+        raise ValueError("Hiera requires plain cross-entropy and the standard backbone settings")
     return settings
 
 

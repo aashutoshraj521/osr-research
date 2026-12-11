@@ -326,13 +326,19 @@ class PairedDataTests(unittest.TestCase):
         return spec, verified, references, archives
 
     def test_guarded_paired_cli_and_four_evaluation_cells_with_synthetic_inputs(self):
-        from standard_vit.metrics import calibration_threshold
-        from standard_vit.model import MODEL
-        from standard_vit.config import read_json
-        from standard_vit.repro import json_digest, write_json
-        from standard_vit.resources import MEASUREMENT, runtime
-        from standard_vit.study import load_cohort
+        self.check_guarded_paired_study("vit_base_patch16_224", "VIT-E01", "VIT-E02")
 
+    def test_guarded_hiera_cli_resume_features_and_cross_evaluation(self):
+        self.check_guarded_paired_study("hiera_base_224", "HIERA-ORIGINAL", "HIERA-FOREGROUND")
+
+    def check_guarded_paired_study(self, model_id, original, foreground):
+        from standard_vit.metrics import calibration_threshold
+        from standard_vit.config import VIT_MODEL, read_json
+        from standard_vit.repro import json_digest, write_json
+        from standard_vit.resources import measurement_kind, runtime
+        from standard_vit.study import load_cohort, pair_directory
+
+        is_vit = model_id == VIT_MODEL
         data_path, inventory, acquisition, archives = self.production_fixture()
         receipt = self.root / "receipt.json"
         settings = recipe()
@@ -342,7 +348,7 @@ class PairedDataTests(unittest.TestCase):
         policy.write_text("Synthetic cohort with zero unresolved annotation issues.", encoding="utf-8")
         write_json(config, settings)
         resources = self.root / "resources.json"
-        write_json(resources, {"schema": 1, "measurement": MEASUREMENT, "model": MODEL, "known_classes": 2,
+        write_json(resources, {"schema": 1, "measurement": measurement_kind(model_id), "model": model_id, "known_classes": 2,
                                "runtime": runtime(torch.device("cpu")), "recipe_sha256": json_digest(settings),
                                "warmup_updates": 1, "timed_updates": 2,
                                "measurements": [
@@ -357,7 +363,7 @@ class PairedDataTests(unittest.TestCase):
         commit = "1" * 40
 
         def invoke(*args):
-            return dispatch(parse_args(args)[1])
+            return dispatch(parse_args(args, model_id=model_id)[1])
 
         def make(n, **_options):
             return SmallModel(n)
@@ -368,7 +374,7 @@ class PairedDataTests(unittest.TestCase):
                 "standard_vit.model.build_model", side_effect=make), patch("standard_vit.study.build_model", side_effect=make):
             cohort = load_cohort(data_path)
             self.assertTrue(invoke("validate-data", *data)["verified"])
-            initial = invoke("initialize", *run, "--profile", "VIT-E01")
+            initial = invoke("initialize", *run, "--profile", original)
             common = [*run, *evidence, "--initial-sha256", initial["sha256"]]
             approval_data = {
                 "schema": 1, "dataset": cohort.identity, "dataset_receipt_sha256": digest(receipt),
@@ -379,8 +385,13 @@ class PairedDataTests(unittest.TestCase):
                 "calibration_policy": {"cohort": "known_validation", "transfer": "training_matched",
                                        "known_acceptance": settings["known_acceptance"]},
             }
+            if not is_vit:
+                write_json(approval, approval_data)
+                with self.assertRaisesRegex(ValueError, "model"):
+                    invoke("check-readiness", *common, "--profile", original, "--approval-sha256", digest(approval))
+                approval_data["model"] = model_id
             write_json(approval, approval_data)
-            first = [*common, "--profile", "VIT-E01"]
+            first = [*common, "--profile", original]
             with self.assertRaisesRegex(ValueError, "missing"):
                 invoke("train", *first, "--authorize-training")
             with self.assertRaisesRegex(ValueError, "approval SHA-256"):
@@ -401,7 +412,7 @@ class PairedDataTests(unittest.TestCase):
                     invoke("check-readiness", *first, "--approval-sha256", digest(approval))
             write_json(approval, approval_data)
             shared = [*common, "--approval-sha256", digest(approval)]
-            first = [*shared, "--profile", "VIT-E01"]
+            first = [*shared, "--profile", original]
             edited = Path(archives["train_archive"])
             snapshot = edited.read_bytes()
             edited.write_bytes(b"!" * len(snapshot))
@@ -430,23 +441,24 @@ class PairedDataTests(unittest.TestCase):
             with patch("standard_vit.study.check_capacity", side_effect=[None, InterruptedError("fixture pause")]):
                 with self.assertRaisesRegex(InterruptedError, "fixture pause"):
                     invoke("train", *first, "--authorize-training")
-            pair = run_root / "scratch/trial-000"
-            interrupted = read_json(pair / "VIT-E01/registry.json")
+            pair = pair_directory(run_root, "scratch", 0, model_id=model_id)
+            interrupted = read_json(pair / original / "registry.json")
             self.assertEqual(interrupted["status"], "interrupted")
             self.assertEqual(interrupted["checkpoints"]["latest"]["epoch"], 1)
             self.assertEqual(invoke("resume", *first, "--authorize-training")["completed_epochs"], 2)
-            self.assertEqual(invoke("train", *shared, "--profile", "VIT-E02", "--authorize-training")[
+            self.assertEqual(invoke("train", *shared, "--profile", foreground, "--authorize-training")[
                 "completed_epochs"], 2)
             self.assertEqual(len(invoke("cross-evaluate", *run, "--device", "cpu", "--output",
                                         str(evaluations), "--semantic", "--projection", "pca")["evaluations"]), 4)
 
-            measured = invoke("summarize", "--evaluations", str(evaluations), "--run-root", str(run_root),
-                              "--trials", "0", "1", "2", "--output", str(self.root / "summary.json"))
-            for result in measured["test_conditions"].values():
-                self.assertEqual(result["paired"]["auroc"]["count"], 1)
-                self.assertEqual(result["trials"][1]["results"]["VIT-E01"]["status"], "pending")
-            self.assertTrue((self.root / "summary.md").is_file())
-            for profile, condition in (("VIT-E01", "original"), ("VIT-E02", "foreground")):
+            if is_vit:
+                measured = invoke("summarize", "--evaluations", str(evaluations), "--run-root", str(run_root),
+                                  "--trials", "0", "1", "2", "--output", str(self.root / "summary.json"))
+                for result in measured["test_conditions"].values():
+                    self.assertEqual(result["paired"]["auroc"]["count"], 1)
+                    self.assertEqual(result["trials"][1]["results"][original]["status"], "pending")
+                self.assertTrue((self.root / "summary.md").is_file())
+            for profile, condition in ((original, "original"), (foreground, "foreground")):
                 matched, crossed = [read_json(evaluations / profile / "trial-000" / name / "evaluation.json")
                                     for name in ("original", "foreground")]
                 self.assertEqual(matched["training_condition"], condition)
@@ -467,12 +479,18 @@ class PairedDataTests(unittest.TestCase):
                 record = read_json(pair / profile / "registry.json")
                 self.assertEqual(record["status"], "experimentally_verified")
                 self.assertEqual(set(record["evaluations"]), {"original", "foreground"})
-            path = pair / "VIT-E01" / "progress.json"
+                if not is_vit:
+                    artifact = torch.load(evaluations / profile / "trial-000" / "original" / "pooled.pt",
+                                          weights_only=True)
+                    self.assertEqual(artifact["run"]["initialization"]["model"], model_id)
+                    self.assertEqual(artifact["reference"]["features"].shape[1], 3)
+                    self.assertTrue(all(row["partition"] == "known_train" for row in artifact["reference"]["rows"]))
+            path = pair / original / "progress.json"
             progress = read_json(path)
             progress["best_sha256"] = "0" * 64
             write_json(path, progress)
             with self.assertRaisesRegex(ValueError, "provenance"):
-                invoke("evaluate", *run, "--profile", "VIT-E01", "--output", str(evaluations))
+                invoke("evaluate", *run, "--profile", original, "--output", str(evaluations))
 
     def test_background_diagnostics_reconstruct_native_masks(self):
         import pyarrow as pa
@@ -635,6 +653,15 @@ class MetricAndConfigurationTests(unittest.TestCase):
         self.assertIn("unavailable", empty["unknown_detection"])
         known = [{"partition": "known_test", "label": 0, "score": 0.9, "prediction": 0, "top_classes": [0, 1]}]
         self.assertIn("unavailable", evaluate_test_rows(known, 2, 0.8)["unknown_detection"])
+        for invalid_score in (float("nan"), float("inf"), -float("inf")):
+            with self.assertRaisesRegex(ValueError, "finite"):
+                knownness(torch.tensor([[1., invalid_score]]), "msp")
+            with self.assertRaisesRegex(ValueError, "finite"):
+                evaluate_test_rows([{**known[0], "score": invalid_score}], 2, .8)
+        with self.assertRaisesRegex(ValueError, "valid known labels"):
+            evaluate_test_rows([{"partition": "unknown_test", "label": -2, "score": 0.5}], 2, .8)
+        tiny_temperature = knownness(torch.tensor([[1., 1.]]), "energy", temperature=1e-250)
+        self.assertEqual(tiny_temperature.item(), 1.0)
         with self.assertRaisesRegex(ValueError, "known validation"):
             calibration_threshold(known)
 

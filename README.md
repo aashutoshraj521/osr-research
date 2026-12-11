@@ -11,6 +11,9 @@ The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 f
 - [ConvNeXt V2-Base and FCMAE training on Windows](docs/models/CONVNEXTV2.md)
 - [Standard ViT training and evaluation](docs/STANDARD_VIT_TRAINING_PROTOCOL.md)
 - [Standard ViT verification](docs/STANDARD_VIT_VERIFICATION_REPORT.md)
+- [Hiera-Base supervised training and verification](docs/models/HIERA.md)
+- [DINOv3 SSL, Gram and linear probe](docs/models/DINOV3.md)
+- [ResNet-50 supervised training](docs/models/RESNET50.md)
 
 ## Running the pipeline
 

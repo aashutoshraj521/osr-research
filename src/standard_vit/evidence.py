@@ -68,7 +68,8 @@ def verify_archives(paths, identity):
             raise ValueError(f"Acquisition or inventory digest mismatch for {key}")
 
 
-def check_approval(path, trusted_sha256, *, dataset, receipt, settings, strategy, evidence, policy, commit):
+def check_approval(path, trusted_sha256, *, dataset, receipt, settings, strategy, evidence, policy, commit,
+                   model_id=None):
     """Verify the approval whose digest the researcher provides through a trusted channel."""
     if not re.fullmatch(r"[a-f0-9]{64}", trusted_sha256 or "") or digest(path) != trusted_sha256:
         raise ValueError("Researcher approval SHA-256 is missing or differs")
@@ -82,6 +83,8 @@ def check_approval(path, trusted_sha256, *, dataset, receipt, settings, strategy
         "calibration_policy": {"cohort": "known_validation", "transfer": "training_matched",
                                "known_acceptance": settings["known_acceptance"]},
     }
+    if model_id is not None:
+        expected["model"] = model_id
     if not isinstance(approval, dict):
         raise ValueError("Researcher approval must be a JSON object")
     mismatches = sorted(key for key, value in expected.items() if approval.get(key) != value)

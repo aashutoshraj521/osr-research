@@ -9,6 +9,8 @@ import numpy as np
 def knownness(logits, mode="mls", temperature=1.0):
     """Larger scores always favor known classes. Energy uses negative energy."""
     values = logits.float()
+    if values.ndim != 2 or not len(values) or not values.shape[1] or not torch.isfinite(values).all():
+        raise ValueError("Knownness requires nonempty finite [B, K] logits")
     if mode == "mls":
         return values.amax(-1)
     if mode == "msp":
@@ -16,13 +18,20 @@ def knownness(logits, mode="mls", temperature=1.0):
     if not math.isfinite(temperature) or temperature <= 0:
         raise ValueError("Temperature must be positive and finite")
     if mode == "energy":
-        return temperature * torch.logsumexp(values / temperature, dim=-1)
+        maximum = values.amax(-1, keepdim=True)
+        if not torch.finfo(values.dtype).tiny <= temperature <= torch.finfo(values.dtype).max:
+            values, maximum = values.double(), maximum.double()
+        scores = maximum.squeeze(-1) + temperature * torch.logsumexp((values - maximum) / temperature, dim=-1)
+        if not torch.isfinite(scores).all():
+            raise ValueError("Energy knownness exceeds the numeric range")
+        return scores
     raise ValueError(f"Unknown OSR scoring rule: {mode}")
 
 
 def calibration_threshold(rows, target=0.95):
     """Return the highest inclusive threshold meeting the known acceptance target."""
-    if not rows or any(r["partition"] != "known_validation" or r["label"] < 0 for r in rows):
+    if not rows or any(r["partition"] != "known_validation" or type(r["label"]) is not int or r["label"] < 0
+                       for r in rows):
         raise ValueError("Threshold calibration requires known validation records only")
     scores = np.asarray([r["score"] for r in rows], dtype=np.float64)
     if not (0 < target <= 1) or not np.isfinite(scores).all():
@@ -63,6 +72,9 @@ def known_classification(logits, labels):
 def classification_from_rankings(ranked, labels, count):
     ranked = np.asarray(ranked)
     labels = np.asarray(labels)
+    if (ranked.ndim != 2 or not len(ranked) or ranked.shape[1] != min(5, count)
+            or ranked.dtype.kind not in "iu" or (ranked < 0).any() or (ranked >= count).any()):
+        raise ValueError("Invalid ranked class IDs or empty classification cohort")
     matrix = confusion_matrix(labels, ranked[:, 0], count)
     totals = matrix.sum(1)
     return {
@@ -145,10 +157,17 @@ def predict_rows(model, batches, device, *, score, temperature, feature_sink=Non
         if feature_sink is None:
             logits = model(images).float()
         else:
-            logits, features = model.forward_with_features(images)
+            from models.classification import forward_with_features
+
+            logits, features = forward_with_features(model, images)
             logits = logits.float()
-            feature_sink(batch, features, logits)
         scores = knownness(logits, score, temperature).tolist()
+        if logits.shape[0] != images.shape[0]:
+            raise ValueError("The classifier changed the input batch size")
+        if feature_sink is not None:
+            if features.ndim != 2 or len(features) != len(logits) or not torch.isfinite(features).all():
+                raise ValueError("Expected finite pooled features aligned with the input batch")
+            feature_sink(batch, features, logits)
         extra = {name: knownness(logits, name, temperature).tolist() for name in additional_scores}
         rankings = logits.argsort(dim=-1, descending=True, stable=True)[:, :5].tolist()
         columns = ("instance_id", "source_image_id", "source_split", "wnid",
@@ -168,6 +187,9 @@ def predict_rows(model, batches, device, *, score, temperature, feature_sink=Non
 def evaluate_test_rows(rows, num_classes, threshold):
     if any(r["partition"] not in {"known_test", "unknown_test"} for r in rows):
         raise ValueError("Evaluation metrics require final test records")
+    if not math.isfinite(threshold) or any(not math.isfinite(r["score"]) or type(r["label"]) is not int
+                                           or not -1 <= r["label"] < num_classes for r in rows):
+        raise ValueError("Expected finite scores, valid known labels and -1 for unknowns")
     known = [r for r in rows if r["label"] >= 0]
     if any((r["partition"] == "known_test") != (r["label"] >= 0) for r in rows):
         raise ValueError("Final test partitions and known labels disagree")

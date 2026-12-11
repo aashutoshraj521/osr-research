@@ -2,7 +2,6 @@
 
 from collections import Counter
 import hashlib
-import json
 
 import torch
 
@@ -12,7 +11,7 @@ from convnextv2.trainer import (
 )
 from dinov3.trainer import environment, precision
 from models import build_resnet50
-from standard_vit.repro import capture_rng, exclusive_writer, initialize_rng, restore_rng, seed, write_json
+from standard_vit.repro import bind_initialization, capture_rng, initialize_rng, restore_rng, seed
 
 CHECKPOINT_FORMAT = "osr-resnet50-v1"
 
@@ -27,16 +26,6 @@ def initialize_model(base, device):
         fingerprint.update(f"{name}:{array.dtype}:{array.shape}\n".encode())
         fingerprint.update(array.tobytes())
     return model, fingerprint.hexdigest()
-
-
-def bind_initialization(directory, fingerprint):
-    path = directory / "initialization.json"
-    with exclusive_writer(directory / "initialization.lock"):
-        if path.exists():
-            if json.loads(path.read_text(encoding="utf-8"))["sha256"] != fingerprint:
-                raise ValueError("Both conditions must start from identical parameters and buffers")
-        else:
-            write_json(path, {"sha256": fingerprint})
 
 
 def amp_precision(device, mode):

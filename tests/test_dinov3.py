@@ -19,7 +19,7 @@ from dinov3.config import DEFAULT, load_config
 from dinov3.data import MultiCrop, SSLDataset, diagnostic_masks, loader, make_masks, read_study
 from dinov3.linear import evaluate, fit_linear
 from dinov3.ssl import DinoSSL, dino_loss, gram_loss, ibot_loss, sinkhorn
-from dinov3.trainer import base_identity, completed_ssl, fit_ssl, optimizer_step, schedules
+from dinov3.trainer import base_identity, completed_ssl, fit_ssl, optimizer_step, read_checkpoint, schedules
 from models import DinoLinearClassifier, build_dinov3
 from models.dinov3 import AxialRotary, DinoVisionTransformer, rotate_patches
 from standard_vit.metrics import knownness
@@ -255,8 +255,16 @@ class DinoTests(unittest.TestCase):
             fit_ssl(train, restart, base, device, resume=True, report=lambda _: None)
             _, expected = completed_ssl(clean, base, "ssl")
             _, resumed = completed_ssl(restart, base, "ssl")
-            for key, param in expected["teacher"].items():
-                torch.testing.assert_close(resumed["teacher"][key], param, rtol=0, atol=0)
+            for role in ("student", "teacher"):
+                for key, param in expected[role].items():
+                    torch.testing.assert_close(resumed[role][key], param, rtol=0, atol=0)
+            with patch("dinov3.trainer.git_commit", return_value="0" * 40):
+                with self.assertRaisesRegex(ValueError, "original code revision"):
+                    fit_ssl(train, restart, base, device, resume=True, report=lambda _: None)
+            corrupted = root / "corrupt.pt"
+            corrupted.write_bytes(b"corrupt checkpoint")
+            with self.assertRaisesRegex(ValueError, "integrity check"):
+                read_checkpoint(corrupted, base)
             second = base_identity(cfg, identity, "DINOv3-E2", "foreground")
             with self.assertRaisesRegex(ValueError, "different condition"):
                 fit_ssl(foreground, clean, second, device, resume=True)
@@ -272,13 +280,29 @@ class DinoTests(unittest.TestCase):
             for stage, path, provenance in (("ssl", clean, base), ("gram", clean, base),
                                             ("ssl", root / "foreground", second)):
                 fit_linear(samples, len(classes.classes), path, provenance, stage, device, report=lambda _: None)
-                output = evaluate(samples, len(classes.classes), path, provenance, stage, device,
-                                  test_condition="original")
-                self.assertEqual(output["test_size"], 3)
-                self.assertIn("auroc", output["unknown_detection"])
-                self.assertIn("oscr", output["unknown_detection"])
-                self.assertIn("tnr_at_95_tpr", output["unknown_detection"])
-                self.assertIn("hard", output["by_difficulty"])
+                for condition in ("original", "foreground"):
+                    output = evaluate(samples, len(classes.classes), path, provenance, stage, device,
+                                      test_condition=condition)
+                    self.assertEqual(output["test_size"], 3)
+                    self.assertIn("auroc", output["unknown_detection"])
+                    self.assertIn("oscr", output["unknown_detection"])
+                    self.assertIn("tnr_at_95_tpr", output["unknown_detection"])
+                    self.assertIn("hard", output["by_difficulty"])
+
+            from dinov3.linear import export_features
+
+            artifact = root / "features.parquet"
+            export_features(samples, classes.classes, clean, base, "gram", device,
+                            condition="original", partition="known_train", output=artifact)
+            table = pq.read_table(artifact)
+            self.assertEqual(table["instance_id"].to_pylist(),
+                             [row.instance_id for row in train.rows])
+            self.assertEqual(set(table["partition"].to_pylist()), {"known_train"})
+            meta = json.loads(table.schema.metadata[b"osr"])
+            self.assertEqual(meta["class_to_index"], classes.classes)
+            self.assertEqual(meta["teacher_stage"], "gram")
+            self.assertEqual(len(meta["linear_checkpoint_sha256"]), 64)
+            self.assertEqual(table["features"].type.list_size, meta["feature_dimension"])
 
 
 if __name__ == "__main__":

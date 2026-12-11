@@ -1,0 +1,10 @@
+{
+  "model": "hiera_base_224",
+  "resolution": 224,
+  "master_seed": 42,
+  "training_enabled": false,
+  "primary": {
+    "HIERA-ORIGINAL": {"condition": "original", "initialization": "scratch"},
+    "HIERA-FOREGROUND": {"condition": "foreground", "initialization": "scratch"}
+  }
+}

@@ -3,6 +3,7 @@
 from collections import defaultdict
 import math
 from pathlib import Path
+from zipfile import BadZipFile, ZipFile
 import platform
 import time
 
@@ -11,7 +12,8 @@ import torchvision
 
 from models import build_dinov3
 from models.dinov3 import PATCH_SIZE
-from standard_vit.repro import atomic_write, capture_rng, digest, initialize_rng, json_digest, restore_rng, seed
+from standard_vit.evidence import git_commit
+from standard_vit.repro import atomic_write, bind_initialization, capture_rng, digest, initialize_rng, json_digest, restore_rng, seed
 
 from .data import loader, make_masks
 from .ssl import DinoSSL
@@ -153,10 +155,29 @@ def checkpoint_state(path, identity, **contents):
 
 
 def read_checkpoint(path, identity):
-    state = torch.load(path, map_location="cpu", weights_only=True)
+    with Path(path).open("rb") as stream:
+        try:
+            with ZipFile(stream) as archive:
+                if archive.testzip() is not None:
+                    raise ValueError(f"DINOv3 checkpoint failed its ZIP integrity check: {path}")
+        except BadZipFile as exc:
+            raise ValueError(f"DINOv3 checkpoint failed its ZIP integrity check: {path}") from exc
+        stream.seek(0)
+        state = torch.load(stream, map_location="cpu", weights_only=True)
     if state.get("format") != CHECKPOINT_FORMAT or state.get("identity") != identity:
         raise ValueError(f"Checkpoint belongs to a different condition, dataset, recipe or stage: {path}")
     return state
+
+
+def resume_provenance(device):
+    current = environment(device)
+    current.pop("free_bytes", None)
+    return {"revision": git_commit(), "environment": current}
+
+
+def check_resume(state, provenance):
+    if state.get("resume_provenance") != provenance:
+        raise ValueError("DINOv3 resume requires the original code revision and software/device environment")
 
 
 def stage_identity(base, stage, parent=None):
@@ -202,7 +223,7 @@ def tensor_state_digest(module):
     return sha.hexdigest()
 
 
-def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, report=print):
+def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, report=print, pair_root=None):
     directory = Path(directory)
     path, identity = ssl_stage(directory, base, gram=gram)
     config = base["recipe"]
@@ -230,11 +251,11 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
     scaler = torch.amp.GradScaler("cuda", enabled=dtype == torch.float16)
     sampler = torch.Generator().manual_seed(0)
     topology = environment(device)
+    provenance = resume_provenance(device)
     progress = {"step": 0, "epoch": 0, "batch": 0, "skipped": 0, "anchor_refreshes": 0}
     if resume:
         state = read_checkpoint(path, identity)
-        if state["environment"]["device"] != topology["device"]:
-            raise ValueError("Resume must use the checkpoint's device type and index")
+        check_resume(state, provenance)
         model.student.load_state_dict(state["student"])
         model.teacher.load_state_dict(state["teacher"])
         if gram:
@@ -245,7 +266,9 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
         progress = state["progress"]
         fingerprint = state["initial_weights_sha256"]
         del state
-    else:
+    if pair_root is not None:
+        bind_initialization(pair_root, fingerprint)
+    if not resume:
         checkpoint_state(path.with_name("initial.pt"), identity, student=model.student.state_dict(),
                          initial_weights_sha256=fingerprint)
 
@@ -254,7 +277,7 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
                          teacher=model.teacher.state_dict(), optimizer=optimizer.state_dict(),
                          scaler=scaler.state_dict(), rng=capture_rng(device, sampler),
                          anchor=model.anchor.state_dict() if gram else None,
-                         initial_weights_sha256=fingerprint, environment=topology)
+                         initial_weights_sha256=fingerprint, environment=topology, resume_provenance=provenance)
 
     if not resume:
         save()

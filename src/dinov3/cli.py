@@ -4,11 +4,12 @@ import argparse
 import json
 from pathlib import Path
 
+from standard_vit.data import PARTITIONS
 from standard_vit.repro import exclusive_writer, json_digest, write_json
 
 from .config import CONDITIONS, DEFAULT, load_config
 from .data import MultiCrop, SSLDataset, diagnostic_masks, read_study
-from .linear import evaluate, fit_linear
+from .linear import evaluate, export_features, fit_linear
 from .trainer import base_identity, fit_ssl, select_device
 
 
@@ -21,20 +22,24 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     validate = sub.add_parser("validate-config")
     validate.add_argument("--config", type=Path, default=DEFAULT)
-    for name in ("ssl", "gram", "linear", "evaluate"):
+    for name in ("ssl", "gram", "linear", "evaluate", "features"):
         command = sub.add_parser(name)
         command.add_argument("--profile", choices=CONDITIONS, required=True)
         command.add_argument("--data", type=Path, required=True)
         command.add_argument("--run-dir", type=Path, required=True)
         command.add_argument("--config", type=Path, default=DEFAULT)
         command.add_argument("--device", default="cuda:0")
-        if name in ("linear", "evaluate"):
+        if name in ("linear", "evaluate", "features"):
             command.add_argument("--source-stage", choices=("ssl", "gram"), default="ssl")
-        if name == "evaluate":
+        if name in ("evaluate", "features"):
             command.add_argument("--test-condition", choices=("original", "foreground"))
-            command.add_argument("--score", choices=("mls", "energy", "msp"), default="mls")
             command.add_argument("--output", type=Path, required=True)
+            if name == "evaluate":
+                command.add_argument("--score", choices=("mls", "energy", "msp"), default="mls")
+            else:
+                command.add_argument("--partition", choices=PARTITIONS, required=True)
         else:
+            command.add_argument("--pair-root", type=Path, help="Shared root of both runs. Defaults to the run directory's parent.")
             command.add_argument("--resume", action="store_true")
             command.add_argument("--authorize-training", action="store_true", required=True)
     args = parser.parse_args(argv)
@@ -44,11 +49,20 @@ def main(argv=None):
         return
     if args.action == "evaluate" and args.output.suffix.lower() != ".json":
         parser.error("--output must be a JSON path")
+    if args.action == "features" and (args.output.suffix.lower() != ".parquet" or args.output.exists()):
+        parser.error("--output must be a new Parquet path")
     device = select_device(args.device)
     condition = CONDITIONS[args.profile]
     with exclusive_writer(args.run_dir / "writer.lock"):
         samples, classes, manifest, data, exposure = read_study(args.data)
+        if exposure["multi_label_selected_sources"]:
+            raise ValueError("Resolve conflicting labels for repeated original images in the reviewed cohort")
         base = base_identity(config, data, args.profile, condition)
+        if args.action in ("ssl", "gram", "linear"):
+            from convnextv2.cli import bind_pair
+
+            pair_root = (args.pair_root or args.run_dir.resolve().parent) / "dinov3-pair"
+            bind_pair(pair_root, {**base, "class_to_index": classes.classes})
         report({"profile": args.profile, "condition": condition, "dataset": data, "exposure": exposure})
         if args.action in ("ssl", "gram"):
             gram = args.action == "gram"
@@ -59,10 +73,15 @@ def main(argv=None):
             masks = (diagnostic_masks(manifest, train_rows, runtime["diagnostic_samples"])
                      if condition == "foreground" else {})
             dataset = SSLDataset(train_rows, condition, transform, run_seed=config["seed"], masks=masks)
-            fit_ssl(dataset, args.run_dir, base, device, gram=gram, resume=args.resume, report=report)
+            fit_ssl(dataset, args.run_dir, base, device, gram=gram, resume=args.resume, report=report,
+                    pair_root=pair_root)
         elif args.action == "linear":
             fit_linear(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
                        resume=args.resume, report=report)
+        elif args.action == "features":
+            export_features(samples, classes.classes, args.run_dir, base, args.source_stage, device,
+                            condition=args.test_condition or condition, partition=args.partition, output=args.output)
+            report({"features": str(args.output), "profile": args.profile, "partition": args.partition})
         else:
             result = evaluate(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
                               test_condition=args.test_condition or condition, score=args.score)

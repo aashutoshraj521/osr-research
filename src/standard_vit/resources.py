@@ -1,4 +1,4 @@
-"""Bounded synthetic ViT-B/16 resource measurements on the selected device."""
+"""Bounded synthetic supervised resource measurements on the selected device."""
 
 from importlib.metadata import version
 import math
@@ -16,6 +16,10 @@ from .repro import initialize_rng, json_digest, write_json
 
 
 MEASUREMENT = "synthetic_vit_training_steps"
+
+
+def measurement_kind(model_id):
+    return MEASUREMENT if model_id == MODEL else "synthetic_hiera_training_steps"
 
 
 def runtime(device):
@@ -41,9 +45,9 @@ def free_gpu_bytes(device):
     return torch.cuda.mem_get_info(device)[0]
 
 
-def resource_check(device, settings, evidence, *, classes):
+def resource_check(device, settings, evidence, *, classes, model_id=MODEL):
     if (not isinstance(evidence, dict) or evidence.get("schema") != 1
-            or evidence.get("measurement") != MEASUREMENT or evidence.get("model") != MODEL
+            or evidence.get("measurement") != measurement_kind(model_id) or evidence.get("model") != model_id
             or evidence.get("known_classes") != classes or evidence.get("runtime") != runtime(device)
             or evidence.get("recipe_sha256") != json_digest(settings)
             or type(evidence.get("warmup_updates")) is not int or evidence["warmup_updates"] < 1
@@ -78,7 +82,7 @@ def check_capacity(device, reserved_bytes):
         raise InterruptedError("Free CUDA capacity fell below the measured peak reservation")
 
 
-def assess(settings, device, classes, batches, warmup, timed, output):
+def assess(settings, device, classes, batches, warmup, timed, output, *, model_id=MODEL):
     if (not batches or len(set(batches)) != len(batches) or not all(1 <= n <= 16 for n in batches)
             or not 1 <= warmup <= 5 or not 2 <= timed <= 10
             or sum(batches) * (warmup + timed) * settings["accumulation"] > 8192):
@@ -93,15 +97,15 @@ def assess(settings, device, classes, batches, warmup, timed, output):
         if settings["precision"] == "bf16" and not native_bf16:
             raise ValueError("The selected CUDA device lacks native BF16 support")
 
-    rows = [measure(settings, device, classes, n, warmup, timed) for n in sorted(batches)]
-    report = {"schema": 1, "measurement": MEASUREMENT, "model": MODEL, "known_classes": classes,
+    rows = [measure(settings, device, classes, n, warmup, timed, model_id=model_id) for n in sorted(batches)]
+    report = {"schema": 1, "measurement": measurement_kind(model_id), "model": model_id, "known_classes": classes,
               "recipe_sha256": json_digest(settings), "runtime": runtime(device), "native_bf16": native_bf16,
               "warmup_updates": warmup, "timed_updates": timed, "measurements": rows}
     write_json(output, report)
     return report
 
 
-def measure(settings, device, classes, batch, warmup, timed):
+def measure(settings, device, classes, batch, warmup, timed, *, model_id=MODEL):
     def synchronize():
         if device.type == "cuda":
             torch.cuda.synchronize(device)
@@ -115,7 +119,7 @@ def measure(settings, device, classes, batch, warmup, timed):
             raise InterruptedError(f"Insufficient free CUDA memory for the bounded micro-batch {batch} probe")
     initialize_rng("resource-assessment", device)
     model = build_model(classes, drop_path_rate=settings["drop_path_rate"],
-                        gradient_checkpointing=settings["gradient_checkpointing"]).to(device).train()
+                        gradient_checkpointing=settings["gradient_checkpointing"], model_id=model_id).to(device).train()
     options = {**settings, "warmup_updates": 0}
     optimizer, _ = optimizer_and_scheduler(model, options, warmup + timed)
     dtype, scaler = precision(device, settings["precision"])
@@ -161,6 +165,11 @@ def measure(settings, device, classes, batch, warmup, timed):
     forward, backward, update = (mean(values) for values in zip(*timings, strict=True))
     return {
         "micro_batch_size": batch, "effective_batch_size": batch * accumulation,
+        "input_shape": list(images.shape), "objective": "cross_entropy",
+        "parameters": sum(p.numel() for p in model.parameters()),
+        "trainable_parameters": sum(p.numel() for p in model.parameters() if p.requires_grad),
+        "optimizer_state_bytes": sum(value.numel() * value.element_size() for state in optimizer.state.values()
+                                     for value in state.values() if torch.is_tensor(value)),
         "precision": settings["precision"], "free_before_bytes": free,
         "peak_allocated_bytes": torch.cuda.max_memory_allocated(device) if free is not None else None,
         "peak_reserved_bytes": torch.cuda.max_memory_reserved(device) if free is not None else None,

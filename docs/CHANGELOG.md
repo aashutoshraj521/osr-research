@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — Guarded Hiera and five-family integration
+
+Integrated Standard ViT, completed Hiera scratch training and paired verification, and added shared classifier access, DINOv3 feature export, and stricter resume and score validation.
+
 ## 2026-12-11 — Foreground-aware ConvNeXt V2 pretraining
 
 Audited the Base encoder and dense masked decoder. Added the paired foreground-weighted objective, packed-mask preflight, coverage reporting, and explicit standard FCMAE checkpoint compatibility.

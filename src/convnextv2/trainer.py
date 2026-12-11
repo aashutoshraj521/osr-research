@@ -14,8 +14,9 @@ from torch.nn import functional as F
 
 from dinov3.trainer import environment, precision
 from models import build_convnextv2_base
+from standard_vit.model import tensor_digest
 from standard_vit.repro import (
-    atomic_write, capture_rng, digest, initialize_rng, restore_rng, seed, write_json,
+    atomic_write, bind_initialization, capture_rng, digest, initialize_rng, restore_rng, seed, write_json,
 )
 
 from .config import loss_settings, require_budget
@@ -83,6 +84,7 @@ def setup_model(root, base, stage, scratch, *, resume=False):
     checkpoint = transfer = None
     classes = len(base["class_to_index"])
     model = build_model(base["recipe"], classes, stage)
+    initialization = tensor_digest(model)
     if stage == "finetune" and not scratch:
         identity = stage_identity(base, "pretrain")
         if resume:
@@ -92,8 +94,8 @@ def setup_model(root, base, stage, scratch, *, resume=False):
                 root / "pretrain", identity, complete=True, checkpoint_format=recipe_checkpoint_format(base["recipe"]),
             )
             transfer = transfer_encoder(model, checkpoint["model"])
-        return model, stage_identity(base, stage, parent=record["sha256"]), transfer
-    return model, stage_identity(base, stage, scratch=scratch), transfer
+        return model, stage_identity(base, stage, parent=record["sha256"]), transfer, initialization
+    return model, stage_identity(base, stage, scratch=scratch), transfer, initialization
 
 
 def mask_batch(batch, ratio, *, epoch=None):
@@ -284,7 +286,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
     if resume != (directory / "latest.json").is_file():
         raise ValueError("An existing stage requires --resume, and --resume requires latest.json")
     initialize_rng(f"convnextv2:{stage}", device)
-    model, identity, transfer = setup_model(root, base, stage, scratch, resume=resume)
+    model, identity, transfer, initialization = setup_model(root, base, stage, scratch, resume=resume)
     model.to(device)
     amp_dtype = precision(device, runtime["precision"])
     scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype == torch.float16)
@@ -303,15 +305,19 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
         "planned_sample_exposures": opts["steps"] * effective, "dropped_tail_per_epoch": len(train) % effective,
     }
     current_environment = {**environment(device), "timm": timm.__version__}
-    provenance = {"git_commit": git_head(), "environment": current_environment}
+    provenance = {"git_commit": git_head(), "environment": current_environment,
+                  "scratch_initialization_sha256": initialization}
     progress = {"optimizer_steps": 0, "epoch": 0, "update_in_epoch": 0, "sample_exposures": 0}
     record = None
     if resume:
         state, record = read_checkpoint(directory, identity, checkpoint_format=checkpoint_format)
         saved_environment = state["provenance"]["environment"]
         keys = ("device", "python", "torch", "torchvision", "timm", "cuda_runtime", "gpu")
-        if any(current_environment.get(key) != saved_environment.get(key) for key in keys):
-            raise ValueError("For deterministic resume use the same software and device")
+        saved = state["provenance"]
+        if (any(current_environment.get(key) != saved_environment.get(key) for key in keys)
+                or saved["git_commit"] != provenance["git_commit"]
+                or saved.get("scratch_initialization_sha256") != initialization):
+            raise ValueError("For deterministic resume use the original code, software, device and scratch initialization")
         model.load_state_dict(state["model"], strict=True)
         optimizer.load_state_dict(state["optimizer"])
         scheduler.load_state_dict(state["scheduler"])
@@ -319,6 +325,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
         restore_rng(state["rng"], sampler, device)
         progress, transfer, provenance = state["progress"], state["encoder_transfer"], state["provenance"]
         del state
+    bind_initialization(root.parent / f"{directory.name}-initialization", initialization)
     report({"stage": stage, "budget": budget, "environment": current_environment, "encoder_transfer": transfer})
     train_numerator = train_units = 0
     train_coverage = Counter()

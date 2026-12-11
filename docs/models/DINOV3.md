@@ -1,0 +1,40 @@
+# Scratch DINOv3 on Windows
+
+`DINOv3-E1` uses the original RGB view. `DINOv3-E2` uses the matched foreground RGB view. The scratch ViT-B/16 follows the local fast-training recipe with 12 blocks, width 768, axial patch RoPE and no storage tokens by default. SSL optimizes DINO, iBOT and KoLeo with an EMA teacher. Gram is a subsequent stage with an independently frozen anchor and its configured copy schedule. The linear probe trains only a K-way head on the completed EMA backbone. The [implementation record](../IMPLEMENTATION_RECORD.md#09--dinov3-recognition) specifies the local adaptations.
+
+Use the [reviewed matched-cohort specification](CONVNEXTV2.md). Both profiles must use the same config, class mapping and cohort. The command binds them in `dinov3-pair` under the run directories' common parent or under `--pair-root`. It checks all known-training object annotations, canonical active membership and image digests. The SSL and Gram stages also bind the shared scratch fingerprint. Keep the configured step counts provisional until the researcher approves a production budget and image/crop policy.
+
+~~~powershell
+$python = '..\test research\.venv\Scripts\python.exe'
+$config = 'configs/dinov3.json'
+$study = 'D:/OSR-Study'
+$common = @('--device', 'cuda:0', '--config', $config, '--data', "$study/dataset-paired.json")
+$original = $common + @('--profile', 'DINOv3-E1', '--run-dir', "$study/dinov3/original")
+$foreground = $common + @('--profile', 'DINOv3-E2', '--run-dir', "$study/dinov3/foreground")
+& $python -B scripts/dinov3.py validate-config --config $config
+
+# Future execution requires approved data, scope and budget.
+& $python -B scripts/dinov3.py ssl @original --authorize-training
+& $python -B scripts/dinov3.py ssl @foreground --authorize-training
+& $python -B scripts/dinov3.py gram @original --authorize-training
+& $python -B scripts/dinov3.py gram @foreground --authorize-training
+& $python -B scripts/dinov3.py linear @original --source-stage gram --authorize-training
+& $python -B scripts/dinov3.py linear @foreground --source-stage gram --authorize-training
+~~~
+
+Add `--resume` to the matching stage command after interruption. Restart uses the latest published SSL/Gram update or probe epoch. New checkpoints bind the code revision and stable runtime fields and are checked before tensor reads. Earlier checkpoint files can still be evaluated and exported when the stage, cohort and recipe match. They lack the provenance required for resuming with this runner.
+
+~~~powershell
+foreach ($condition in @('original', 'foreground')) {
+    & $python -B scripts/dinov3.py evaluate @original --source-stage gram --test-condition $condition `
+        --output "$study/dinov3/original-on-$condition.json"
+    & $python -B scripts/dinov3.py evaluate @foreground --source-stage gram --test-condition $condition `
+        --output "$study/dinov3/foreground-on-$condition.json"
+}
+& $python -B scripts/dinov3.py features @original --source-stage gram --partition known_train `
+    --output "$study/dinov3/original-known-train.parquet"
+~~~
+
+Calibration uses the checkpoint's training image condition in known validation. Repeat with `--score energy` or `--score msp` if needed. The Parquet export contains one feature and logit row per selected instance, with class and partition labels, source and box identities, and both the linear and teacher checkpoint digests. For training-derived fitting use `known_train` with the checkpoint's training image condition. The teacher's `forward_features` separately returns the dense patch grid for patch-level consumers.
+
+Foreground crop diagnostics read explicit masks and count local crop rectangles with zero or near-zero foreground. They leave the crop draws unchanged. The measured diagnostic is sensitive to mask extent and placement. Crop acceptance, local-view weighting and exposure changes require review before adoption.

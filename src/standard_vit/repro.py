@@ -100,3 +100,13 @@ def exclusive_writer(path):
         except OSError as error:
             raise PermissionError(f"An active writer holds {path}") from error
         yield
+
+
+def bind_initialization(directory, fingerprint):
+    path = directory / "initialization.json"
+    with exclusive_writer(directory / "initialization.lock"):
+        if path.exists():
+            if json.loads(path.read_text(encoding="utf-8"))["sha256"] != fingerprint:
+                raise ValueError("Both conditions must start from identical parameters and buffers")
+        else:
+            write_json(path, {"sha256": fingerprint})

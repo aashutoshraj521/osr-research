@@ -1,5 +1,15 @@
 # Project status
 
+## Guarded Hiera and shared architecture integration (2026-12-11)
+
+- **Date and phase** 2026-12-11 IST, synthetic architecture integration.
+- **Approved work** Complete Hiera scratch supervision and resolve shared integration defects. Preserve model sizes, FCMAE reconstruction and the guarded study conditions.
+- **Completed implementation and files** Added [Hiera CLI and profiles](models/HIERA.md), [classifier adapter](../src/models/classification.py) and [DINOv3 feature export and paired run controls](models/DINOV3.md). Bound DINOv3 and ConvNeXt resume to code and runtime, and hardened shared validation of labels and scores.
+- **Commands and results** With `PYTHONPATH=src;tests`, `python -B -m unittest test_hiera test_standard_vit test_dinov3 -v` passed 30/30 in 36.602 s. The subsequent `python -B -m unittest test_convnextv2 test_resnet50 test_dinov3 -v` passed 21/21 in 82.998 s. Both exited 0 with no skips. Full Hiera BF16 on synthetic cohorts shared its paired initial state and reproduced 301/301 model tensors after restart.
+- **Verification boundaries and known errors** The changes are dataset independent. Reader and runtime gates differ by family. Earlier checkpoints without required restart metadata remain readable for compatible evaluation. DINOv3 and ConvNeXt V2 production stages need a reviewed cohort and budget.
+- **Pending tasks and decisions** Review actual resource and crop/mask behavior, repeated exposures, class boundaries, evaluation transforms and any move to rectangular buckets before production. Complete repository regression and document the integrated result before publishing main.
+- **Evidence and Git identifiers** [Hiera runbook](models/HIERA.md), [DINOv3 runbook](models/DINOV3.md). Base merge 5588ab7b95f1717385cb0d00167af649509eba67. This checkpoint subject is “Complete guarded Hiera training and shared architecture interfaces”.
+
 ## Standard ViT integration checkpoint (2026-12-11)
 
 - **Date and phase** 2026-12-11 IST, dataset-independent architecture integration.

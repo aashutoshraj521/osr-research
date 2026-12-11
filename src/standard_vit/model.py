@@ -7,17 +7,26 @@ import re
 import torch
 import timm
 
+from .config import HIERA_MODEL, VIT_MODEL
 from .repro import atomic_write, digest, exclusive_writer, seed
 
 
-MODEL = "vit_base_patch16_224"
+MODEL = VIT_MODEL
 FALLBACK = "vit_base_patch16_224.augreg_in1k"
 FALLBACK_SHA256 = "678a1ce471be7da9822fe2508497a5bcf6da4c6802053151b232ba88a42c21a2"
 
 
-def build_model(num_classes, *, drop_path_rate=0.0, gradient_checkpointing=False):
+def build_model(num_classes, *, drop_path_rate=0.0, gradient_checkpointing=False, model_id=MODEL):
     if type(num_classes) is not int or num_classes < 2:
         raise ValueError("The approved split must contain at least two known classes")
+    if model_id == HIERA_MODEL:
+        from models import build_hiera_base_224
+
+        if drop_path_rate or gradient_checkpointing:
+            raise ValueError("Require standard Hiera-Base backbone settings")
+        return build_hiera_base_224(num_classes)
+    if model_id != MODEL:
+        raise ValueError(f"Unsupported supervised study model: {model_id}")
     model = timm.create_model(MODEL, pretrained=False, num_classes=num_classes,
                               drop_path_rate=drop_path_rate)
     model.requires_grad_(True)
@@ -59,23 +68,30 @@ def load_pretrained_backbone(model, artifact, sha256):
 
 
 def initial_model(known, trial, *, strategy="scratch", artifact=None, artifact_sha256=None,
-                  drop_path_rate=0.0, gradient_checkpointing=False):
+                  drop_path_rate=0.0, gradient_checkpointing=False, model_id=MODEL):
     if strategy not in {"scratch", FALLBACK}:
         raise ValueError("Unknown initialization strategy")
+    if model_id != MODEL and strategy != "scratch":
+        raise ValueError("Hiera supports scratch initialization only")
     if strategy == "scratch" and (artifact is not None or artifact_sha256 is not None):
         raise ValueError("Scratch initialization accepts no pretrained artifact")
     if strategy == FALLBACK and (artifact is None or artifact_sha256 is None):
         raise ValueError("Fallback requires the approved local artifact")
     if strategy == FALLBACK and artifact_sha256 != FALLBACK_SHA256:
         raise ValueError("Fallback does not identify the pinned ImageNet-1K artifact")
-    value = seed("vit_initialization", run=f"{strategy}:trial-{trial}", stream="weights")
+    value = initialization_seed(model_id, strategy, trial)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(value)
         model = build_model(len(known), drop_path_rate=drop_path_rate,
-                            gradient_checkpointing=gradient_checkpointing)
+                            gradient_checkpointing=gradient_checkpointing, model_id=model_id)
     if strategy == FALLBACK:
         load_pretrained_backbone(model, artifact, artifact_sha256)
     return model, value
+
+
+def initialization_seed(model_id, strategy, trial):
+    operation = "vit_initialization" if model_id == MODEL else "hiera_initialization"
+    return seed(operation, run=f"{strategy}:trial-{trial}", stream="weights")
 
 
 def tensor_digest(model):
@@ -93,7 +109,7 @@ def create_initial(path, known, trial, **options):
             raise FileExistsError(f"Initial state already exists: {path}")
         model, value = initial_model(known, trial, **options)
         provenance = {
-            "model": MODEL, "timm": timm.__version__, "torch": str(torch.__version__),
+            "model": options.get("model_id", MODEL), "timm": timm.__version__, "torch": str(torch.__version__),
             "strategy": options.get("strategy", "scratch"), "pretrained_sha256": options.get("artifact_sha256"),
             "known": list(known), "trial": trial, "seed": value, "tensor_sha256": tensor_digest(model),
         }
@@ -102,7 +118,7 @@ def create_initial(path, known, trial, **options):
         return provenance, digest(path)
 
 
-def restore_initial(model, path, sha256, known, trial, strategy, *, verify_scratch=False):
+def restore_initial(model, path, sha256, known, trial, strategy, *, verify_scratch=False, model_id=MODEL):
     if not re.fullmatch(r"[a-f0-9]{64}", sha256 or ""):
         raise ValueError("The paired initial state requires its SHA-256")
     with Path(path).open("rb") as stream:
@@ -110,9 +126,9 @@ def restore_initial(model, path, sha256, known, trial, strategy, *, verify_scrat
             raise ValueError("Paired initial state SHA-256 mismatch")
         stream.seek(0)
         state = torch.load(stream, weights_only=True, map_location="cpu")
-    expected = {"model": MODEL, "strategy": strategy, "known": list(known), "trial": trial,
+    expected = {"model": model_id, "strategy": strategy, "known": list(known), "trial": trial,
                 "timm": timm.__version__, "torch": str(torch.__version__),
-                "seed": seed("vit_initialization", run=f"{strategy}:trial-{trial}", stream="weights"),
+                "seed": initialization_seed(model_id, strategy, trial),
                 "pretrained_sha256": FALLBACK_SHA256 if strategy == FALLBACK else None}
     if any(state["provenance"][k] != v for k, v in expected.items()):
         raise ValueError("Initial state provenance differs from this paired trial")
@@ -121,7 +137,7 @@ def restore_initial(model, path, sha256, known, trial, strategy, *, verify_scrat
     if state["provenance"].get("tensor_sha256", tensors) != tensors:
         raise ValueError("Initial state tensor SHA-256 mismatch")
     if verify_scratch and strategy == "scratch":
-        reference, _ = initial_model(known, trial)
+        reference, _ = initial_model(known, trial, model_id=model_id)
         if tensor_digest(reference) != tensors:
             raise ValueError("Initial tensors differ from the canonical scratch seed")
     return {**state["provenance"], "tensor_sha256": tensors}

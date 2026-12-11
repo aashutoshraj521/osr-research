@@ -11,7 +11,7 @@ from pyarrow.parquet import ParquetFile
 
 from readiness import preflight
 from .evidence import acquisition_evidence, check_approval, git_commit, verify_archives
-from .config import read_json
+from .config import VIT_MODEL, read_json
 from .data import (ClassSplit, PairedDataset, active_membership, annotation_audit, exposure_summary,
                    paired_samples, verify_paired_images)
 from .engine import epoch_path, fit, read_checkpoint
@@ -118,7 +118,7 @@ def load_cohort(path):
 
 
 def dataset_report(cohort):
-    annotations = annotation_audit(cohort.samples, cohort.classes)
+    annotations = annotation_audit(cohort.samples, cohort.classes, known_only=True)
     eligible = not (annotations["conflicting_cohort_labels"] or annotations["annotated_unknown_training_exposure"])
     return {"schema": 1, "verified": eligible, "dataset": cohort.identity,
             "checked_images": verify_paired_images(cohort.samples),
@@ -142,6 +142,7 @@ def check_receipt(cohort, path):
 
 
 def production_gate(args, profile, settings, cohort):
+    model_id = args.model_id
     commit = git_commit(require_clean=True)
     train_samples = sum(row.partition == "known_train" for row in cohort.samples)
     total_updates = settings["epochs"] * ceil(train_samples / (settings["micro_batch_size"] * settings["accumulation"]))
@@ -150,11 +151,11 @@ def production_gate(args, profile, settings, cohort):
     approval = check_approval(
         args.approval, args.approval_sha256, dataset=cohort.identity, receipt=args.receipt,
         settings=settings, strategy=profile["initialization"], evidence=args.resources,
-        policy=args.annotation_policy, commit=commit,
+        policy=args.annotation_policy, commit=commit, model_id=model_id if model_id != VIT_MODEL else None,
     )
     device = torch.device(args.device)
     evidence = read_json(args.resources)
-    checked = resource_check(device, settings, evidence, classes=len(cohort.classes.classes))
+    checked = resource_check(device, settings, evidence, classes=len(cohort.classes.classes), model_id=model_id)
     check_receipt(cohort, args.receipt)
     verify_archives(cohort.archives, cohort.identity)
     return {"repository_commit": commit, "approval_sha256": approval,
@@ -162,8 +163,11 @@ def production_gate(args, profile, settings, cohort):
             "peak_reserved_bytes": checked.get("peak_reserved_bytes")}
 
 
-def pair_directory(root, strategy, trial):
-    return Path(root) / ("scratch" if strategy == "scratch" else "transfer") / f"trial-{trial:03}"
+def pair_directory(root, strategy, trial, *, model_id=VIT_MODEL):
+    root = Path(root)
+    if model_id != VIT_MODEL:
+        root /= model_id
+    return root / ("scratch" if strategy == "scratch" else "transfer") / f"trial-{trial:03}"
 
 
 def register_pair(directory, plan):
@@ -179,11 +183,11 @@ def register_pair(directory, plan):
 def initial_network(args, profile, settings, cohort):
     strategy = profile["initialization"]
     known = list(cohort.classes.classes)
-    pair = pair_directory(args.run_root, strategy, args.trial)
+    pair = pair_directory(args.run_root, strategy, args.trial, model_id=args.model_id)
     network = build_model(len(known), drop_path_rate=settings["drop_path_rate"],
-                          gradient_checkpointing=settings["gradient_checkpointing"])
+                          gradient_checkpointing=settings["gradient_checkpointing"], model_id=args.model_id)
     initial = restore_initial(network, pair / "initial.pt", args.initial_sha256, known, args.trial, strategy,
-                              verify_scratch=True)
+                              verify_scratch=True, model_id=args.model_id)
     return network, initial
 
 
@@ -191,8 +195,10 @@ def prepare_run(args, profile, settings, cohort):
     gate = production_gate(args, profile, settings, cohort)
     device = torch.device(args.device)
     strategy = profile["initialization"]
-    pair = pair_directory(args.run_root, strategy, args.trial)
+    pair = pair_directory(args.run_root, strategy, args.trial, model_id=args.model_id)
     paired_run = f"{strategy}:trial-{args.trial}"
+    if args.model_id != VIT_MODEL:
+        paired_run = f"{args.model_id}:{paired_run}"
     network, initial = initial_network(args, profile, settings, cohort)
     shared = {"paired_run": paired_run, "trial": args.trial, "initialization": initial,
               "initial_sha256": args.initial_sha256, "class_mapping": cohort.classes.classes,
@@ -222,7 +228,7 @@ def readiness(args, profile, settings, cohort):
 def train(args, profile, settings, cohort):
     from .config import require_training_authorization
 
-    require_training_authorization(profile, args.authorize_training, args.authorize_fallback)
+    require_training_authorization(profile, args.authorize_training, getattr(args, "authorize_fallback", False))
     network, shared, run, pair, device, gate = prepare_run(args, profile, settings, cohort)
     register_pair(pair, shared)
     output = pair / args.profile
@@ -311,7 +317,7 @@ def prediction_identity(rows):
 
 
 def checkpoint_context(args, profile, cohort):
-    pair = pair_directory(args.run_root, profile["initialization"], args.trial)
+    pair = pair_directory(args.run_root, profile["initialization"], args.trial, model_id=args.model_id)
     directory = pair / args.profile
     record = read_json(directory / "registry.json")
     run = record["run"]
@@ -320,7 +326,7 @@ def checkpoint_context(args, profile, cohort):
             or run != {**shared, "condition": profile["condition"], "profile": args.profile}
             or run["dataset"] != cohort.identity or run["class_mapping"] != cohort.classes.classes
             or run["trial"] != args.trial or run["initialization"]["strategy"] != profile["initialization"]
-            or run["initialization"]["model"] != "vit_base_patch16_224"
+            or run["initialization"]["model"] != args.model_id
             or record["progress_sha256"] != digest(directory / "progress.json")):
         raise ValueError("Evaluation requires a completed checkpoint with matching registered provenance")
     return directory, record, shared
@@ -330,7 +336,7 @@ def evaluate(args, profile, cohort):
     from .semantic import diagnostic_report, extract_features, feature_report, representation_stability
     from .repro import atomic_write
 
-    directory = pair_directory(args.run_root, profile["initialization"], args.trial) / args.profile
+    directory = pair_directory(args.run_root, profile["initialization"], args.trial, model_id=args.model_id) / args.profile
     with exclusive_writer(directory / "registry.lock"):
         _, registry, _ = checkpoint_context(args, profile, cohort)
         run = registry["run"]
@@ -343,7 +349,7 @@ def evaluate(args, profile, cohort):
             raise ValueError("Checkpoint contents differ from the registered best epoch")
         device = torch.device(args.device)
         settings = run["recipe"]
-        model = build_model(len(cohort.classes.classes))
+        model = build_model(len(cohort.classes.classes), model_id=args.model_id)
         model.load_state_dict(state["model"], strict=True)
         del state
         model.to(device).eval()
@@ -357,6 +363,8 @@ def evaluate(args, profile, cohort):
         tests = {condition: loader(condition, {"known_test", "unknown_test"}) for condition in args.test_condition}
         feature_sets = {}
         stability = None
+        feature_kind = "cls" if args.model_id == VIT_MODEL else "pooled"
+        feature_digest = f"{feature_kind}_features_sha256"
         if args.semantic:
             # Semantic fitting always uses the checkpoint's own known training input condition.
             training = extract_features(model, loader(reference, {"known_train"}), device, sha)
@@ -373,7 +381,7 @@ def evaluate(args, profile, cohort):
             measured = score_evaluation(calibration, test, len(cohort.classes.classes), settings, context)
             output = Path(args.output) / args.profile / f"trial-{args.trial:03}" / condition
             if args.semantic:
-                feature_path = output / "cls.pt"
+                feature_path = output / f"{feature_kind}.pt"
                 features = feature_sets[condition]
                 measured["semantic"] = feature_report(training, features, projection=args.projection)
                 measured["semantic"]["matched_input_stability"] = stability
@@ -394,15 +402,20 @@ def evaluate(args, profile, cohort):
                 existing = previous["measured"] if registered == digest(result) else {}
                 if not args.semantic and "semantic" in existing:
                     measured["semantic"] = existing["semantic"]
-                    feature_sha = existing["cls_features_sha256"]
-                    if digest(output / "cls.pt") != feature_sha:
-                        raise ValueError("Existing CLS feature artifact digest differs")
-                    measured["cls_features_sha256"] = feature_sha
+                    feature_sha = existing[feature_digest]
+                    if digest(output / f"{feature_kind}.pt") != feature_sha:
+                        raise ValueError("Existing feature artifact digest differs")
+                    measured[feature_digest] = feature_sha
                 if not args.probes and "background_probes" in existing:
                     measured["background_probes"] = existing["background_probes"]
             if args.semantic:
-                atomic_write(feature_path, lambda stream: torch.save({"reference": training, "test": features}, stream))
-                measured["cls_features_sha256"] = digest(feature_path)
+                export = {"reference": training, "test": features}
+                if feature_kind != "cls":
+                    export = {key: {("features" if name == "cls" else name): value
+                                    for name, value in group.items()} for key, group in export.items()}
+                    export["run"] = run
+                atomic_write(feature_path, lambda stream: torch.save(export, stream))
+                measured[feature_digest] = digest(feature_path)
             write_json(result, {"run": run, "training_condition": reference, "test_condition": condition,
                                 "checkpoint": str(path.resolve()), "checkpoint_sha256": sha,
                                 "test_identity_sha256": test_identity, "measured": measured,
@@ -422,7 +435,8 @@ def evaluate(args, profile, cohort):
 def cross_evaluate(args, config, cohort):
     from argparse import Namespace
 
-    operations = [(Namespace(**vars(args), profile=name), config[name]) for name in ("VIT-E01", "VIT-E02")]
+    operations = [(Namespace(**vars(args), profile=name), profile) for name, profile in config.items()
+                  if profile["group"] == "primary"]
     contexts = [checkpoint_context(options, profile, cohort) for options, profile in operations]
     if contexts[0][2] != contexts[1][2]:
         raise ValueError("Cross-condition evaluation requires the two matched trial checkpoints")

@@ -59,6 +59,8 @@ def train_epoch(model, batches, optimizer, scheduler, recipe, device, dtype, sca
             raise ValueError("Training requires nonempty hard labels from the known classes")
         with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
             logits = model(images)
+            if logits.ndim != 2 or logits.shape[0] != len(labels) or (labels >= logits.shape[1]).any():
+                raise ValueError("Training labels and logits must agree with the known class mapping")
             loss = F.cross_entropy(logits.float(), labels, reduction="sum",
                                    label_smoothing=recipe["label_smoothing"])
         if not loss.isfinite():
@@ -109,7 +111,11 @@ def validation_top1(model, batches, device):
         labels = batch["label"].to(device)
         if (labels < 0).any() or any(p != "known_validation" for p in batch["partition"]):
             raise ValueError("Checkpoint selection requires known validation data")
-        correct += int((model(batch["image"].to(device)).argmax(-1) == labels).sum())
+        logits = model(batch["image"].to(device))
+        if (logits.ndim != 2 or logits.shape[0] != len(labels) or (labels >= logits.shape[1]).any()
+                or not logits.isfinite().all()):
+            raise ValueError("Checkpoint selection requires valid class IDs and finite logits")
+        correct += int((logits.argmax(-1) == labels).sum())
         count += len(labels)
     if not count:
         raise ValueError("Known validation cohort is empty")

@@ -1,5 +1,6 @@
-"""Known-label linear probe and shared OSR evaluation on a frozen EMA teacher."""
+"""Known-label linear probe, evaluation and feature export on a frozen EMA teacher."""
 
+import json
 from pathlib import Path
 
 import torch
@@ -8,10 +9,10 @@ from torch.nn import functional as F
 from models import DinoLinearClassifier, build_dinov3
 from standard_vit.data import PairedDataset
 from standard_vit.metrics import calibration_threshold, evaluate_test_rows, predict_rows
-from standard_vit.repro import capture_rng, digest, initialize_rng, restore_rng, seed
+from standard_vit.repro import atomic_write, capture_rng, digest, initialize_rng, restore_rng, seed
 
 from .data import loader
-from .trainer import checkpoint_state, completed_ssl, read_checkpoint, stage_identity
+from .trainer import check_resume, checkpoint_state, completed_ssl, read_checkpoint, resume_provenance, stage_identity
 
 
 def make_dataset(samples, partitions, condition, base, *, train=False):
@@ -68,8 +69,10 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
     generator = torch.Generator()
     progress = {"epoch": 0, "best_epoch": 0, "best_top1": -1.0}
     best = None
+    provenance = resume_provenance(device)
     if resume:
         state = read_checkpoint(path, identity)
+        check_resume(state, provenance)
         model.head.load_state_dict(state["head"])
         optimizer.load_state_dict(state["optimizer"])
         scheduler.load_state_dict(state["scheduler"])
@@ -100,20 +103,26 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
             best = {key: value.detach().cpu().clone() for key, value in model.head.state_dict().items()}
         checkpoint_state(path, identity, progress=progress, head=model.head.state_dict(), best=best,
                          optimizer=optimizer.state_dict(), scheduler=scheduler.state_dict(),
-                         rng=capture_rng(device, generator))
+                         rng=capture_rng(device, generator), resume_provenance=provenance)
         report({**progress, "known_validation_top1": accuracy, "train_cross_entropy": train_loss / len(fit)})
+
+
+def load_probe(num_classes, directory, base, source_stage, device):
+    model, identity = classifier_from_ssl(Path(directory), base, source_stage, num_classes)
+    path = Path(directory) / "linear" / source_stage / "latest.pt"
+    state = read_checkpoint(path, identity)
+    if state["progress"]["epoch"] != base["recipe"]["linear"]["epochs"]:
+        raise ValueError("Complete the linear probe before final test evaluation")
+    model.head.load_state_dict(state["best"], strict=True)
+    provenance = {"teacher_stage": source_stage, "teacher_sha256": identity["parent_sha256"],
+                  "linear_checkpoint": state["progress"], "linear_checkpoint_sha256": digest(path)}
+    return model.to(device).eval(), provenance
 
 
 def evaluate(samples, num_classes, directory, base, source_stage, device, *,
              test_condition, score="mls"):
-    model, identity = classifier_from_ssl(Path(directory), base, source_stage, num_classes)
-    model.to(device)
-    path = Path(directory) / "linear" / source_stage / "latest.pt"
-    state = read_checkpoint(path, identity)
+    model, provenance = load_probe(num_classes, directory, base, source_stage, device)
     settings = base["recipe"]
-    if state["progress"]["epoch"] != settings["linear"]["epochs"]:
-        raise ValueError("Complete the linear probe before final test evaluation")
-    model.head.load_state_dict(state["best"])
     runtime = settings["runtime"]
     batch_size = settings["linear"]["batch_size"]
     validation = make_dataset(samples, {"known_validation"}, base["condition"], base)
@@ -133,8 +142,31 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
         "profile": base["profile"], "training_condition": base["condition"], "test_condition": test_condition,
         "calibration_condition": base["condition"], "calibration_size": len(val_rows),
         "knownness_score": score, "greater_is_known": True, "threshold": threshold,
-        "test_size": len(rows), "teacher_stage": source_stage, "teacher_sha256": identity["parent_sha256"],
-        "config_sha256": base["config_sha256"], "data": base["data"],
-        "linear_checkpoint": state["progress"], "linear_checkpoint_sha256": digest(path),
+        "test_size": len(rows), "config_sha256": base["config_sha256"], "data": base["data"], **provenance,
         **metrics, "by_difficulty": by_difficulty,
     }
+
+
+@torch.inference_mode()
+def export_features(samples, class_to_index, directory, base, source_stage, device, *, condition, partition, output):
+    from convnextv2.evaluate import FeatureArtifact
+
+    model, provenance = load_probe(len(class_to_index), directory, base, source_stage, device)
+    dataset = make_dataset(samples, {partition}, condition, base)
+    if not len(dataset):
+        raise ValueError("Cannot export features for an empty partition")
+    settings = base["recipe"]
+    metadata = {"osr": json.dumps({**base, **provenance, "class_to_index": class_to_index,
+                                   "export_condition": condition, "partition": partition,
+                                   "feature_dimension": model.num_features})}
+
+    def write(stream):
+        with FeatureArtifact(stream, metadata) as sink:
+            batches = loader(dataset, settings["runtime"], device, batch_size=settings["linear"]["batch_size"])
+            for batch in batches:
+                logits, features = model.forward_with_features(batch["image"].to(device))
+                if not logits.isfinite().all() or not features.isfinite().all():
+                    raise FloatingPointError("Nonfinite DINOv3 export vectors")
+                sink(batch, features, logits.float())
+
+    atomic_write(output, write)

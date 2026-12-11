@@ -1,5 +1,7 @@
 # ConvNeXt V2-Base on Windows
 
+The run root binds both profiles to the same recipe and cohort and records a shared scratch tensor digest per stage before encoder transfer. Resume verifies that digest along with code revision, environment, stage and complete recipe. Older compatible files can still be evaluated. Checkpoints without the scratch digest lack the provenance required for resume.
+
 The paired profiles are `CNX-E01` for original images and `CNX-E02` for stored black-background foreground instances. Both use foreground-aware FCMAE and the same approved source-group cohort and recipe under one run root. See the [implementation record](../IMPLEMENTATION_RECORD.md#10--convnext-v2-base-and-fcmae) and [project status](../PROJECT_STATUS.md).
 
 ## Prepare the inputs

@@ -1,4 +1,4 @@
-"""CLS feature analysis and native-mask diagnostics for frozen checkpoints."""
+"""Pooled feature analysis and native-mask diagnostics for fixed checkpoints."""
 
 import random
 from collections import defaultdict
@@ -9,9 +9,9 @@ from PIL import Image
 from torch.nn import functional as F
 
 from ablation import composite, letterbox, matched
+from models.classification import forward_with_features
 from storage import decode, load_final_sample, reconstruct_native_mask
 from .data import InputTransform
-from .model import cls_features
 from .metrics import knownness
 from .repro import seed
 
@@ -85,20 +85,22 @@ def background_probe(rgb, foreground_mask, replacement=None):
 def extract_features(model, batches, device, checkpoint):
     model.eval()
     values, rows = [], []
+    feature_dim = getattr(model, "num_features", None) or getattr(model, "feature_dim", None) or model.embed_dim
     columns = ("instance_id", "source_image_id", "source_split", "wnid", "partition", "condition", "difficulty")
     for batch in batches:
         images = batch["image"].to(device)
-        features = cls_features(model, images).float().cpu()
-        if (features.ndim != 2 or features.shape != (len(images), model.embed_dim)
+        _, pooled = forward_with_features(model, images)
+        features = pooled.float().cpu()
+        if (features.ndim != 2 or features.shape != (len(images), feature_dim)
                 or not features.isfinite().all()):
-            raise ValueError("Feature extraction requires finite pre-head CLS embeddings")
+            raise ValueError("Feature extraction requires finite pre-head pooled embeddings")
         values.append(features)
         rows.extend({**{key: batch[key][i] for key in columns}, "label": int(label), "known": label >= 0}
                     for i, label in enumerate(batch["label"].tolist()))
     if not values:
         raise ValueError("Feature extraction requires a nonempty cohort")
     return {"cls": torch.cat(values), "rows": rows, "checkpoint_sha256": checkpoint,
-            "feature_dimension": model.embed_dim}
+            "feature_dimension": feature_dim}
 
 
 def feature_report(reference, test, *, projection=None):
@@ -269,9 +271,8 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
     @torch.inference_mode()
     def represent(rgb):
         tensor = transform(Image.fromarray(rgb)).unsqueeze(0).to(device)
-        tokens = model.forward_features(tensor)
-        feature = model.forward_head(tokens, pre_logits=True).float()
-        logits = model.forward_head(tokens).float()
+        logits, feature = forward_with_features(model, tensor)
+        logits, feature = logits.float(), feature.float()
         return F.normalize(feature, dim=-1), int(logits.argmax(-1)), float(knownness(logits).item())
 
     rows = []
