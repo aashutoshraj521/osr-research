@@ -216,6 +216,8 @@ class Siglip2IntegrationTests(unittest.TestCase):
                                    "--artifacts", str(artifact), "--scores", *SCORES, "--retrieval")
                             evaluation = json.loads(output.read_text())
                             self.assertEqual(set(evaluation["scores"]), set(SCORES))
+                            self.assertEqual(evaluation["same_ranking_up_to_numerical_ties"],
+                                             ["mls", "max_image_text_cosine", "max_sigmoid"])
                             self.assertEqual(evaluation["scores"]["mls"]["calibration_size"], 2)
                             self.assertIn("hard", evaluation["scores"]["mcm"]["by_difficulty"])
                             self.assertEqual(evaluation["semantics"]["known_count"], 2)
@@ -229,12 +231,24 @@ class Siglip2IntegrationTests(unittest.TestCase):
                            "--representation", "alignment", "--output", str(feature_artifact))
                     features = torch.tensor(pq.read_table(feature_artifact)["features"].to_pylist())
                     torch.testing.assert_close(features.norm(dim=1), torch.ones(8))
+                    from scripts.semantic_analysis import analyze
+
+                    gallery = root / "pooled-train.parquet"
+                    invoke("features", original, "--condition", "original", "--partition", "known_train",
+                           "--output", str(gallery))
+                    measured = analyze(gallery, {view: root / f"{original}-{view}.parquet"
+                                                 for view in ("original", "foreground")})
+                    self.assertEqual(measured["feature_contract"]["normalization"], "native_attention_pool")
+                    self.assertEqual(measured["representation_stability"]["count"], 3)
                     probes = root / "probes.json"
                     probes.write_text(json.dumps({"instance_ids": ["source-10-box"],
                                                  "swap_donors": {"source-10-box": "source-11-box"}}))
                     diagnostic = root / "diagnostic.json"
-                    invoke("diagnostics", original, "--probes", str(probes), "--output", str(diagnostic))
-                    self.assertEqual(json.loads(diagnostic.read_text())["summary"]["swapped"]["count"], 1)
+                    invoke("diagnostics", original, "--probes", str(probes), "--attribution", "--output", str(diagnostic))
+                    result = json.loads(diagnostic.read_text())
+                    self.assertEqual(result["summary"]["swapped"]["count"], 1)
+                    self.assertAlmostEqual(sum(result["rows"][0][f"{name}_gradient_mass"]
+                                               for name in ("foreground", "background", "padding")), 1, places=6)
                     inference = root / "inference.json"
                     invoke("predict", original, "--image", str(root / "source-10.jpg"), "--output", str(inference))
                     self.assertIn("mcm", json.loads(inference.read_text())["predictions"][0]["scores"])

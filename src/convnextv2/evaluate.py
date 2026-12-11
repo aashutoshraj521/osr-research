@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 import torch
 from torch.nn import functional as F
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from standard_vit.metrics import calibration_threshold, evaluate_test_rows, predict_rows
 from standard_vit.repro import atomic_write
@@ -68,8 +68,10 @@ class FeatureArtifact:
 
     @staticmethod
     def vectors(tensor):
-        values = tensor.detach().float().cpu().contiguous().numpy()
-        return pa.FixedSizeListArray.from_arrays(pa.array(values.reshape(-1)), values.shape[1])
+        values = tensor.detach().float().cpu().contiguous()
+        if values.ndim != 2 or not values.isfinite().all():
+            raise ValueError("Feature export requires finite two-dimensional vectors")
+        return pa.FixedSizeListArray.from_arrays(pa.array(values.reshape(-1).numpy()), values.shape[1])
 
 
 def evaluate(model, validation, test, base, device, artifact, metadata):

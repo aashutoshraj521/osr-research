@@ -8,21 +8,26 @@ from torch.nn import functional as F
 
 from models import DinoLinearClassifier, build_dinov3
 from standard_vit.data import PairedDataset
+from standard_vit.features import feature_contract
 from standard_vit.metrics import calibration_threshold, evaluate_test_rows, predict_rows
 from standard_vit.repro import atomic_write, capture_rng, digest, initialize_rng, restore_rng, seed
+from standard_vit.semantic import study_diagnostics
 
 from .data import loader
 from .trainer import check_resume, checkpoint_state, completed_ssl, read_checkpoint, resume_provenance, stage_identity
 
 
-def make_dataset(samples, partitions, condition, base, *, train=False):
-    config = base["recipe"]
-    settings = {
+def linear_input(config):
+    return {
         "flip_probability": config["crops"]["flip_probability"],
         "mean": config["crops"]["mean"], "std": config["crops"]["std"],
         "resampling": config["linear"]["resampling"],
     }
-    return PairedDataset(samples, partitions, condition, settings, run=str(config["seed"]), training=train)
+
+
+def make_dataset(samples, partitions, condition, base, *, train=False):
+    config = base["recipe"]
+    return PairedDataset(samples, partitions, condition, linear_input(config), run=str(config["seed"]), training=train)
 
 
 def classifier_from_ssl(directory, base, source_stage, num_classes):
@@ -120,7 +125,7 @@ def load_probe(num_classes, directory, base, source_stage, device):
 
 
 def evaluate(samples, num_classes, directory, base, source_stage, device, *,
-             test_condition, score="mls"):
+             test_condition, score="mls", probes=None, study_path=None, attribution=False):
     model, provenance = load_probe(num_classes, directory, base, source_stage, device)
     settings = base["recipe"]
     runtime = settings["runtime"]
@@ -138,13 +143,17 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
     for difficulty in sorted({row["difficulty"] for row in rows if row["difficulty"]}):
         unknown = [row for row in rows if row["partition"] == "unknown_test" and row["difficulty"] == difficulty]
         by_difficulty[difficulty] = evaluate_test_rows(known + unknown, num_classes, threshold)["unknown_detection"]
-    return {
+    result = {
         "profile": base["profile"], "training_condition": base["condition"], "test_condition": test_condition,
         "calibration_condition": base["condition"], "calibration_size": len(val_rows),
         "knownness_score": score, "greater_is_known": True, "threshold": threshold,
         "test_size": len(rows), "config_sha256": base["config_sha256"], "data": base["data"], **provenance,
         **metrics, "by_difficulty": by_difficulty,
     }
+    if probes is not None:
+        result["background_probes"] = study_diagnostics(model, samples, study_path, linear_input(settings), device,
+                                                        probes, attribution=attribution)
+    return result
 
 
 @torch.inference_mode()
@@ -152,16 +161,20 @@ def export_features(samples, class_to_index, directory, base, source_stage, devi
     from convnextv2.evaluate import FeatureArtifact
 
     model, provenance = load_probe(len(class_to_index), directory, base, source_stage, device)
-    dataset = make_dataset(samples, {partition}, condition, base)
+    partitions = {"known_test", "unknown_test"} if partition == "final_test" else {partition}
+    dataset = make_dataset(samples, partitions, condition, base)
     if not len(dataset):
         raise ValueError("Cannot export features for an empty partition")
     settings = base["recipe"]
-    metadata = {"osr": json.dumps({**base, **provenance, "class_to_index": class_to_index,
-                                   "export_condition": condition, "partition": partition,
-                                   "feature_dimension": model.num_features})}
+    metadata = {**base, **provenance, "class_to_index": class_to_index,
+                "evaluation_condition": condition, "export_condition": condition, "partition": partition,
+                "feature_dimension": model.num_features, "stage": f"linear:{source_stage}",
+                "checkpoint_sha256": provenance["linear_checkpoint_sha256"]}
+    metadata["feature_contract"] = feature_contract(metadata, model_id=settings["model"]["model_id"],
+                                                    normalization="cls_final_layer_norm")
 
     def write(stream):
-        with FeatureArtifact(stream, metadata) as sink:
+        with FeatureArtifact(stream, {"osr": json.dumps(metadata)}) as sink:
             batches = loader(dataset, settings["runtime"], device, batch_size=settings["linear"]["batch_size"])
             for batch in batches:
                 logits, features = model.forward_with_features(batch["image"].to(device))

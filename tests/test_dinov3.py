@@ -216,6 +216,11 @@ class DinoTests(unittest.TestCase):
         self.assertFalse(head.backbone.training)
         self.assertTrue(all(param.grad is None for param in head.backbone.parameters()))
         self.assertIsNotNone(head.head.weight.grad)
+        images = global_views[0].detach().requires_grad_()
+        attribution, = torch.autograd.grad(head(images)[0, 0], images)
+        self.assertTrue(attribution.isfinite().all())
+        self.assertGreater(torch.count_nonzero(attribution).item(), 0)
+        self.assertTrue(all(param.grad is None for param in head.backbone.parameters()))
 
     def test_overflow_reports_skipped_optimizer_update(self):
         module = torch.nn.Linear(2, 2)
@@ -316,6 +321,15 @@ class DinoTests(unittest.TestCase):
             self.assertEqual(meta["teacher_stage"], "gram")
             self.assertEqual(len(meta["linear_checkpoint_sha256"]), 64)
             self.assertEqual(table["features"].type.list_size, meta["feature_dimension"])
+            from scripts.semantic_analysis import analyze
+
+            tests = {condition: root / f"{condition}-final.parquet" for condition in ("original", "foreground")}
+            for condition, output in tests.items():
+                export_features(samples, classes.classes, clean, base, "gram", device,
+                                condition=condition, partition="final_test", output=output)
+            measured = analyze(artifact, tests, projection="pca")
+            self.assertIn("hard", measured["evaluations"]["original"]["unknown_nearest_centroid_cosine"]["by_difficulty"])
+            self.assertEqual(measured["representation_stability"]["count"], 3)
 
 
 if __name__ == "__main__":

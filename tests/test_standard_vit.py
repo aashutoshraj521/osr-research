@@ -480,6 +480,14 @@ class PairedDataTests(unittest.TestCase):
                 record = read_json(pair / profile / "registry.json")
                 self.assertEqual(record["status"], "experimentally_verified")
                 self.assertEqual(set(record["evaluations"]), {"original", "foreground"})
+                from scripts.semantic_analysis import analyze
+
+                filename = "cls.pt" if is_vit else "pooled.pt"
+                paths = {name: evaluations / profile / "trial-000" / name / filename
+                         for name in ("original", "foreground")}
+                analysis = analyze(paths[condition], paths, projection="pca")
+                self.assertEqual(analysis["feature_contract"]["model_id"], model_id)
+                self.assertEqual(analysis["representation_stability"]["count"], 3)
                 if not is_vit:
                     artifact = torch.load(evaluations / profile / "trial-000" / "original" / "pooled.pt",
                                           weights_only=True)

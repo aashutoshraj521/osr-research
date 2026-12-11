@@ -1,5 +1,15 @@
 # Project status
 
+## Shared semantic and feature checkpoint (2026-12-11)
+
+- **Date and phase** 2026-12-11 IST, dataset-independent recognition software.
+- **Approved tasks and files** Connect all six feature outputs to one [semantic analysis workflow](SEMANTIC_ANALYSIS.md) and retain the [generative detector prerequisites](GENERATIVE_OSR_READINESS.md). Added common native-mask evaluation to the DINOv3, ConvNeXt V2 and ResNet-50 entry points and retained the existing ViT, Hiera and SigLIP 2 modes.
+- **Completed implementation** Feature exports carry raw classifier logits and provenance. The analysis reads both tensor and Parquet bundles, requires a known-training reference, validates matched test identities, and reports training-centroid distance, retrieval, PCA and input-view stability. Attribution partitions gradient mass across foreground, background and padding. DINOv3 keeps gradients to the input while the EMA backbone weights remain frozen. SigLIP 2 labels equivalent ranking scores in the report.
+- **Verification and results** With the existing optional SigLIP 2 dependency paths, `python -B -m unittest test_siglip2 test_convnextv2 test_resnet50 test_dinov3 test_standard_vit -v` passed 43/43 in 51.754 s, exit 0. Full-size DINOv3 B/16 with one explicit synthetic SSL update, two Gram updates and two linear epochs reproduced 189 student, 189 teacher, 175 anchor, and two each current and best head tensors exactly after restart (119.914 s for the bounded probe).
+- **Follow-up verification** `python -B -m unittest test_siglip2 test_standard_vit.SemanticAndCliTests test_production_approval -v` passed 8/8 in 8.306 s, exit 0, after adding training-centroid distances and the ranking-equivalence report field.
+- **Known limits and decisions** Production gallery memory and actual semantic effects remain unmeasured. Silhouette and padding-only interventions and generative detector specifications await review. Rectangular preprocessing remains outside the shared native-mask protocol. Complete the full repository regression before marking the audit final.
+- **Git and evidence** Authorization checkpoint `13147313339bf68cb30580e968a3a5b5dd2ac1b4`. Current checkpoint subject “Share provenance and semantic diagnostics across six classifiers”. Acquisition was observed read-only.
+
 ## Six-family production preflight checkpoint (2026-12-11)
 
 - **Date and phase** 2026-12-11 IST, dataset-independent readiness.

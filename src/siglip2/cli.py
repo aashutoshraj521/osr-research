@@ -14,6 +14,7 @@ from dinov3.data import read_study
 from dinov3.trainer import select_device
 from standard_vit.config import read_json
 from standard_vit.data import ClassSplit, InputTransform, PARTITIONS
+from standard_vit.features import feature_contract
 from standard_vit.metrics import knownness
 from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
@@ -205,6 +206,11 @@ def main(argv=None):
         provenance = {**base, "checkpoint_sha256": checkpoint["sha256"], "checkpoint_epoch": checkpoint["epoch"],
                       "training_provenance": checkpoint["provenance"], "feature_dimension": model.num_features,
                       "logit_dimension": model.num_classes}
+        representation = getattr(args, "representation", "pooled")
+        provenance["feature_contract"] = feature_contract(
+            provenance, model_id=recipe["model"], pretrained_reference=pretrained,
+            normalization="unit_l2" if representation == "alignment" else "native_attention_pool",
+        )
         if args.action == "features":
             data = dataset({args.partition}, args.condition)
             export_features(model, data, base, device, args.output,

@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — Shared classifier feature and semantic interfaces
+
+Unified feature provenance and semantic analysis across six classifier exports. Extended existing native-mask probes to all six and fixed input attribution through the frozen DINOv3 probe.
+
 ## 2026-12-11 — Six-family production approval
 
 Added canonical data and researcher approval checks to every production training stage. Verified the existing SigLIP 2 snapshot offline and added a read-only preprocessing regression mode.

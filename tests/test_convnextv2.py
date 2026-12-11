@@ -462,6 +462,13 @@ class ConvNeXtTests(unittest.TestCase):
                 table = pq.read_table(output)
                 self.assertEqual(table["features"].type.list_size, 32)
                 self.assertEqual("logits" in table.column_names, stage == "finetune")
+            from scripts.semantic_analysis import analyze
+
+            gallery = root / "known-training.parquet"
+            call("features", "--stage", "finetune", "--partition", "known_train", "--output", gallery)
+            measured = analyze(gallery, {name: root / f"CNX-E01-{name}.parquet"
+                                         for name in ("original", "foreground")})
+            self.assertEqual(measured["representation_stability"]["count"], 3)
             diagnostic = root / "test-images.csv"
             probes = [f"{row.instance_id},study/{row.original.name}" for row in samples
                       if row.partition in {"known_test", "unknown_test"}]

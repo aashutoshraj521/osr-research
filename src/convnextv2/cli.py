@@ -10,8 +10,10 @@ import time
 from dinov3.data import read_study, training_geometry
 from dinov3.trainer import select_device
 from standard_vit.data import PARTITIONS, rooted
+from standard_vit.features import feature_contract
 from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
+from standard_vit.semantic import add_probe_arguments, study_diagnostics
 
 from .config import DEFAULT, PROFILES, load_config, loss_settings, require_budget
 from .data import BucketDataset, PackedMaskIndex
@@ -94,6 +96,7 @@ def main(argv=None):
         if name == "evaluate":
             cmd.add_argument("--artifacts", type=Path, required=True)
             cmd.add_argument("--test-images", type=Path)
+            add_probe_arguments(cmd)
         if name == "features":
             cmd.add_argument("--stage", choices=("pretrain", "finetune"), required=True)
             cmd.add_argument("--partition", choices=PARTITIONS, required=True)
@@ -107,6 +110,8 @@ def main(argv=None):
     if action == "validate-config":
         report({"model": config["model"], "config_sha256": json_digest(config), **loss_settings(config)})
         return
+    if action == "evaluate" and args.attribution and not args.probes:
+        parser.error("--attribution requires --probes")
     if action in TRAINING:
         require_budget(config, action)
     elif config["runtime"]["micro_batch_size"] is None:
@@ -169,6 +174,11 @@ def main(argv=None):
         chosen = args.condition or condition
         provenance = {**base, "checkpoint_sha256": checkpoint["sha256"], "stage": stage,
                       "evaluation_condition": chosen, "supervised_only": scratch}
+        provenance["feature_contract"] = feature_contract(
+            {**provenance, "seed_run": f"convnextv2:{stage}"}, model_id=config["model"], logits=stage == "finetune",
+            normalization=("spatial_mean_then_affine_layer_norm" if stage == "finetune"
+                           else "spatial_mean_then_nonaffine_layer_norm_eps_1e-6"),
+        )
         if action == "evaluate":
             validation = BucketDataset(samples, {"known_validation"}, condition, settings)
             partitions = {"known_test", "unknown_test"}
@@ -178,8 +188,12 @@ def main(argv=None):
                 images, provenance["diagnostic_images_sha256"] = test_images(args.test_images, rows)
             test = BucketDataset(samples, partitions, chosen, settings, images=images)
             metadata = {"osr": json.dumps(provenance)}
+            probes = {}
+            if args.probes:
+                probes["background_probes"] = study_diagnostics(model, samples, args.data, settings, device,
+                                                                args.probes, attribution=args.attribution)
             metrics = evaluate(model, validation, test, base, device, args.artifacts, metadata)
-            write_json(args.output, {**provenance, "calibration_condition": condition, **metrics})
+            write_json(args.output, {**provenance, "calibration_condition": condition, **metrics, **probes})
         elif action == "features":
             dataset = BucketDataset(samples, {args.partition}, chosen, settings)
             metadata = {"osr": json.dumps(provenance)}

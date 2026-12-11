@@ -168,6 +168,12 @@ class ResNet50Tests(unittest.TestCase):
                 self.assertEqual(cache.num_rows, 8)
                 self.assertEqual(set(cache["partition"].to_pylist()), {"known_train"})
                 self.assertEqual(json.loads(cache.schema.metadata[b"osr"])["partition"], "known_train")
+                from scripts.semantic_analysis import analyze
+
+                measured = analyze(output, {view: root / f"{EVALUATIONS['original', view]}.parquet"
+                                            for view in PROFILES.values()})
+                self.assertEqual(measured["feature_contract"]["normalization"], "native_adaptive_average_pool")
+                self.assertEqual(measured["representation_stability"]["count"], 3)
 
     def test_configuration_rejects_invalid_buckets_and_schedule(self):
         config = load_config(DEFAULT)

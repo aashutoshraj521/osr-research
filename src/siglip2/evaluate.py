@@ -119,6 +119,9 @@ def evaluate(model, validation, test, base, device, artifact, metadata, methods,
             method: score_results(for_score(calibration, method), for_score(rows, method), model.num_classes)
             for method in methods
         }, test_size=len(rows))
+        equivalent = [method for method in ("mls", "max_image_text_cosine", "max_sigmoid") if method in methods]
+        if len(equivalent) > 1:
+            result["same_ranking_up_to_numerical_ties"] = equivalent
         items = semantics["rows"]
         semantic_report = {"known_count": len(items), "rows": items, "visual_space": "unit_normalized_native_pool"}
         if items:

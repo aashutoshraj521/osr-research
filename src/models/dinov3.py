@@ -183,8 +183,8 @@ class DinoLinearClassifier(nn.Module):
         self.backbone.eval()
         return self
 
-    @torch.no_grad()
     def forward_pooled_features(self, images: Tensor) -> Tensor:
+        # Frozen weights retain the input gradient needed for attribution.
         return self.backbone(images)
 
     def forward_with_features(self, images: Tensor) -> tuple[Tensor, Tensor]:

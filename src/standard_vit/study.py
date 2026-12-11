@@ -15,6 +15,7 @@ from .config import VIT_MODEL, read_json
 from .data import (ClassSplit, PairedDataset, active_membership, annotation_audit, exposure_summary,
                    paired_samples, verify_paired_images)
 from .engine import epoch_path, fit, read_checkpoint
+from .features import feature_contract
 from .metrics import calibration_threshold, evaluate_test_rows, knownness, predict_rows
 from .model import build_model, restore_initial
 from .repro import digest, exclusive_writer, initialize_rng, json_digest, seed, write_json
@@ -419,7 +420,12 @@ def evaluate(args, profile, cohort):
                 if feature_kind != "cls":
                     export = {key: {("features" if name == "cls" else name): value
                                     for name, value in group.items()} for key, group in export.items()}
-                    export["run"] = run
+                export["run"] = run
+                export["feature_contract"] = feature_contract({
+                    **run, "checkpoint_sha256": sha, "data": run["dataset"], "class_to_index": run["class_mapping"],
+                    "config_sha256": run["recipe_sha256"], "seed_run": run["paired_run"],
+                }, model_id=args.model_id, normalization=("cls_final_layer_norm" if feature_kind == "cls"
+                                                        else "mean_pool_then_layer_norm"))
                 atomic_write(feature_path, lambda stream: torch.save(export, stream))
                 measured[feature_digest] = digest(feature_path)
             write_json(result, {"run": run, "training_condition": reference, "test_condition": condition,

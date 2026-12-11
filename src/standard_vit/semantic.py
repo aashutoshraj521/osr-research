@@ -2,6 +2,9 @@
 
 import random
 from collections import defaultdict
+from hashlib import sha256
+from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 import numpy as np
@@ -11,6 +14,7 @@ from torch.nn import functional as F
 from ablation import composite, letterbox, matched
 from models.classification import forward_with_features
 from storage import decode, load_final_sample, reconstruct_native_mask
+from .config import read_json
 from .data import InputTransform
 from .metrics import knownness
 from .repro import seed
@@ -84,22 +88,25 @@ def background_probe(rgb, foreground_mask, replacement=None):
 @torch.inference_mode()
 def extract_features(model, batches, device, checkpoint):
     model.eval()
-    values, rows = [], []
+    values, scores, rows = [], [], []
     feature_dim = getattr(model, "num_features", None) or getattr(model, "feature_dim", None) or model.embed_dim
     columns = ("instance_id", "source_image_id", "source_split", "wnid", "partition", "condition", "difficulty")
     for batch in batches:
         images = batch["image"].to(device)
-        _, pooled = forward_with_features(model, images)
+        logits, pooled = forward_with_features(model, images)
         features = pooled.float().cpu()
         if (features.ndim != 2 or features.shape != (len(images), feature_dim)
                 or not features.isfinite().all()):
             raise ValueError("Feature extraction requires finite pre-head pooled embeddings")
         values.append(features)
+        if logits.ndim != 2 or len(logits) != len(features) or not logits.isfinite().all():
+            raise ValueError("Feature export requires finite raw logits aligned with pooled vectors")
+        scores.append(logits.float().cpu())
         rows.extend({**{key: batch[key][i] for key in columns}, "label": int(label), "known": label >= 0}
                     for i, label in enumerate(batch["label"].tolist()))
     if not values:
         raise ValueError("Feature extraction requires a nonempty cohort")
-    return {"cls": torch.cat(values), "rows": rows, "checkpoint_sha256": checkpoint,
+    return {"cls": torch.cat(values), "logits": torch.cat(scores), "rows": rows, "checkpoint_sha256": checkpoint,
             "feature_dimension": feature_dim}
 
 
@@ -120,7 +127,8 @@ def feature_report(reference, test, *, projection=None):
     known = targets >= 0
     gallery = F.normalize(reference["cls"].float(), dim=-1)
     queries = F.normalize(test["cls"].float(), dim=-1)
-    centres = F.normalize(torch.stack([gallery[labels == label].mean(0) for label in labels.unique()]), dim=-1)
+    label_order = labels.unique()
+    centres = F.normalize(torch.stack([gallery[labels == label].mean(0) for label in label_order]), dim=-1)
     nearest = [value for block in queries[~known].split(256) for value in (block @ centres.T).amax(1).tolist()]
     by_difficulty = defaultdict(list)
     unknown_rows = [row for row in test_rows if not row["known"]]
@@ -142,6 +150,10 @@ def feature_report(reference, test, *, projection=None):
             for k in (1, 5) if len(gallery) >= k and known.any()
         },
         "retrieval_reference": "known_train",
+        "known_distance_to_training_centroid": {
+            str(int(label)): float((queries[targets == label] - centroid).square().sum(1).mean())
+            for label, centroid in zip(label_order, centres, strict=True) if (targets == label).any()
+        },
         "unknown_nearest_centroid_cosine": {"reference": "known_train",
                                            "all": describe(nearest),
                                            "by_difficulty": {key: describe(values)
@@ -263,7 +275,10 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
         native = reconstruct_native_mask(mask, row["orig_height"], row["orig_width"], row["crop_y0"],
                                          row["crop_x0"], row["crop_h"], row["crop_w"], row["pad_top"],
                                          row["pad_left"])
-        rgb, _, _, _ = decode(samples[instance].original.read_bytes())
+        content = samples[instance].original.read_bytes()
+        if sha256(content).hexdigest() != samples[instance].source_digest:
+            raise ValueError("Diagnostic source bytes differ from the validated cohort")
+        rgb, _, _, _ = decode(content)
         if rgb.shape[:2] != native.shape:
             raise ValueError("Diagnostic image and reconstructed native mask dimensions differ")
         return rgb, native, matched(rgb, row, foreground, mask)
@@ -297,9 +312,12 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
             normalized = transform(Image.fromarray(rgb)).unsqueeze(0).to(device).requires_grad_()
             gradient, = torch.autograd.grad(model(normalized)[0, target.label], normalized)
             aligned = letterbox(mask.astype(np.uint8), (224, 224), resample=Image.Resampling.NEAREST)
-            mass = foreground_attribution(gradient.abs().sum(1),
-                                          torch.as_tensor(aligned, device=device).unsqueeze(0)).item()
-            row["foreground_gradient_mass"] = mass if np.isfinite(mass) else None
+            valid = letterbox(np.ones(mask.shape, dtype=np.uint8), (224, 224), resample=Image.Resampling.NEAREST)
+            regions = {"foreground": aligned, "background": valid - aligned, "padding": 1 - valid}
+            for name, region in regions.items():
+                mass = foreground_attribution(gradient.abs().sum(1),
+                                              torch.as_tensor(region, device=device).unsqueeze(0)).item()
+                row[f"{name}_gradient_mass"] = mass if np.isfinite(mass) else None
         row["views"] = {}
         for name, probe in views.items():
             features, predicted, mls = represent(probe)
@@ -326,3 +344,18 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
                             for key in ("mls_delta", "cls_cosine", "cls_l2")}}
     return {"rows": rows, "summary": summary, "swap_seed": spec.get("swap_seed"),
             "attribution": "absolute target-logit input gradient" if attribution else None}
+
+
+def add_probe_arguments(parser):
+    parser.add_argument("--probes", type=Path, help="Evaluate shared native-mask interventions on known test instances")
+    parser.add_argument("--attribution", action="store_true", help="Measure foreground, background and padding gradient mass")
+
+
+def study_diagnostics(model, samples, data, recipe, device, probes, *, attribution=False):
+    """Adapt a paired study to the existing square native-mask inference protocol."""
+    if recipe.get("buckets", [[224, 224]]) != [[224, 224]]:
+        raise ValueError("Controlled native-mask diagnostics require the reference 224 x 224 input")
+    foreground = Path(data).parent / read_json(data)["foreground_root"]
+    cohort = SimpleNamespace(samples=samples, foreground_root=foreground,
+                             manifest=foreground / "annotations/metadata.parquet")
+    return diagnostic_report(model, cohort, recipe, device, read_json(probes), attribution=attribution)

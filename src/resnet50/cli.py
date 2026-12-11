@@ -12,8 +12,10 @@ from dinov3.data import read_study
 from dinov3.trainer import select_device
 from models import RESNET50_FEATURE_DIM
 from standard_vit.data import PARTITIONS
+from standard_vit.features import feature_contract
 from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import exclusive_writer, json_digest, write_json
+from standard_vit.semantic import add_probe_arguments, study_diagnostics
 
 from .config import DEFAULT, EVALUATIONS, PROFILES, load_config
 from .evaluate import evaluate
@@ -46,6 +48,7 @@ def main(argv=None):
             command.add_argument("--artifacts", type=Path, required=True)
             command.add_argument("--energy-temperature", type=float, default=1.0)
             command.add_argument("--test-images", type=Path)
+            add_probe_arguments(command)
 
     args = parser.parse_args(argv)
     config = load_config(args.config)
@@ -57,6 +60,8 @@ def main(argv=None):
         parser.error("--repeat must select one of the configured paired seeds")
     if args.action == "evaluate" and not 0 < args.energy_temperature < math.inf:
         parser.error("--energy-temperature must be positive and finite")
+    if args.action == "evaluate" and args.attribution and not args.probes:
+        parser.error("--attribution requires --probes")
     outputs = []
     if args.action == "evaluate":
         outputs = [(args.output, ".json"), (args.artifacts, ".parquet")]
@@ -98,6 +103,8 @@ def main(argv=None):
         provenance = {**base, "checkpoint_sha256": checkpoint["sha256"], "checkpoint_epoch": checkpoint["epoch"],
                       "training_provenance": checkpoint["provenance"], "feature_dimension": RESNET50_FEATURE_DIM,
                       "logit_dimension": len(classes.classes), "evaluation_condition": chosen}
+        provenance["feature_contract"] = feature_contract(provenance, model_id=config["model"],
+                                                          normalization="native_adaptive_average_pool")
         if args.action == "features":
             dataset = BucketDataset(samples, {args.partition}, chosen, settings, seed_run=seed_run)
             metadata = {"osr": json.dumps({**provenance, "partition": args.partition})}
@@ -112,6 +119,10 @@ def main(argv=None):
             test = BucketDataset(rows, partitions, chosen, settings, images=images, seed_run=seed_run)
             provenance.update(evaluation_id=EVALUATIONS[condition, chosen], calibration_condition=condition)
             metadata = {"osr": json.dumps({**provenance, "partitions": sorted(partitions)})}
+            probes = {}
+            if args.probes:
+                probes["background_probes"] = study_diagnostics(model, samples, args.data, settings, device,
+                                                                args.probes, attribution=args.attribution)
             result = evaluate(model, validation, test, base, device, args.artifacts, metadata, args.energy_temperature)
-            write_json(args.output, {**provenance, **result})
+            write_json(args.output, {**provenance, **result, **probes})
         report({"profile": args.profile, "checkpoint_sha256": checkpoint["sha256"], "output": str(args.output)})

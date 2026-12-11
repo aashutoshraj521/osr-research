@@ -7,6 +7,7 @@ from pathlib import Path
 from standard_vit.data import PARTITIONS
 from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
 from standard_vit.repro import exclusive_writer, json_digest, write_json
+from standard_vit.semantic import add_probe_arguments
 
 from .config import CONDITIONS, DEFAULT, load_config
 from .data import MultiCrop, SSLDataset, diagnostic_masks, read_study
@@ -39,8 +40,9 @@ def main(argv=None):
             command.add_argument("--output", type=Path, required=True)
             if name == "evaluate":
                 command.add_argument("--score", choices=("mls", "energy", "msp"), default="mls")
+                add_probe_arguments(command)
             else:
-                command.add_argument("--partition", choices=PARTITIONS, required=True)
+                command.add_argument("--partition", choices=(*PARTITIONS, "final_test"), required=True)
         else:
             command.add_argument("--pair-root", type=Path, help="Shared root of both runs. Defaults to the run directory's parent.")
             command.add_argument("--resume", action="store_true")
@@ -53,6 +55,8 @@ def main(argv=None):
         return
     if args.action == "evaluate" and args.output.suffix.lower() != ".json":
         parser.error("--output must be a JSON path")
+    if args.action == "evaluate" and args.attribution and not args.probes:
+        parser.error("--attribution requires --probes")
     if args.action == "features" and (args.output.suffix.lower() != ".parquet" or args.output.exists()):
         parser.error("--output must be a new Parquet path")
     verified = approval = approval_dir = None
@@ -101,6 +105,7 @@ def main(argv=None):
             report({"features": str(args.output), "profile": args.profile, "partition": args.partition})
         else:
             result = evaluate(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
-                              test_condition=args.test_condition or condition, score=args.score)
+                              test_condition=args.test_condition or condition, score=args.score,
+                              probes=args.probes, study_path=args.data, attribution=args.attribution)
             write_json(args.output, result)
             report({"evaluation": str(args.output), "profile": args.profile, "score": args.score})
