@@ -1,5 +1,21 @@
 # Project status
 
+## Architecture 06 authorization (2026-12-11)
+
+- **Date** 2026-12-11 IST.
+- **Phase** Dataset-independent recognition implementation.
+- **Approved scope** Integrate pretrained SigLIP 2 Base/16 at 224 pixels for two matched fine-tuning profiles and a pretrained reference evaluation.
+- **Completed work** Identified existing paired data, checkpoint, metrics and classifier interfaces. Resolved the public official checkpoint revision `75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2`.
+- **Files changed** This status entry and the changelog.
+- **Commands executed** Inspected repository identity, branch, diff and recent history, fetched `origin`, compared histories and read the external download manifest.
+- **Measured results** Local `main` and `origin/main` had zero divergent commits. Validation was complete at 6,744,924,160 bytes. Training was downloading at 18,341,691,392 verified bytes and 8,746 of 70,524 pieces.
+- **Software verification** Repository baseline identified. Architecture 06 software checks have yet to run.
+- **Limitations** Production datasets are unavailable. The active transfer and its writer lock were left in place.
+- **Pending** Implement the paired fine-tuning and evaluation paths, then verify with fixtures and the official checkpoint.
+- **Research decisions** Coordinated production cohort and execution remain subject to existing project review.
+- **Supporting paths** [Experiment plan](EXPERIMENT_PLAN.md) and [official checkpoint](https://huggingface.co/google/siglip2-base-patch16-224/tree/75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2).
+- **Git provenance** Started from `56b1607` on synchronized `main`.
+
 ## Five-architecture pre-training audit (2026-12-11)
 
 - **Date and phase** 2026-12-11 IST. Architecture integration and synthetic software verification complete.

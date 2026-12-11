@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — SigLIP 2 authorization
+
+Recorded the approved two-profile integration, pretrained reference evaluation and dataset-independent verification scope.
+
 ## 2026-12-11 — Integrated architecture verification and handoff
 
 Passed the committed five-family regression and recorded synthetic restart, CUDA and CPU results, knownness checks, remaining methodology gates and main synchronization.
