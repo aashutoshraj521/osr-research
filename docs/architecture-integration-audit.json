@@ -487,5 +487,140 @@
     "writer_lock_present": true
   },
   "production_training_started": false,
-  "production_preprocessing_started": false
+  "production_preprocessing_started": false,
+  "six_architecture_readiness": {
+    "schema": 1,
+    "code_revision": "458e456da827cf3ef9ff98bfa7eaea3712d358de",
+    "starting_revision": "8c739e4ced4de14cbca3b58cf0fedf8e96ba2402",
+    "authorization_revision": "13147313339bf68cb30580e968a3a5b5dd2ac1b4",
+    "git": {
+      "verified_origin_main": "458e456da827cf3ef9ff98bfa7eaea3712d358de",
+      "head_origin_main_divergence": [
+        0,
+        0
+      ],
+      "standard_vit_source_sha": "185e6ed6c3e1102e3c5ebb1c92f255e2d38ffebf",
+      "former_integration_sha": "56b160767b6f197ad56560be765785a3584c730b",
+      "historical_branches_ahead_at_start": [
+        0,
+        0
+      ],
+      "historical_branches_ahead_at_verified_implementation": [
+        0,
+        0
+      ]
+    },
+    "models": [
+      "vit_base_patch16_224",
+      "hiera_base_224",
+      "dinov3_vitb16",
+      "convnextv2_base",
+      "resnet50",
+      "siglip2_base_patch16_224"
+    ],
+    "regression": {
+      "command": "python -B -m unittest discover -s tests -v",
+      "pythonpath": "src;.cache/siglip2-deps;.cache/siglip2-transitive",
+      "start": "2026-12-11T12:12:51.7044365+05:30",
+      "passed": 105,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 157.229,
+      "exit_code": 0,
+      "baseline_without_optional_import_paths": {
+        "passed": 102,
+        "failed": 0,
+        "skipped": 2,
+        "seconds": 230.185,
+        "exit_code": 0
+      },
+      "pip_check": {
+        "seconds": 1.0435397,
+        "exit_code": 0
+      },
+      "cli": {
+        "checks": 61,
+        "seconds": 239.8308212,
+        "exit_code": 0
+      },
+      "preprocessing": {
+        "command": "python -B scripts/regression.py --read-only",
+        "start": "2026-12-11T12:15:36.0563578+05:30",
+        "seconds": 32.169521,
+        "exit_code": 0,
+        "instances": 7,
+        "sources": 5,
+        "diagnostics": 1
+      }
+    },
+    "approval": {
+      "architecture_stage_cases": 8,
+      "accepted_synthetic_and_rejected_tampered_evidence": true,
+      "live_incomplete_inventory_exit": 1,
+      "live_receipt_created": false
+    },
+    "semantic_analysis": {
+      "classifier_export_families_tested": 6,
+      "standalone_cli_exit_code": 0,
+      "different_checkpoint_denial_exit": 1,
+      "synthetic_matched_rows": 3
+    },
+    "siglip2_offline": {
+      "checkpoint": "google/siglip2-base-patch16-224",
+      "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
+      "weights_sha256": "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b",
+      "total_parameters": 375187970,
+      "trainable_parameters": 92884226,
+      "frozen_parameters": 282303744,
+      "exit_code": 0,
+      "recognition_checkpoints_downloaded": 0
+    },
+    "dinov3_full_size_restart": {
+      "code_revision": "13147313339bf68cb30580e968a3a5b5dd2ac1b4",
+      "device": "NVIDIA RTX 4000 Ada Generation",
+      "precision": "fp32",
+      "profile": "DINOv3-E1",
+      "synthetic": true,
+      "global_crop": 224,
+      "local_crop": 96,
+      "anchor_crop": 448,
+      "warm_start_ssl_updates": 1,
+      "gram_steps": 2,
+      "linear_epochs": 2,
+      "physical_batch_size": 2,
+      "student_equal_tensors": 189,
+      "teacher_equal_tensors": 189,
+      "anchor_equal_tensors": 175,
+      "current_head_equal_tensors": 2,
+      "best_head_equal_tensors": 2,
+      "anchor_refreshes": 1,
+      "elapsed_seconds": 119.9144402,
+      "exit_code": 0
+    },
+    "acquisition_read_only": {
+      "observed_at": "2026-12-11T12:16:25.1256466+05:30",
+      "train_state": "downloading",
+      "train_verified_bytes": 20438843392,
+      "train_total_bytes": 147897477120,
+      "train_verified_pieces": 9746,
+      "train_total_pieces": 70524,
+      "train_sha256": null,
+      "train_logical_bytes": 20438843392,
+      "train_manifest_update": "2026-12-11T12:16:24.678832+05:30",
+      "validation_state": "complete",
+      "validation_verified_bytes": 6744924160,
+      "validation_verified_pieces": 3217,
+      "validation_total_pieces": 3217,
+      "validation_sha256": "c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0",
+      "free_d_bytes": 959321309184,
+      "writer_pids": [
+        24964,
+        36900
+      ],
+      "writer_lock_present": true
+    },
+    "production_training_started": false,
+    "production_preprocessing_started": false,
+    "production_data_validation": "blocked_by_incomplete_training_archive_and_approvals"
+  }
 }

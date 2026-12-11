@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — Six-architecture readiness handoff
+
+Recorded the integrated 105-test regression, offline SigLIP 2 check, full-size synthetic DINOv3 restart, verified shared semantics and remaining scientific and dataset gates. Preserved the five-architecture evidence as historical.
+
 ## 2026-12-11 — Shared classifier feature and semantic interfaces
 
 Unified feature provenance and semantic analysis across six classifier exports. Extended existing native-mask probes to all six and fixed input attribution through the frozen DINOv3 probe.

@@ -139,3 +139,7 @@ The active train JPEG transfer had 5,226 of 70,524 verified pieces and 10,959,71
 ## 11 December 2026 · Five-architecture integration audit
 
 Fetched main and the original ViT worktree were clean and synchronized. Six merge conflicts were resolved by keeping the newer shared cohort and scoring callers and reconciling the documentation. Hiera lacked a supervised runner. DINOv3 lacked a checkpoint-backed feature export and strict restart provenance. The integrated code adds these capabilities and records the remaining real-data and methodological gates in the [architecture audit](ARCHITECTURE_INTEGRATION_AUDIT.md). The active writer and its lock were observed read-only before and after integrating the recognition code.
+
+## 11 December 2026 · Six-architecture follow-up
+
+Startup recovered a clean, fetched main at 8c739e4ced4de14cbca3b58cf0fedf8e96ba2402 with every historical implementation branch included. Four training CLIs lacked canonical archive and researcher receipt gates. The frozen DINOv3 probe discarded input gradients. These defects were corrected and tested. The initial dependency probe lacked the existing optional Transformers import path, producing two baseline skips. Reusing the ignored local dependency paths restored a zero-skip final run. See the [current audit](ARCHITECTURE_INTEGRATION_AUDIT.md) for separate code revisions and results.

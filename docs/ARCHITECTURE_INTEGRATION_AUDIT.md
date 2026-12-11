@@ -1,4 +1,91 @@
-# Architecture integration and pre-training audit
+# Six-architecture integration and dataset-independent readiness audit
+
+## Current checkpoint · 11 December 2026
+
+Local main started clean at 8c739e4ced4de14cbca3b58cf0fedf8e96ba2402, matching fetched origin/main. The original ViT branch had zero commits ahead of main and was 13 behind. The five-family integration branch had zero ahead and was two behind. The existing SigLIP 2 commit already contained the six implementations. The checkout and historical worktrees were preserved.
+
+Production build configuration, approved model sizes, class losses, the native C2 + D_adapt masks, permanent datasets and the E1–E5 experimental boundary remain as recorded. This follow-up targets production input safeguards, SigLIP 2 integration and shared analysis. Findings from the earlier five-family run remain below with their original provenance. [Implementation record](IMPLEMENTATION_RECORD.md) · [Experiment plan](EXPERIMENT_PLAN.md)
+
+## Current architecture and readiness matrix
+
+| Architecture | Classifier feature dimension and source | Gate and shared analysis result | Architecture-specific limits |
+| --- | --- | --- | --- |
+| Standard ViT-B/16 | 768, final LayerNorm CLS | Guarded paired CLI, raw-logit tensor exports and shared analysis verified on synthetic cohorts. | Fixed 224 absolute positions in selected recipe. Conditional transfer needs separate approval. |
+| Hiera-Base | 768, mean over tokens then head LayerNorm | Guarded paired CLI, raw-logit tensor exports and shared analysis verified on synthetic cohorts. | Fixed 224 mask-unit layouts and positions. Historical full Hiera exact restart remains available below. |
+| Scratch DINOv3 ViT-B/16 | 768, frozen EMA teacher final LayerNorm CLS | SSL, Gram and linear have stage-specific approval. Parquet exports, final-test grouping, input attribution and bounded full Base restart verified. | Crop coverage depends on the real masks. Full production restart and throughput remain unmeasured. |
+| ConvNeXt V2-Base | 1,024, spatial mean and affine LayerNorm in the classifier | Foreground FCMAE and fine-tuning use separate approval. Shared analysis uses classifier features with logits. | Dense PyTorch FCMAE versus the official sparse engine remains unverified. Production valid/foreground mask coverage is pending. |
+| TorchVision ResNet-50 V1.5 | 2,048, native adaptive average pooling | Training requires stage approval. Shared analysis works on paired classifier Parquet exports. | Physical-batch BatchNorm and throughput require review on the actual cohort. Native-mask probes use the square reference. |
+| Pretrained SigLIP 2 Base/16 | 768, native attention pooling, with explicit optional unit L2 alignment | Guarded matched fine-tuning, pretrained reference, shared classifier and feature interface, and native-mask probes verified with offline and synthetic evidence. | Fixed 224 × 224 inputs. External image-text and frozen text priors preclude a strict unknown-isolation interpretation. |
+
+The shared model factory exposes SigLIP 2 via its validated visual tower and known text bank and retains existing imports. DINOv3 SSL/Gram, ConvNeXt reconstruction, SigLIP BCE and the other classifiers retain their own losses and checkpoints. The reconstruction-only FCMAE stage exports pooled features without class logits and is excluded from the classifier-only semantic reader.
+
+## Production gate corrections
+
+DINOv3, ConvNeXt V2, ResNet-50 and SigLIP 2 previously used an explicit training flag plus a paired-cohort reader. They now require the same canonical dataset construction and audit inputs used by ViT and Hiera, and the trusted digest of an approval for the model, exact stage, clean code revision, resolved recipe and budget, dataset receipt, initialization and matched-instance policy. Known validation and class/cohort identities are bound in the approved inputs. Training revalidates the receipt and current archive SHA-256 and canonical MD5 before initializing a model or device. Stage-local records bind launch and resume, and child stages retain parent checkpoint checks. ViT and Hiera also explicitly bind the architecture and sampling in their existing approval contracts, with their prior resource and annotation evidence requirements intact.
+
+Receipt checks cover canonical active membership, manifest schemas and counts, shared mappings, source and exact-digest separation, known-only training and annotation review. Confirmed duplicate handling still relies on the audited canonical active lists. A receipt certifies data validation against the supplied inputs; researcher approval is a separate trusted digest and explicit launch flag. Physical exposures repeat original photographs according to the matched instance cohort. That policy, source-balanced alternatives and validation choices need real-cohort review before production. Compatible historical evaluated checkpoints retain their read paths; resuming through the production CLI requires evidence pinned at launch. [Production approval contract](PRODUCTION_APPROVAL.md)
+
+The canonical synthetic gate test exercised eight DINOv3, ConvNeXt V2, ResNet-50 and SigLIP 2 entry points. It generated temporary test files with patched small archive references, approved-shaped evidence and gate checks before any device/model creation. It rejected stale approval and tampered archive bytes. The existing lifecycle tests exercised toy optimization and resume separately. Those fixtures are software evidence only. ViT and Hiera gate tests retain the official-shape synthetic approval and paired lifecycle checks. [Production approval tests](../tests/test_production_approval.py) · [ViT/Hiera tests](../tests/test_standard_vit.py)
+
+## SigLIP 2 targeted findings
+
+- The existing Google snapshot for revision 75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2 passed the pinned weight SHA-256, 612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b. The loader now uses the directory of the verified weight file for native model initialization. The offline prepare check reported 375,187,970 total, 92,884,226 trainable and 282,303,744 frozen parameters. Local cache and pinned version checks ran with networking disabled for Hugging Face. No new recognition checkpoint was fetched. [SigLIP 2 runbook](models/SIGLIP2.md)
+- The text cache indexes exactly the ordered known-training WNIDs and verifies indexed prompt provenance, tokenizer, split digest, representation shape and FP32 unit vectors. The text branch is frozen. Image-text cosine uses unit visual/text vectors, a positive exponential shared scale and one shared bias. The hardened class loss rejects out-of-range indices before one-hot construction and invalid shared scale/bias shapes at initialization. Downstream unknown-class labels and prompts do not enter the target matrix or negative concepts; external pretraining exposure is still possible. Paired fixtures checked identical initialization, resume equality and validation threshold transfer between original and foreground views.
+- The approved mean BCE over B×K pairs contains B positives and B(K−1) negatives. With equal per-pair losses the positive term contributes 1/K. For a constant logit its loss minimum has sigmoid(logit)=1/K. Actual gradient balance depends on current logits, so report the positive and negative means as K grows. The reduction was preserved.
+- For a fixed checkpoint with maximum cosine c, positive scale s and shared bias b, MLS is s·c+b and the maximum sigmoid is sigmoid(s·c+b). All three rank identically in exact arithmetic. The evaluation result now identifies them as equivalent up to numerical ties. Sigmoid saturation can create practical ties. Neither equivalent AUROC/OSCR rankings nor corresponding threshold transforms form independent evidence. MSP, negative energy and MCM can change rankings because they depend on more than the maximum cosine.
+- The official baseline remains a fixed 224-pixel native model using the study's fixed reference view for calibration. The earlier official image-forward parity measurements at 8c739e4 remain in project status. The new offline preparation and tiny native/synthetic workflows verify the changed wiring without repeating the historical full model optimizer probe. [SigLIP 2 status](PROJECT_STATUS.md#architecture-06-siglip-2-verification-2026-12-11)
+
+## Shared semantic analysis and detector contracts
+
+Every classifier export now supplies a versioned provenance contract with architecture, checkpoint, experiment, seed, recipe, cohort, ordered known classes, input view and native feature normalization. It includes source and instance identities, partition, WNID, integer class label and raw logits. Same-checkpoint and same-feature-space checks reject incompatible bundles. Known-training features are the only fitted PCA, class centroid and neighbor reference. Known test geometry is descriptive. The analysis also measures distance to training centroids, source-excluded retrieval, difficulty-group proximity and stability across matched views of the same checkpoint. ViT/Hiera and SigLIP 2 reuse existing native-mask diagnostics. DINOv3, ConvNeXt and ResNet now dispatch those probes on the reference square. Foreground, valid background and padding gradient fractions share a denominator. The frozen DINOv3 probe now retains gradients to the input pixels for these measurements.
+
+All six stored classifier formats were exercised through the shared reader and analysis on generated data. Native RGB/mask calculations and attribution were exercised through the existing SigLIP 2 test path plus targeted DINOv3 input gradients. Test feature results carry identities and digests. No trained semantic improvement is claimed. Silhouette and padding-only definitions are proposed in the runbook and await approval. These remain inference-only diagnostics. [Shared semantic workflow and definitions](SEMANTIC_ANALYSIS.md)
+
+Gaussian density, Mahalanobis, GMM, COSTARR and standalone kNN knownness are unimplemented. Their fitting, scoring, calibration, complexity and test contracts are documented. COSTARR additionally needs the class-aligned head parameters and proof that its input representation reproduces the logits. SigLIP 2 needs an approved attenuation convention for its scaled text-bank head. Covariance, projections, mixture configuration, similarity search, calibration and missing-class policies remain researcher decisions. [Generative OSR readiness](GENERATIVE_OSR_READINESS.md) · [COSTARR reference](https://arxiv.org/html/2508.01087v1#S3.SS3)
+
+## Bounded remaining architecture checks
+
+Full-size DINOv3 B/16 ran sequentially on the RTX 4000 Ada in FP32 with synthetic crops at 224 global, 96 local and 448 anchor pixels, a physical batch of two, one SSL update, two Gram updates, and two linear epochs. Gram resumed after the first durable update, and the probe resumed after its first epoch. The uninterrupted and resumed outputs matched all 189 student, 189 teacher, 175 anchor, two current linear head and two selected head tensors. The anchor refreshed once. The measured harness time was 119.914 s, exit 0, using code 13147313339bf68cb30580e968a3a5b5dd2ac1b4. Only the synthetic original-profile fixture was used for this full-base restart check. Earlier reduced paired fixtures covered both conditions. These checks do not estimate production throughput.
+
+DINOv3's earlier thin-mask result documents nearly empty local crops without changing crop policy. Dense FCMAE tests still cover the adopted objective and alignment. A sparse-engine implementation was not installed or compared. Real DINO crop coverage and FCMAE foreground weight coverage require the final masks. ViT, Hiera and SigLIP 2 remain fixed-grid. Arbitrary rectangular production buckets and production-fit parameters remain gated.
+
+## Regression, synchronization and stopping point
+
+The clean verified implementation revision was 458e456da827cf3ef9ff98bfa7eaea3712d358de. Fetch confirmed origin/main at that revision with 0 ahead and 0 behind. The report publication is documentation only. The original source branch stayed at 185e6ed6c3e1102e3c5ebb1c92f255e2d38ffebf and the prior integration branch stayed at 56b160767b6f197ad56560be765785a3584c730b.
+
+~~~powershell
+$python = '..\test research\.venv\Scripts\python.exe'
+$env:PYTHONPATH = 'src;.cache/siglip2-deps;.cache/siglip2-transitive'
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_HUB_DISABLE_TELEMETRY = '1'
+& $python -B -m pip check
+& $python -B -m unittest discover -s tests -v
+& $python -B scripts/regression.py --read-only
+git diff --check
+git diff --cached --check
+~~~
+
+| Check | Start, 11 December IST | Passed / failed / skipped | Seconds | Exit |
+| --- | --- | --- | ---: | ---: |
+| Starting baseline, 8c739e4, base PYTHONPATH | 11:56:42 | 102 / 0 / 2 | 230.185 | 0 |
+| Production approval and affected lifecycle tests | 12:01:23 | 39 / 0 / 0 | 43.113 | 0 |
+| Six-family semantic and lifecycle tests | 12:08:16 | 43 / 0 / 0 | 51.754 | 0 |
+| Follow-up SigLIP 2, semantic and gate tests | 12:11:40 | 8 / 0 / 0 | 8.306 | 0 |
+| Six configuration and all discovered help paths, smoke config and two shared tools | 12:11:40 | 61 / 0 / 0 | 239.831 wall | 0 |
+| pip check, current verified runtime | Before final suite | No broken requirements | 1.044 wall | 0 |
+| Final committed full regression, 458e456 | 12:12:51 | 105 / 0 / 0 | 157.229 | 0 |
+| Final preserved preprocessing replay | 12:15:36 | 7 instances, 5 sources, 1 diagnostic | 32.170 wall | 0 |
+
+The initial base PYTHONPATH lacked the optional Transformers package. The final commands reused the existing ignored dependency paths with Transformers 4.57.6, Tokenizers 0.22.2 and Hugging Face Hub 0.36.0 under Python 3.12.10 and Torch 2.10.0+cu128. No dependencies were installed. The read-only preprocessing regression flag keeps historical reports intact and performs the same assertions. The direct validation CLI denied the incomplete configured inventory with exit 1 and produced no receipt. The standalone semantic CLI processed a three-instance matched fixture with exit 0, then rejected a different checkpoint with exit 1 and produced no report for the rejected run. Both whitespace checks exited 0.
+
+At 12:16:25 IST, the training archive remained downloading with 20,438,843,392 verified bytes of 147,897,477,120 (13.82%) and 9,746 of 70,524 verified pieces. Its partial length was 20,438,843,392 bytes and its final SHA-256 was pending. D: reported 959,321,309,184 free bytes. Validation remained complete at 6,744,924,160 bytes and 3,217/3,217 pieces with SHA-256 c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0. The same standalone writer and child were active (PIDs 24964 and 36900) and writer.lock was present. The task inspected acquisition state read-only. Production preprocessing and training did not start.
+
+Next, let the existing transfer complete, verify the completed training archive, finalize the canonical inventory, and obtain approval for the dataset validation phase. Real paired-cohort selection, sampling, production budgets, calibration settings and detector choices still require review. This checkpoint stops at dataset-independent software readiness. [Acquisition and inventory continuation](DOWNLOADS.md)
+
+---
+
+# Historical five-architecture integration audit
 
 ## Starting Git state and integration
 

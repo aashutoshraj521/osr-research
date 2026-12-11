@@ -1,5 +1,18 @@
 # Project status
 
+## Final six-architecture dataset-independent audit (2026-12-11)
+
+- **Date and phase** 2026-12-11 IST. Integrated recognition software verification complete.
+- **Approved scope** Targeted six-architecture integration, common production safeguards, SigLIP 2 offline verification, semantic analysis and detector readiness documentation.
+- **Completed implementation** Canonical and trusted stage approval, compatible six-family feature analysis and native-mask input attribution, stable SigLIP evaluation semantics, and read-only preprocessing regression.
+- **Files and supporting evidence** [Consolidated audit](ARCHITECTURE_INTEGRATION_AUDIT.md), [machine-readable evidence](architecture-integration-audit.json), [approval contract](PRODUCTION_APPROVAL.md), [semantic workflow](SEMANTIC_ANALYSIS.md) and [detector prerequisites](GENERATIVE_OSR_READINESS.md).
+- **Commands executed** Pinned Python with the existing optional SigLIP dependency paths ran pip check, unittest discovery, scripts/regression.py --read-only, all configuration and help checks and git whitespace checks.
+- **Measured results** 105 passed, zero failed or skipped in 157.229 s, exit 0. All 61 CLI checks passed. The read-only preprocessing regression passed seven instances and one diagnostic in 32.170 s wall time. DINOv3 full-size synthetic restart and the offline SigLIP 2 revision probe passed as detailed in the audit.
+- **Software status and limits** All six families verified on software fixtures. Production data, segmentation coverage, full-run throughput, real semantic outcomes and sparse-engine parity remain unverified.
+- **Research decisions and pending tasks** Complete acquisition and canonical inventory, review exact WNID split, cohorts, repeated-source sampling, stage budgets and approvals. Detector settings, silhouette or padding-only diagnostics, and rectangular policy require separate review.
+- **External state and continuation** At 12:16:25 IST training had 20,438,843,392 of 147,897,477,120 verified bytes and 9,746/70,524 pieces. D: had 959,321,309,184 bytes free. Validation was complete. The downloader and its child continued under their original process identities. Use the [acquisition handoff](DOWNLOADS.md) after training archive completion.
+- **Git provenance and stop point** Starting revision 8c739e4ced4de14cbca3b58cf0fedf8e96ba2402. Approval checkpoint 13147313339bf68cb30580e968a3a5b5dd2ac1b4. Verified implementation 458e456da827cf3ef9ff98bfa7eaea3712d358de equaled fetched origin/main. This evidence checkpoint is documentation only. Work stopped before production preprocessing or training.
+
 ## Shared semantic and feature checkpoint (2026-12-11)
 
 - **Date and phase** 2026-12-11 IST, dataset-independent recognition software.

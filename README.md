@@ -5,7 +5,7 @@ The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 f
 
 - [Implementation record](docs/IMPLEMENTATION_RECORD.md)
 - [Project status](docs/PROJECT_STATUS.md)
-- [Five-architecture integration and pre-training audit](docs/ARCHITECTURE_INTEGRATION_AUDIT.md)
+- [Six-architecture integration and dataset-independent readiness audit](docs/ARCHITECTURE_INTEGRATION_AUDIT.md)
 - [Change log](docs/CHANGELOG.md)
 - [Repository instructions](AGENTS.md)
 - [Dataset card and manifest conventions](docs/DATASET_CARD.md)
