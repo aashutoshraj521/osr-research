@@ -135,3 +135,7 @@ The canonical feature worktree started at `25e66d3`, even with the fetched remot
 Recovered gaps included a forgeable dataset receipt and weak resource shape check, no approval binding or standalone readiness command, target-condition recalibration by default, validation-fitted proximity, no paired stability or resource timing command, and incomplete lifecycle reporting. These are gaps in the recovered draft. They do not invalidate the prior full-size smoke or epoch recovery measurements.
 
 The active train JPEG transfer had 5,226 of 70,524 verified pieces and 10,959,716,352 recorded bytes of 147,897,477,120. The partial length was 10,959,716,352 bytes and the writer lock was unavailable for exclusive read. D: reported 968,833,433,600 free bytes. Acquisition and preprocessing controls were left untouched.
+
+## 11 December 2026 · Five-architecture integration audit
+
+Fetched main and the original ViT worktree were clean and synchronized. Six merge conflicts were resolved by keeping the newer shared cohort and scoring callers and reconciling the documentation. Hiera lacked a supervised runner. DINOv3 lacked a checkpoint-backed feature export and strict restart provenance. The integrated code adds these capabilities and records the remaining real-data and methodological gates in the [architecture audit](ARCHITECTURE_INTEGRATION_AUDIT.md). The active writer and its lock were observed read-only before and after integrating the recognition code.

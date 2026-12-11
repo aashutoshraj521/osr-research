@@ -1,5 +1,18 @@
 # Project status
 
+## Five-architecture pre-training audit (2026-12-11)
+
+- **Date and phase** 2026-12-11 IST. Architecture integration and synthetic software verification complete.
+- **Approved scope** Integrate Standard ViT, complete Hiera scratch supervision and audit all five recognition pipelines before production.
+- **Completed implementation** Standard ViT merge, guarded Hiera pipeline, common classifier interface, paired DINOv3 feature export, checkpoint provenance and OSR score validation. The archive manager continued in its own process.
+- **Files and supporting evidence** [Audit and acceptance matrix](ARCHITECTURE_INTEGRATION_AUDIT.md), [machine-readable results](architecture-integration-audit.json), [Hiera](models/HIERA.md), [DINOv3](models/DINOV3.md), [ConvNeXt V2](models/CONVNEXTV2.md), [ViT](STANDARD_VIT_TRAINING_PROTOCOL.md) and [ResNet-50](models/RESNET50.md).
+- **Commands executed** Set PYTHONPATH=src and ran python -B -m unittest discover -s tests -v using the pinned sibling environment. Also ran all five CLI validation and help matrices, five fail-closed probes, warmed synthetic resource scripts, and staged/working-tree whitespace checks.
+- **Measured results** 100 passed, zero failed or skipped, 246.108 s, exit 0. All 49 help/config checks passed, and all five gate probes stopped with exit 2. Full Hiera restart matched all 301 tensors. The reduced paired DINOv3 probe reproduced 133 Gram state tensors per profile and current/best linear heads. Seven existing foreground views replayed read-only.
+- **Software verification status and limits** Synthetic software verified at 5d0f705d0f660a40ee35f97b1dbb909cc1e81027. Production datasets, full-size throughput, rectangular policy adoption, semantic validity and trained-model outcomes remain pending. See the acceptance matrix for family-specific boundaries.
+- **Questions requiring review** Known/unknown WNID split, matched cohort and repeated-source weighting, E1–E5 transform/matching/noise decisions, validation/calibration and production budgets. The audit records original framing, scale, padding and DINOv3 local crop coverage as distinct interpretation risks.
+- **External state and continuation** At 11:13:47 IST, training had 17,704,157,184 verified bytes of 147,897,477,120 and 8,442/70,524 pieces. D: had 962,039,742,464 bytes free, the downloader and child were active, and writer.lock was present. Validation was complete. Use the [acquisition handoff](DOWNLOADS.md) for verification and inventory finalization after the train archive completes.
+- **Git provenance** Merge 5588ab7b95f1717385cb0d00167af649509eba67, verified implementation 5d0f705d0f660a40ee35f97b1dbb909cc1e81027. At 11:12:37 IST main and the integration remote matched that implementation. This evidence checkpoint is documentation only.
+
 ## Guarded Hiera and shared architecture integration (2026-12-11)
 
 - **Date and phase** 2026-12-11 IST, synthetic architecture integration.

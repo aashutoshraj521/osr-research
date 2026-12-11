@@ -1,0 +1,491 @@
+{
+  "schema": 1,
+  "scope": "synthetic architecture software integration",
+  "code_revision": "5d0f705d0f660a40ee35f97b1dbb909cc1e81027",
+  "git": {
+    "main_at_start": "a02454bd33b66aa2265de60cbc21641f059ad44f",
+    "standard_vit_source": "185e6ed6c3e1102e3c5ebb1c92f255e2d38ffebf",
+    "common_ancestor": "4f130c6e7a0ca13ba2602cca9bf36b56cd9ceeea",
+    "merge": "5588ab7b95f1717385cb0d00167af649509eba67",
+    "synced_implementation_at": "2026-12-11T11:12:37+05:30",
+    "origin_main_at_implementation_sync": "5d0f705d0f660a40ee35f97b1dbb909cc1e81027",
+    "origin_integration_at_implementation_sync": "5d0f705d0f660a40ee35f97b1dbb909cc1e81027",
+    "head_origin_main_divergence": [
+      0,
+      0
+    ]
+  },
+  "regression": {
+    "started": "2026-12-11T11:08:03.4751407+05:30",
+    "command": "python -B -m unittest discover -s tests -v",
+    "pythonpath": "src",
+    "passed": 100,
+    "failed": 0,
+    "skipped": 0,
+    "seconds": 246.108,
+    "exit_code": 0,
+    "cli_help_and_config_checks_passed": 49,
+    "production_gate_probes_expected_exit": 2,
+    "production_gate_probes_passed": 5,
+    "read_only_foreground_replay": {
+      "instances": 7,
+      "sources": 5
+    },
+    "bucket_fixture": {
+      "passed": 2,
+      "seconds": 0.293,
+      "exit_code": 0
+    }
+  },
+  "gpu_measurements": {
+    "standard_vit": {
+      "schema": 1,
+      "measurement": "synthetic_vit_training_steps",
+      "model": "vit_base_patch16_224",
+      "known_classes": 3,
+      "recipe_sha256": "e3b4330af8b3be09032d19d59f6d4f7e5a821a36df52ed8d5cf4db77383f14fc",
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      },
+      "native_bf16": true,
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "measurements": [
+        {
+          "micro_batch_size": 2,
+          "effective_batch_size": 4,
+          "input_shape": [
+            2,
+            3,
+            224,
+            224
+          ],
+          "objective": "cross_entropy",
+          "parameters": 85800963,
+          "trainable_parameters": 85800963,
+          "optimizer_state_bytes": 686408312,
+          "precision": "bf16",
+          "free_before_bytes": 20180893696,
+          "peak_allocated_bytes": 1801565184,
+          "peak_reserved_bytes": 2030043136,
+          "forward_seconds": 0.011885150000068734,
+          "backward_seconds": 0.017104900000049383,
+          "update_seconds": 0.031097199999862823,
+          "images_per_second": 44.90481862377454
+        }
+      ]
+    },
+    "hiera": {
+      "schema": 1,
+      "measurement": "synthetic_hiera_training_steps",
+      "model": "hiera_base_224",
+      "known_classes": 3,
+      "recipe_sha256": "e3b4330af8b3be09032d19d59f6d4f7e5a821a36df52ed8d5cf4db77383f14fc",
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      },
+      "native_bf16": true,
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "measurements": [
+        {
+          "micro_batch_size": 2,
+          "effective_batch_size": 4,
+          "input_shape": [
+            2,
+            3,
+            224,
+            224
+          ],
+          "objective": "cross_entropy",
+          "parameters": 50758275,
+          "trainable_parameters": 50758275,
+          "optimizer_state_bytes": 406067404,
+          "precision": "bf16",
+          "free_before_bytes": 20180893696,
+          "peak_allocated_bytes": 1249084416,
+          "peak_reserved_bytes": 1272971264,
+          "forward_seconds": 0.02564428750008574,
+          "backward_seconds": 0.03529563749987119,
+          "update_seconds": 0.024766150000004927,
+          "images_per_second": 27.276570789535448
+        }
+      ]
+    },
+    "resnet50": {
+      "stage": "resnet50",
+      "input": [
+        2,
+        3,
+        224,
+        224
+      ],
+      "micro_batch_size": 2,
+      "effective_batch_size": 2,
+      "precision": "bf16",
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "parameters": 23514179,
+      "trainable_parameters": 23514179,
+      "optimizer_state_bytes": 94056716,
+      "measured_model_optimizer_file_bytes": 188455919,
+      "peak_allocated_bytes": 455811584,
+      "peak_reserved_bytes": 492830720,
+      "forward_seconds": 0.01773907499989491,
+      "backward_seconds": 0.027192950000085148,
+      "update_seconds": 0.006258250000087173,
+      "images_per_second": 39.0699209956847,
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      }
+    },
+    "convnext-fcmae": {
+      "stage": "convnext-fcmae",
+      "input": [
+        2,
+        3,
+        224,
+        224
+      ],
+      "micro_batch_size": 2,
+      "effective_batch_size": 2,
+      "precision": "bf16",
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "parameters": 91922432,
+      "trainable_parameters": 91922432,
+      "optimizer_state_bytes": 735381020,
+      "measured_model_optimizer_file_bytes": 1103500471,
+      "peak_allocated_bytes": 1969960960,
+      "peak_reserved_bytes": 2069889024,
+      "forward_seconds": 0.07429390000015701,
+      "backward_seconds": 0.09498322499996448,
+      "update_seconds": 0.0290623250000408,
+      "images_per_second": 10.08372262804179,
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      }
+    },
+    "convnext-finetune": {
+      "stage": "convnext-finetune",
+      "input": [
+        2,
+        3,
+        224,
+        224
+      ],
+      "micro_batch_size": 2,
+      "effective_batch_size": 2,
+      "precision": "bf16",
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "parameters": 87695875,
+      "trainable_parameters": 87695875,
+      "optimizer_state_bytes": 701568520,
+      "measured_model_optimizer_file_bytes": 1052769083,
+      "peak_allocated_bytes": 1838304256,
+      "peak_reserved_bytes": 2006974464,
+      "forward_seconds": 0.0421374500000411,
+      "backward_seconds": 0.06750125000007756,
+      "update_seconds": 0.028528850000157036,
+      "images_per_second": 14.47517886794699,
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      }
+    },
+    "dinov3-ssl": {
+      "stage": "dinov3-ssl",
+      "input": [
+        2,
+        3,
+        224,
+        224
+      ],
+      "micro_batch_size": 2,
+      "effective_batch_size": 2,
+      "precision": "fp32",
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "parameters": 183925248,
+      "trainable_parameters": 91962624,
+      "optimizer_state_bytes": 735701744,
+      "measured_model_optimizer_file_bytes": 1471654011,
+      "peak_allocated_bytes": 1996977664,
+      "peak_reserved_bytes": 2225078272,
+      "forward_seconds": 0.22343894999994518,
+      "backward_seconds": 0.28327582500014614,
+      "update_seconds": 0.06311995000010029,
+      "images_per_second": 3.509789614873554,
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      }
+    },
+    "dinov3-gram": {
+      "stage": "dinov3-gram",
+      "input": [
+        2,
+        3,
+        224,
+        224
+      ],
+      "micro_batch_size": 2,
+      "effective_batch_size": 2,
+      "precision": "fp32",
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "parameters": 269591808,
+      "trainable_parameters": 91962624,
+      "optimizer_state_bytes": 735701744,
+      "measured_model_optimizer_file_bytes": 1814375220,
+      "peak_allocated_bytes": 2348770304,
+      "peak_reserved_bytes": 2640314368,
+      "forward_seconds": 0.21986332500000572,
+      "backward_seconds": 0.26126864999980626,
+      "update_seconds": 0.03994032499986133,
+      "images_per_second": 3.838238954558233,
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      }
+    },
+    "dinov3-linear": {
+      "stage": "dinov3-linear",
+      "input": [
+        2,
+        3,
+        224,
+        224
+      ],
+      "micro_batch_size": 2,
+      "effective_batch_size": 2,
+      "precision": "fp32",
+      "warmup_updates": 2,
+      "timed_updates": 4,
+      "parameters": 85668867,
+      "trainable_parameters": 2307,
+      "optimizer_state_bytes": 18464,
+      "measured_model_optimizer_file_bytes": 342747159,
+      "peak_allocated_bytes": 431363072,
+      "peak_reserved_bytes": 469762048,
+      "forward_seconds": 0.023093274999837377,
+      "backward_seconds": 0.0007428000001254986,
+      "update_seconds": 0.0007809499999211766,
+      "images_per_second": 81.24458581040642,
+      "runtime": {
+        "python": "3.12.10",
+        "platform": "Windows-11-10.0.26200-SP0",
+        "cuda": "12.8",
+        "packages": {
+          "torch": "2.10.0+cu128",
+          "torchvision": "0.25.0+cu128",
+          "timm": "1.0.31",
+          "numpy": "1.26.4",
+          "pyarrow": "17.0.0",
+          "Pillow": "13.0.0"
+        },
+        "device": "cuda:0",
+        "gpu": "NVIDIA RTX 4000 Ada Generation",
+        "gpu_capability": [
+          8,
+          9
+        ]
+      }
+    }
+  },
+  "checkpoints": {
+    "hiera": {
+      "precision": "bf16",
+      "input": [
+        224,
+        224
+      ],
+      "uninterrupted_model_tensor_count": 301,
+      "bitwise_equal_model_tensor_count": 301,
+      "max_abs_delta": 0,
+      "uninterrupted_file_bytes": 609480096,
+      "resumed_file_bytes": 609480352,
+      "paired_initial_sha256": "cecf0bb9331e87edea55741b007226f2dbf32a4b45c413b1964dbb2ac3178775"
+    },
+    "dinov3_reduced_paired": {
+      "cpu_exit_code": 0,
+      "seconds": 16.2142823,
+      "original": {
+        "gram_equal_tensors": 133,
+        "linear_head_equal_tensors": 2,
+        "linear_best_equal_tensors": 2,
+        "anchor_refreshes": 1
+      },
+      "foreground": {
+        "gram_equal_tensors": 133,
+        "linear_head_equal_tensors": 2,
+        "linear_best_equal_tensors": 2,
+        "anchor_refreshes": 1
+      }
+    }
+  },
+  "cpu_synthetic_loader": {
+    "peak_working_set_bytes": 745209856,
+    "images_per_loader": 48,
+    "workers": 0,
+    "milliseconds_per_image": {
+      "vit_hiera": 3.841243750002832,
+      "dinov3_multicrop": 35.56195208333671,
+      "convnext_fcmae_packed_mask": 4.107164583350216,
+      "convnext_resnet_rgb": 2.2887937500020903
+    }
+  },
+  "dinov3_synthetic_crop_probe": {
+    "near_empty_fraction": 0.01,
+    "thin_centered": {
+      "local_crops": 128,
+      "empty": 33,
+      "at_most_one_percent": 34,
+      "mean_fraction": 0.025454658025410026,
+      "native_fraction": 0.011479591836734694
+    },
+    "wide_centered": {
+      "local_crops": 128,
+      "empty": 0,
+      "at_most_one_percent": 0,
+      "mean_fraction": 0.5538278073072433,
+      "native_fraction": 0.2755102040816326
+    },
+    "koleo_collapsed": 17.41562843322754,
+    "koleo_orthogonal": -0.3465735614299774
+  },
+  "acquisition_read_only": {
+    "observed_at": "2026-12-11T11:13:47.0276941+05:30",
+    "train_state": "downloading",
+    "train_bytes": 17704157184,
+    "train_expected_bytes": 147897477120,
+    "train_pieces": 8442,
+    "train_expected_pieces": 70524,
+    "train_sha256": null,
+    "train_partial_logical_bytes": 17718837248,
+    "train_manifest_updated": "2026-12-11T11:12:20.533645+05:30",
+    "validation_state": "complete",
+    "validation_bytes": 6744924160,
+    "validation_pieces": 3217,
+    "validation_expected_pieces": 3217,
+    "validation_sha256": "c7e06a6c0baccf06d8dbeb6577d71efff84673a5dbdd50633ab44f8ea0456ae0",
+    "free_d_bytes": 962039742464,
+    "writer_pids": [
+      24964,
+      36900
+    ],
+    "writer_lock_present": true
+  },
+  "production_training_started": false,
+  "production_preprocessing_started": false
+}

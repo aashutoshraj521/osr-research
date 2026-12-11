@@ -1,5 +1,9 @@
 # Change log
 
+## 2026-12-11 — Integrated architecture verification and handoff
+
+Passed the committed five-family regression and recorded synthetic restart, CUDA and CPU results, knownness checks, remaining methodology gates and main synchronization.
+
 ## 2026-12-11 — Guarded Hiera and five-family integration
 
 Integrated Standard ViT, completed Hiera scratch training and paired verification, and added shared classifier access, DINOv3 feature export, and stricter resume and score validation.

@@ -4,10 +4,10 @@ The two primary profiles are `VIT-E01` for original RGB and `VIT-E02` for matche
 
 ## Data-free checks
 
-Run from the standard ViT feature checkout. Use the Python 3.12 environment already provisioned for this repository.
+Run from the integrated repository checkout. Use the Python 3.12 environment already provisioned for this repository.
 
 ```powershell
-$py = Join-Path $env:USERPROFILE 'Desktop/test research/.venv/Scripts/python.exe'
+$py = '..\test research\.venv\Scripts\python.exe'
 & $py -B -S scripts/standard_vit.py --help
 & $py -B -S scripts/standard_vit.py validate-config
 $checkRoot = Join-Path ([IO.Path]::GetTempPath()) ('osr-vit-check-' + [Guid]::NewGuid().ToString('N'))

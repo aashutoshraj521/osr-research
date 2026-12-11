@@ -5,7 +5,7 @@ Standard 2D Hiera-Base (`hiera_base_224`) image-classification wrapper construct
 - **Model ID**: `hiera_base_224`
 - **Module paths**: [`src/models/hiera.py`](../../src/models/hiera.py), [`src/models/__init__.py`](../../src/models/__init__.py)
 - **Acceptance tests**: [`tests/test_hiera.py`](../../tests/test_hiera.py)
-- **Execution status**: CPU architecture and paired integration fixtures, plus a full-model CUDA resource probe. Real data and training approval are pending.
+- **Execution status**: CPU architecture and paired integration fixtures, full-model CUDA training and resource probes, and exact same-host epoch restart on synthetic inputs. Real data and training approval are pending.
 
 ---
 
@@ -199,4 +199,4 @@ All checks below ran on CPU using synthetic tensors (`..\test research\.venv\Scr
 
 - **Fixed-resolution input constraint**: The classifier strictly requires preprocessed floating-point RGB tensors of shape `[B, 3, 224, 224]` (`B >= 1`). It performs no image decoding, resizing, center-cropping, padding, or channel normalization, and explicitly rejects other spatial dimensions, channel counts, batch sizes `< 1`, or integer dtypes with `ValueError`.
 - **No variable-resolution or mask-token support exposed**: `HieraBase224Classifier` exposes standard fixed-`224x224` classification and pooled feature extraction only.
-- **Training and dataset-dependent evaluation not executed**: No model training, synthetic overfitting, profiling, OSR scoring, model-selection benchmarking, ablation run, or dataset-dependent evaluation was performed. Downstream training and evaluation remain blocked/pending under [`docs/EXPERIMENT_PLAN.md`](../EXPERIMENT_PLAN.md) and [`docs/PROJECT_STATUS.md`](../PROJECT_STATUS.md).
+- **Historical wrapper-only checkpoint**: This section records the original architecture verification. Later synthetic training, OSR and CUDA results are in the [integration audit](../ARCHITECTURE_INTEGRATION_AUDIT.md). Real-data training and evaluation remain subject to the [experiment plan](../EXPERIMENT_PLAN.md).
