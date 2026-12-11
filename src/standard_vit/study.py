@@ -339,6 +339,61 @@ def checkpoint_context(args, profile, cohort):
     return directory, record, shared
 
 
+def _load_inference_checkpoint(args, directory, registry):
+    run = registry["run"]
+    progress = verified_progress(directory, run, require_complete=True)
+    path = epoch_path(directory, progress["best_epoch"])
+    sha = progress["best_sha256"]
+    state = read_checkpoint(path, sha)
+    if (state["schema"] != 1 or state["run"] != run or state["epoch"] != progress["best_epoch"]
+            or state["history"] != progress["history"][:state["epoch"]]):
+        raise ValueError("Checkpoint contents differ from the registered best epoch")
+    device = torch.device(args.device)
+    settings = run["recipe"]
+    model = build_model(len(cohort.classes.classes), model_id=args.model_id)
+    model.load_state_dict(state["model"], strict=True)
+    del state
+    model.to(device).eval()
+
+    return run, model, device, path, sha
+
+
+@torch.inference_mode()
+def export_osr_features(args, profile, cohort):
+    import json
+
+    from convnextv2.evaluate import FeatureArtifact
+    from models.classification import forward_with_features
+    from osr.export import bind_export, classifier_input
+    from .repro import atomic_write
+
+    if args.output.suffix.lower() != ".parquet" or args.output.exists():
+        raise ValueError("Feature export requires a new .parquet output")
+    if profile["group"] == "optional_benchmark":
+        raise ValueError("Canonical ImageNet feature export requires a completed ImageNet profile")
+    directory = pair_directory(args.run_root, profile["initialization"], args.trial, model_id=args.model_id) / args.profile
+    with exclusive_writer(directory / "registry.lock"):
+        _, record, _ = checkpoint_context(args, profile, cohort)
+        run, model, device, _path, sha = _load_inference_checkpoint(args, directory, record)
+        metadata = {**run, "checkpoint_sha256": sha, "data": run["dataset"], "class_to_index": run["class_mapping"],
+                    "config_sha256": run["recipe_sha256"], "seed_run": run["paired_run"]}
+        metadata["feature_contract"] = feature_contract(
+            metadata, model_id=args.model_id,
+            normalization="cls_final_layer_norm" if args.model_id == VIT_MODEL else "mean_pool_then_layer_norm")
+        bind_export(metadata, model, args.classifier_parameters)
+        loader = evaluation_data(cohort, args.condition, run["recipe"], {args.partition})
+        if not len(loader.dataset):
+            raise ValueError("Feature export requires a nonempty partition")
+        def write(stream):
+            with FeatureArtifact(stream, {"osr": json.dumps(metadata)}) as sink:
+                for batch in loader:
+                    logits, pooled = forward_with_features(model, batch["image"].to(device))
+                    sink(batch, pooled, logits.float(), classifier_input=classifier_input(metadata, pooled))
+
+        atomic_write(args.output, write)
+        return {"features": str(args.output), "checkpoint_sha256": sha, "partition": args.partition}
+
+
 def evaluate(args, profile, cohort):
     from .semantic import diagnostic_report, extract_features, feature_report, representation_stability
     from .repro import atomic_write
@@ -346,20 +401,8 @@ def evaluate(args, profile, cohort):
     directory = pair_directory(args.run_root, profile["initialization"], args.trial, model_id=args.model_id) / args.profile
     with exclusive_writer(directory / "registry.lock"):
         _, registry, _ = checkpoint_context(args, profile, cohort)
-        run = registry["run"]
-        progress = verified_progress(directory, run, require_complete=True)
-        path = epoch_path(directory, progress["best_epoch"])
-        sha = progress["best_sha256"]
-        state = read_checkpoint(path, sha)
-        if (state["schema"] != 1 or state["run"] != run or state["epoch"] != progress["best_epoch"]
-                or state["history"] != progress["history"][:state["epoch"]]):
-            raise ValueError("Checkpoint contents differ from the registered best epoch")
-        device = torch.device(args.device)
+        run, model, device, path, sha = _load_inference_checkpoint(args, directory, registry)
         settings = run["recipe"]
-        model = build_model(len(cohort.classes.classes), model_id=args.model_id)
-        model.load_state_dict(state["model"], strict=True)
-        del state
-        model.to(device).eval()
 
         def loader(condition, partitions):
             return evaluation_data(cohort, condition, settings, partitions)

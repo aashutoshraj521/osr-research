@@ -1,5 +1,15 @@
 # Project status
 
+## OSR scorer and feature export checkpoint (2026-12-11)
+
+- **Phase and approved tasks** Implement S01–S08 for frozen recognition classifiers. Execute dataset-independent checks only.
+- **Completed implementation and files** Added `src/osr/` numerical estimators, configuration, artifact reader and atomic numerical packages. Extended classifier exports across the six backbones. Added `configs/osr.json` and `requirements-osr.txt`.
+- **Commands and measured results** Inspected the current recognition interfaces and pinned COSTARR reference. Python in-memory syntax and import checks succeeded in Python 3.12.10. Base `pip check` reported no broken requirements. A wheel-only dry run resolved scikit-learn, threadpoolctl and joblib for Windows against the existing NumPy and SciPy.
+- **Verification status and limitations** Static checks only. The shared environment lacks the optional OSR dependencies. No detector fit, calibration, numerical verification or test evaluation ran.
+- **Pending implementation and decisions** Add production evidence, lifecycle commands, paired analysis and the real-feature verification handoff. Resource limits and regularization settings are provisional.
+- **Supporting files and Git** See [configuration](../configs/osr.json) and [optional requirements](../requirements-osr.txt). The implementation checkpoint follows `73048ce`.
+
+
 ## Final six-architecture dataset-independent audit (2026-12-11)
 
 - **Date and phase** 2026-12-11 IST. Integrated recognition software verification complete.

@@ -1,5 +1,6 @@
 """Shared MLS evaluation and bounded-memory checkpoint feature artifacts."""
 
+import json
 from pathlib import Path
 
 import torch
@@ -47,7 +48,7 @@ class FeatureArtifact:
         if self.writer is not None:
             self.writer.close()
 
-    def write(self, batch, features, logits=None):
+    def write(self, batch, features, logits=None, *, classifier_input=None):
         arrays = {
             key: pa.array(batch[key]) for key in
             ("instance_id", "source_image_id", "source_split", "wnid",
@@ -56,6 +57,8 @@ class FeatureArtifact:
         arrays["box_idx"] = pa.array(batch["box_idx"].numpy())
         arrays["label"] = pa.array(batch["label"].numpy())
         arrays["features"] = self.vectors(features)
+        if classifier_input is not None:
+            arrays["classifier_input"] = self.vectors(classifier_input)
         if logits is not None:
             arrays["logits"] = self.vectors(logits)
             scores, labels = logits.max(dim=1)
@@ -103,6 +106,10 @@ def extract_features(model, dataset, base, device, stage, output, metadata):
     if not len(dataset):
         raise ValueError("Cannot export features for an empty partition")
 
+    from osr.export import classifier_input
+
+    contract = json.loads(metadata["osr"])
+
     def write(stream):
         with FeatureArtifact(stream, metadata) as sink:
             for batch in batches_for(dataset, base, device):
@@ -113,6 +120,7 @@ def extract_features(model, dataset, base, device, stage, output, metadata):
                     sink(batch, features)
                 else:
                     logits, features = model.forward_with_features(images)
-                    sink(batch, features, logits.float())
+                    sink(batch, features, logits.float(),
+                         classifier_input=classifier_input(contract, features))
 
     atomic_write(output, write)

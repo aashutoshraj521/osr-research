@@ -65,6 +65,7 @@ def parse_args(argv):
             command.add_argument("--test-images", type=Path)
         if name == "features":
             command.add_argument("--partition", choices=PARTITIONS, required=True)
+            command.add_argument("--classifier-parameters", type=Path)
             command.add_argument("--representation", choices=("pooled", "alignment"), default="pooled")
         if name == "diagnostics":
             command.add_argument("--probes", type=Path, required=True)
@@ -212,6 +213,9 @@ def main(argv=None):
             normalization="unit_l2" if representation == "alignment" else "native_attention_pool",
         )
         if args.action == "features":
+            from osr.export import bind_export
+
+            bind_export({**provenance, "feature_representation": representation}, model, args.classifier_parameters)
             data = dataset({args.partition}, args.condition)
             export_features(model, data, base, device, args.output,
                             {**provenance, "evaluation_condition": args.condition, "partition": args.partition,

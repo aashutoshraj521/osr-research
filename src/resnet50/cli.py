@@ -44,6 +44,7 @@ def main(argv=None):
             command.add_argument("--output", type=Path, required=True)
         if action == "features":
             command.add_argument("--partition", choices=PARTITIONS, required=True)
+            command.add_argument("--classifier-parameters", type=Path)
         if action == "evaluate":
             command.add_argument("--artifacts", type=Path, required=True)
             command.add_argument("--energy-temperature", type=float, default=1.0)
@@ -106,6 +107,9 @@ def main(argv=None):
         provenance["feature_contract"] = feature_contract(provenance, model_id=config["model"],
                                                           normalization="native_adaptive_average_pool")
         if args.action == "features":
+            from osr.export import bind_export
+
+            bind_export(provenance, model, args.classifier_parameters)
             dataset = BucketDataset(samples, {args.partition}, chosen, settings, seed_run=seed_run)
             metadata = {"osr": json.dumps({**provenance, "partition": args.partition})}
             extract_features(model, dataset, base, device, "finetune", args.output, metadata)

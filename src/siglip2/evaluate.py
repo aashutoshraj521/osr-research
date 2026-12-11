@@ -144,6 +144,8 @@ def evaluate(model, validation, test, base, device, artifact, metadata, methods,
 
 @torch.inference_mode()
 def export_features(model, dataset, base, device, output, metadata, representation):
+    from osr.export import classifier_input
+
     if not len(dataset):
         raise ValueError("Feature export requires a nonempty partition")
     model.eval()
@@ -153,6 +155,6 @@ def export_features(model, dataset, base, device, output, metadata, representati
             for batch in batches_for(dataset, base, device):
                 logits, pooled = model.forward_with_features(batch["image"].to(device))
                 features = pooled if representation == "pooled" else F.normalize(pooled, dim=1)
-                sink(batch, features, logits)
+                sink(batch, features, logits, classifier_input=classifier_input(metadata, features))
 
     atomic_write(output, write)

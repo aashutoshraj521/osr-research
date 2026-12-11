@@ -1,0 +1,4 @@
+# Install after the base repository requirements in an independently managed environment.
+scikit-learn==1.6.1
+threadpoolctl==3.6.0
+joblib==1.5.1

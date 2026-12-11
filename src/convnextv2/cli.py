@@ -100,6 +100,7 @@ def main(argv=None):
         if name == "features":
             cmd.add_argument("--stage", choices=("pretrain", "finetune"), required=True)
             cmd.add_argument("--partition", choices=PARTITIONS, required=True)
+            cmd.add_argument("--classifier-parameters", type=Path)
         if name == "reconstruct":
             cmd.add_argument("--partition", choices=("known_train", "known_validation"), default="known_validation")
             cmd.add_argument("--grids", type=int, default=0)
@@ -195,6 +196,9 @@ def main(argv=None):
             metrics = evaluate(model, validation, test, base, device, args.artifacts, metadata)
             write_json(args.output, {**provenance, "calibration_condition": condition, **metrics, **probes})
         elif action == "features":
+            from osr.export import bind_export
+
+            bind_export(provenance, model, args.classifier_parameters)
             dataset = BucketDataset(samples, {args.partition}, chosen, settings)
             metadata = {"osr": json.dumps(provenance)}
             extract_features(model, dataset, base, device, stage, args.output, metadata)

@@ -46,6 +46,7 @@ def parse_args(argv=None, *, model_id=VIT_MODEL):
         "check-readiness": "Verify prerequisites and the paired initialization without optimizing",
         "train": "Run authorized training for one condition",
         "resume": "Continue authorized training from the last committed epoch",
+        "features": "Export native classifier features from a completed run",
         "evaluate": "Evaluate a checkpoint with optional features and diagnostics",
         "cross-evaluate": "Evaluate both checkpoints on both image conditions",
     }
@@ -76,6 +77,12 @@ def parse_args(argv=None, *, model_id=VIT_MODEL):
                 sub.add_argument("--authorize-training", action="store_true")
             if command == "train":
                 sub.add_argument("--resume", action="store_true")
+        elif command == "features":
+            sub.add_argument("--condition", required=True, choices=("original", "foreground"))
+            sub.add_argument("--partition", required=True,
+                             choices=("known_train", "known_validation", "known_test", "unknown_test"))
+            sub.add_argument("--output", type=Path, required=True)
+            sub.add_argument("--classifier-parameters", type=Path)
         else:
             if command == "evaluate":
                 sub.add_argument("--test-condition", nargs="+", choices=("original", "foreground"))
@@ -176,6 +183,10 @@ def dispatch(args):
                                             strategy=profile["initialization"], artifact=pretrained,
                                             artifact_sha256=FALLBACK_SHA256 if pretrained else None, model_id=model_id)
         return {"initial": str(path), "sha256": sha256, "provenance": provenance}
+    if command == "features":
+        from .study import export_osr_features
+
+        return export_osr_features(args, profile, cohort)
     if command == "cross-evaluate":
         from .study import cross_evaluate
         paths = cross_evaluate(args, config, cohort)

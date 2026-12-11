@@ -157,8 +157,10 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
 
 
 @torch.inference_mode()
-def export_features(samples, class_to_index, directory, base, source_stage, device, *, condition, partition, output):
+def export_features(samples, class_to_index, directory, base, source_stage, device, *, condition, partition, output,
+                    classifier_parameters=None):
     from convnextv2.evaluate import FeatureArtifact
+    from osr.export import bind_export, classifier_input
 
     model, provenance = load_probe(len(class_to_index), directory, base, source_stage, device)
     partitions = {"known_test", "unknown_test"} if partition == "final_test" else {partition}
@@ -172,6 +174,7 @@ def export_features(samples, class_to_index, directory, base, source_stage, devi
                 "checkpoint_sha256": provenance["linear_checkpoint_sha256"]}
     metadata["feature_contract"] = feature_contract(metadata, model_id=settings["model"]["model_id"],
                                                     normalization="cls_final_layer_norm")
+    bind_export(metadata, model, classifier_parameters)
 
     def write(stream):
         with FeatureArtifact(stream, {"osr": json.dumps(metadata)}) as sink:
@@ -180,6 +183,6 @@ def export_features(samples, class_to_index, directory, base, source_stage, devi
                 logits, features = model.forward_with_features(batch["image"].to(device))
                 if not logits.isfinite().all() or not features.isfinite().all():
                     raise FloatingPointError("Nonfinite DINOv3 export vectors")
-                sink(batch, features, logits.float())
+                sink(batch, features, logits.float(), classifier_input=classifier_input(metadata, features))
 
     atomic_write(output, write)

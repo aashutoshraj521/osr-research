@@ -43,6 +43,7 @@ def main(argv=None):
                 add_probe_arguments(command)
             else:
                 command.add_argument("--partition", choices=(*PARTITIONS, "final_test"), required=True)
+                command.add_argument("--classifier-parameters", type=Path)
         else:
             command.add_argument("--pair-root", type=Path, help="Shared root of both runs. Defaults to the run directory's parent.")
             command.add_argument("--resume", action="store_true")
@@ -101,7 +102,8 @@ def main(argv=None):
                        resume=args.resume, report=report)
         elif args.action == "features":
             export_features(samples, classes.classes, args.run_dir, base, args.source_stage, device,
-                            condition=args.test_condition or condition, partition=args.partition, output=args.output)
+                            condition=args.test_condition or condition, partition=args.partition, output=args.output,
+                            classifier_parameters=args.classifier_parameters)
             report({"features": str(args.output), "profile": args.profile, "partition": args.partition})
         else:
             result = evaluate(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,

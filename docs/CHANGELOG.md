@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-11 — Added the frozen-classifier OSR scorer core and six-family feature export adapters. Numerical verification awaits approved real features.
+
 ## 2026-12-11 — Six-architecture readiness handoff
 
 Recorded the integrated 105-test regression, offline SigLIP 2 check, full-size synthetic DINOv3 restart, verified shared semantics and remaining scientific and dataset gates. Preserved the five-architecture evidence as historical.
