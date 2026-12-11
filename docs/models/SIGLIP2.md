@@ -93,3 +93,7 @@ The evaluate command also accepts `--test-images` with a verified diagnostic CSV
 - Increased alignment or classification accuracy alone cannot establish semantic understanding. Report both alongside OSR scores and controlled background analyses.
 
 Run the offline tests with `$env:PYTHONPATH = 'src'` and `& $python -B -m unittest discover -s tests -v`. The [project status](../PROJECT_STATUS.md) records the official checkpoint and fixture verification separately from the pending production runs.
+
+## Post-training OSR
+
+Use the pooled export for density detectors. The optional COSTARR sidecar binds the frozen text cache to the exact checkpoint scale and bias, and the feature rows retain the normalized classifier input. The pretrained profile uses its approved selection view. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.

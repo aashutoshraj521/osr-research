@@ -34,6 +34,10 @@ def calibrate(authorized):
     target = detector.config["calibration"]["known_acceptance_target"]
     threshold = calibration_threshold(rows, target)
     values = np.asarray([row["score"] for row in rows])
+    boundary = len(values) - int(np.ceil(target * len(values)))
+    independent = float(np.partition(values, boundary)[boundary])
+    if independent != threshold or np.count_nonzero(values >= threshold) < len(values) - boundary:
+        raise ValueError("Calibration failed the inclusive known-validation order-statistic check")
     return {
         "schema": 1, "kind": "osr_calibration", "method": detector.method, "identity": detector.identity,
         "detector_sha256": authorized.detector_sha256, "config_sha256": json_digest(detector.config),
@@ -66,17 +70,20 @@ def metrics(rows, classes, threshold, *, curves=True):
         result.update(oscr_curve=detection["curve"],
                       distributions={"known": quantiles(values[known]), "unknown": quantiles(values[~known])})
     difficulties = np.asarray([row["difficulty"] for row in rows])
-    for difficulty in ("hard", "easy"):
+    names = {"hard", "easy"} | {value for value in difficulties[~known] if isinstance(value, str) and value}
+    groups = {}
+    for difficulty in sorted(names):
         subset = difficulties == difficulty
         if not np.any(~known & subset):
-            result[difficulty] = {"unavailable": f"No {difficulty} unknown examples"}
+            groups[difficulty] = {"unavailable": f"No {difficulty} unknown examples"}
             continue
         selected = known | subset
         stratified = unknown_detection(values[selected], labels[selected], predictions[selected],
                                        classes, threshold=threshold)
-        result[difficulty] = {"auroc": stratified["auroc"], "auoscr": stratified["oscr"]}
+        groups[difficulty] = {"auroc": stratified["auroc"], "auoscr": stratified["oscr"]}
         if curves:
-            result[difficulty]["oscr_curve"] = stratified["curve"]
+            groups[difficulty]["oscr_curve"] = stratified["curve"]
+    result["difficulty"] = groups
     return result
 
 

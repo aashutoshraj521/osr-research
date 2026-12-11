@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.8  \|  11 December 2026  \|  Preprocessing specification v1.2 and recognition implementations
+Version 1.9  \|  11 December 2026  \|  Preprocessing specification v1.2 and recognition/scoring methods
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -432,6 +432,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.9 / 2026-12-11 | Added the researcher-approved post-training S01–S08 scoring protocol in §14. Preprocessing v1.2 and schema 1.2.0 continue to govern the dataset pipeline. |
 | 1.8 / 2026-12-11 | Added approved SigLIP 2 Base/16 downstream recognition and reproducibility rules in §13. Preprocessing stays at v1.2 and the metadata schema at 1.2.0. |
 | 1.7 / 2026-12-11 | Integrated the previously approved standard ViT-B/16 recognition specification in §12. Preprocessing stays at v1.2 and the metadata schema at 1.2.0. |
 | 1.6 / 2026-12-11 | Record the Architecture 04 audit and approved foreground-weighted FCMAE in §10.1. |
@@ -533,3 +534,11 @@ Recognition resizes each input once using aspect-preserving bilinear fit with bl
 Both profiles share the AdamW recipe, successful-update warmup and cosine schedule, and effective batch size. Checkpoint selection takes the earliest best top-1 epoch on the configured known validation view. Rotating epoch checkpoints restore vision, scale, bias, optimizer, scheduler, scaler and RNG state. They bind code, recipe, initialization, dataset, text cache and progress. The shared classifier adapter exposes the pooled visual representation. Feature export also supports its unit-normalized alignment representation.
 
 Knownness increases with MLS, MSP, negative energy, maximum image-text cosine, maximum sigmoid and MCM. MCM takes the largest softmax value over raw cosines divided by its temperature once. Per-checkpoint scoring thresholds use known validation at 95% acceptance and transfer unchanged to the two held-out views. Optional visual-centroid cosine fits unit-normalized visual centroids on known training images. No text bank is involved in that fit. The optional retrieval gallery uses known training visual features. Existing native-mask inference perturbations yield pooled visual stability, classification consistency and MLS changes. Maximizing cosine, logits and sigmoid gives equivalent rankings for a fixed positive scale and shared bias up to numerical ties. [MCM scoring formulation](https://arxiv.org/html/2211.13445#S3) · [PowerShell commands and limitations](models/SIGLIP2.md)
+
+## 14 / Post-training scoring
+
+Use one frozen classifier per approved recognition checkpoint. The eight approved knownness rules are maximum raw logit, negative energy, maximum class-conditional diagonal Gaussian log-density, negative minimum shared within-class Ledoit–Wolf Mahalanobis squared distance, maximum class-conditional diagonal GMM log-density, COSTARR, negative minimum squared Euclidean centroid distance and maximum unit cosine centroid similarity. The [scoring runbook](models/OSR_SCORING.md) defines the numerical implementations. The primary pooled-feature reference uses native representations and float64 fitting. PCA is disabled in the reference. Diagonal GMM uses training-only BIC with candidate counts 1, 2, 4 and 8. Statistical class scores use equal class treatment.
+
+Use the checkpoint's training view for fitting and independent known-validation calibration. The pretrained SigLIP 2 reference uses the approved reference view and COSTARR's effective linear layer consists of the normalized visual input, the scaled ordered normalized text weights and the learned bias. Compute COSTARR class prototypes and extrema from correctly classified known-training inputs, and require feature-to-logit verification. The detector score favors known classes, and the unchanged classifier prediction supplies the primary class prediction.
+
+Accept scores at or above the highest known-validation threshold attaining at least 95% empirical acceptance. Reuse that threshold and fitted detector for both held-out views. Fit, calibration and test partitions remain distinct. Compare the paired original-trained and foreground-trained runs within the same test condition. See the existing [experiment plan](EXPERIMENT_PLAN.md) for E1–E5.

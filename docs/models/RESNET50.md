@@ -59,3 +59,7 @@ Use `features` to export a partition by itself. For future density fitting or re
 ```
 
 The model exposes `forward_with_features(images)`, `forward_intermediates(images, pooled=True)` and the last `layer4` bottleneck through `grad_cam_target`. Attribution code should use gradients in evaluation mode. Spatial maps are requested explicitly and omitted from routine feature caches. Evaluation can optionally take `--test-images` pointing to a CSV with `instance_id,image` for a source-matched diagnostic set, with image paths relative to the CSV. Use reviewed background-only or swapped images and retain the diagnostic image digest when reporting results.
+
+## Post-training OSR
+
+The global average-pooled vector feeds the TorchVision classifier. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.

@@ -97,7 +97,7 @@ def summarize(reports, bootstrap=0):
                               "seed": identity["seed_identity"], "metrics": report["metrics"]})
             continue
         key = (identity["model_id"], report["method"], report["view"], report["dataset_sha256"],
-               identity["recipe_sha256"], report["score_protocol_sha256"])
+               identity["recipe_sha256"], report["score_protocol_sha256"], identity["stage"])
         repeat = identity["seed_identity"]
         cells = experiments[key].setdefault(repeat, {})
         if condition not in {"original", "foreground"} or condition in cells:
@@ -127,7 +127,7 @@ def summarize(reports, bootstrap=0):
                 estimates[name] = {"mean": float(np.mean(values)),
                                    "sample_sd": float(np.std(values, ddof=1)) if len(values) > 1 else None}
         effects.append({"model": key[0], "method": key[1], "test_view": key[2], "dataset_sha256": key[3],
-                        "recipe_sha256": key[4], "score_protocol_sha256": key[5], "individual_seeds": pairs,
+                        "recipe_sha256": key[4], "score_protocol_sha256": key[5], "stage": key[6], "individual_seeds": pairs,
                         "incomplete_pairs": incomplete, "across_seed_summary": estimates})
     return {"schema": 1, "primary_endpoint": "auoscr", "bootstrap_iterations": bootstrap,
             "paired_effects": effects, "pretrained_reference": reference,

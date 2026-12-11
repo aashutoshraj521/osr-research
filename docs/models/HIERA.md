@@ -200,3 +200,7 @@ All checks below ran on CPU using synthetic tensors (`..\test research\.venv\Scr
 - **Fixed-resolution input constraint**: The classifier strictly requires preprocessed floating-point RGB tensors of shape `[B, 3, 224, 224]` (`B >= 1`). It performs no image decoding, resizing, center-cropping, padding, or channel normalization, and explicitly rejects other spatial dimensions, channel counts, batch sizes `< 1`, or integer dtypes with `ValueError`.
 - **No variable-resolution or mask-token support exposed**: `HieraBase224Classifier` exposes standard fixed-`224x224` classification and pooled feature extraction only.
 - **Historical wrapper-only checkpoint**: This section records the original architecture verification. Later synthetic training, OSR and CUDA results are in the [integration audit](../ARCHITECTURE_INTEGRATION_AUDIT.md). Real-data training and evaluation remain subject to the [experiment plan](../EXPERIMENT_PLAN.md).
+
+## Post-training OSR
+
+Use `scripts/hiera.py features` to export the pooled tensor that enters the upstream linear classifier. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.

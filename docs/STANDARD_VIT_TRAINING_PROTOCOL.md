@@ -101,3 +101,7 @@ The input adapter accepts a patch-aligned target size for future engineering. `p
 ## Conditional transfer
 
 `VIT-F01` and `VIT-F02` retain the inactive local safetensors interface for `vit_base_patch16_224.augreg_in1k`. The loader pins the artifact digest, retains a newly initialized K-way head and supports full-backbone updates. Activating either profile requires separate dataset, recipe and transfer approval and an explicit fallback flag. Actual checkpoint compatibility remains pending an authorized local file. Any fallback decision should use known-class validation and scratch feasibility. [Pinned candidate](https://huggingface.co/timm/vit_base_patch16_224.augreg_in1k/blob/458542882691a06a8b667c6fb5fe5c9573093a81/model.safetensors)
+
+## Post-training OSR
+
+Use `scripts/standard_vit.py features` to export the final pre-logit CLS from a completed run in each required partition. See the [shared scoring runbook](models/OSR_SCORING.md) for the optional classifier parameter sidecar, held-out transfer and approval evidence.

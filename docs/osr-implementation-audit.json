@@ -1,0 +1,216 @@
+{
+  "schema": 1,
+  "date": "2026-12-11",
+  "scope": "Architecture-independent OSR scoring on frozen recognition outputs",
+  "git": {
+    "starting_commit": "73048ce3a2db1c0770d5c9affb3234bc14cb9b25",
+    "start_divergence": [
+      0,
+      0
+    ],
+    "scorer_checkpoint": "9c083241ef6c8161a644e85a6b0a31a3a7b4a39c",
+    "lifecycle_checkpoint": "f461022612ea1d5d9b49103a70287385cde00f04",
+    "target": "origin/main",
+    "audit_revision": "commit containing this file"
+  },
+  "reference_config_sha256": "27aa2911b454a8328bf41568d932b24e3bec67aa66c14939603e97d2f85270b4",
+  "reference_production_enabled": false,
+  "costarr_upstream_revision": "0676e762ef02475c6cbe8a56338accf344f8d11b",
+  "methods": [
+    {
+      "id": "S01",
+      "name": "MLS",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "PREVIOUSLY VERIFIED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    },
+    {
+      "id": "S02",
+      "name": "Energy",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "PREVIOUSLY VERIFIED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    },
+    {
+      "id": "S03",
+      "name": "Diagonal Gaussian",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "EQUATION REVIEWED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    },
+    {
+      "id": "S04",
+      "name": "Mahalanobis",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "EQUATION REVIEWED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    },
+    {
+      "id": "S05",
+      "name": "GMM",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "EQUATION REVIEWED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    },
+    {
+      "id": "S06",
+      "name": "COSTARR",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "EQUATION REVIEWED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    },
+    {
+      "id": "S07",
+      "name": "Euclidean",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "EQUATION REVIEWED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    },
+    {
+      "id": "S08",
+      "name": "Cosine",
+      "implementation": "IMPLEMENTED",
+      "mathematical_review": "EQUATION REVIEWED",
+      "static_checks": "STATICALLY VERIFIED",
+      "real_data": "PENDING REAL DATA",
+      "production": "BLOCKED"
+    }
+  ],
+  "architectures": [
+    {
+      "name": "ViT-B/16",
+      "native_dimension": 768,
+      "export": "IMPLEMENTED",
+      "class_mapping": "IMPLEMENTED",
+      "gaussian": "IMPLEMENTED",
+      "mahalanobis": "IMPLEMENTED",
+      "gmm": "IMPLEMENTED",
+      "costarr": "IMPLEMENTED",
+      "logit_reconstruction": "PENDING REAL DATA",
+      "centroids": "IMPLEMENTED",
+      "serialization": "IMPLEMENTED",
+      "gate": "IMPLEMENTED"
+    },
+    {
+      "name": "Hiera-Base",
+      "native_dimension": 768,
+      "export": "IMPLEMENTED",
+      "class_mapping": "IMPLEMENTED",
+      "gaussian": "IMPLEMENTED",
+      "mahalanobis": "IMPLEMENTED",
+      "gmm": "IMPLEMENTED",
+      "costarr": "IMPLEMENTED",
+      "logit_reconstruction": "PENDING REAL DATA",
+      "centroids": "IMPLEMENTED",
+      "serialization": "IMPLEMENTED",
+      "gate": "IMPLEMENTED"
+    },
+    {
+      "name": "DINOv3 ViT-B/16",
+      "native_dimension": 768,
+      "export": "IMPLEMENTED",
+      "class_mapping": "IMPLEMENTED",
+      "gaussian": "IMPLEMENTED",
+      "mahalanobis": "IMPLEMENTED",
+      "gmm": "IMPLEMENTED",
+      "costarr": "IMPLEMENTED",
+      "logit_reconstruction": "PENDING REAL DATA",
+      "centroids": "IMPLEMENTED",
+      "serialization": "IMPLEMENTED",
+      "gate": "IMPLEMENTED"
+    },
+    {
+      "name": "ConvNeXt V2-Base",
+      "native_dimension": 1024,
+      "export": "IMPLEMENTED",
+      "class_mapping": "IMPLEMENTED",
+      "gaussian": "IMPLEMENTED",
+      "mahalanobis": "IMPLEMENTED",
+      "gmm": "IMPLEMENTED",
+      "costarr": "IMPLEMENTED",
+      "logit_reconstruction": "PENDING REAL DATA",
+      "centroids": "IMPLEMENTED",
+      "serialization": "IMPLEMENTED",
+      "gate": "IMPLEMENTED"
+    },
+    {
+      "name": "ResNet-50 V1.5",
+      "native_dimension": 2048,
+      "export": "IMPLEMENTED",
+      "class_mapping": "IMPLEMENTED",
+      "gaussian": "IMPLEMENTED",
+      "mahalanobis": "IMPLEMENTED",
+      "gmm": "IMPLEMENTED",
+      "costarr": "IMPLEMENTED",
+      "logit_reconstruction": "PENDING REAL DATA",
+      "centroids": "IMPLEMENTED",
+      "serialization": "IMPLEMENTED",
+      "gate": "IMPLEMENTED"
+    },
+    {
+      "name": "SigLIP 2 Base/16",
+      "native_dimension": 768,
+      "export": "IMPLEMENTED",
+      "class_mapping": "IMPLEMENTED",
+      "gaussian": "IMPLEMENTED",
+      "mahalanobis": "IMPLEMENTED",
+      "gmm": "IMPLEMENTED",
+      "costarr": "IMPLEMENTED",
+      "logit_reconstruction": "PENDING REAL DATA",
+      "centroids": "IMPLEMENTED",
+      "serialization": "IMPLEMENTED",
+      "gate": "IMPLEMENTED"
+    }
+  ],
+  "checks": {
+    "syntax": "passed",
+    "config": "passed",
+    "imports": "passed",
+    "cli_help": "passed",
+    "pip_check": "passed",
+    "static_only": true,
+    "isolated_dependency_import": "passed",
+    "compiled_python_files": 23,
+    "scoring_subcommand_help_count": 7,
+    "recognition_feature_help_count": 6
+  },
+  "execution": {
+    "synthetic_fixtures": false,
+    "recognition_training": false,
+    "detector_fit": false,
+    "calibration": false,
+    "artifact_inspection": false,
+    "real_feature_verification": false,
+    "evaluation": false,
+    "downloader_modified": false
+  },
+  "acquisition_snapshot": {
+    "train_status": "downloading",
+    "train_verified_pieces": 11850,
+    "train_total_pieces": 70524,
+    "train_verified_bytes": 24851251200,
+    "train_expected_bytes": 147897477120,
+    "validation_status": "complete (manifest)",
+    "validation_bytes": 6744924160,
+    "validation_md5": "29b22e2961454d5413ddabcf34fc5622",
+    "disk_free_bytes": 954891575296
+  },
+  "host_memory_snapshot_kib": {
+    "visible": 133848376,
+    "free": 113998592
+  }
+}

@@ -1,5 +1,15 @@
 # Project status
 
+## OSR implementation handoff (2026-12-11)
+
+- **Current research phase and approved tasks** Complete the frozen-classifier S01–S08 software and static verification. Prepare the real-data workflow.
+- **Completed implementation and files** Eight detector methods, six feature paths, checksummed fit/calibration artifacts, stage-specific gates, paired analysis, and the standalone scorer CLI. Added the scoring runbook and audit in Markdown and JSON. Updated six architecture runbooks, the README and the adopted-method record.
+- **Commands and measured results** In-memory Python syntax compilation, module imports, `pip check`, isolated pinned dependency imports, `validate-config`, top-level and subcommand help, and Git whitespace checks passed. Read-only torrent state captured 11,850 of 70,524 verified training pieces and 24,851,251,200 of 147,897,477,120 bytes. The validation archive was marked complete in the manifest.
+- **Verification status** Static only. Numerical verification, calibrated results and production evaluation are pending. No synthetic checks or fitting ran.
+- **Known limitations and pending implementation work** Production remains disabled. Complete verified ImageNet acquisition and canonical construction, then obtain the approved cohort, trained checkpoint and scoring evidence. Execute real-feature parity and measurement using the runbook.
+- **Research decisions requiring approval** Repeated-source and repeat plans, provisional regularization and resource controls after real-feature inspection, optional PCA sensitivity, and any exploratory inference procedures.
+- **Supporting paths and Git** [Runbook](models/OSR_SCORING.md), [audit](OSR_IMPLEMENTATION_AUDIT.md), [machine-readable audit](osr-implementation-audit.json). Implementation checkpoints `9c08324` and `f461022` precede this handoff.
+
 ## Guarded OSR lifecycle checkpoint (2026-12-11)
 
 - **Phase and approved tasks** Prepare the real-data OSR lifecycle and perform dataset-independent verification.

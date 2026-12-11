@@ -46,3 +46,7 @@ python src/build.py --config D:/osr.yaml
 ~~~
 
 Use one writer. Repeat the same build command to resume. SQLite tracks sources and instances. The pipeline validates PNGs and packed masks, rehydrates compacted records from Parquet and rebuilds reports. Use a fresh destination for changed inputs, configuration, pipeline code or environment. Inspect warnings, audit results, duplicate candidates and active split lists before use.
+
+## Post-training OSR scoring
+
+Use the [OSR scoring runbook](docs/models/OSR_SCORING.md) for eight frozen-classifier methods across all six recognition architectures. The reference configuration keeps production disabled while the project acquires and verifies canonical ImageNet data. The [implementation audit](docs/OSR_IMPLEMENTATION_AUDIT.md) records static checks and the deferred real-feature verification.

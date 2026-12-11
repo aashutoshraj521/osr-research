@@ -40,3 +40,7 @@ foreach ($condition in @('original', 'foreground')) {
 Calibration uses the checkpoint's training image condition in known validation. Repeat with `--score energy` or `--score msp` if needed. The Parquet export contains one feature and logit row per selected instance, with class and partition labels, source and box identities, and both the linear and teacher checkpoint digests. For training-derived fitting use `known_train` with the checkpoint's training image condition. The teacher's `forward_features` separately returns the dense patch grid for patch-level consumers.
 
 Foreground crop diagnostics read explicit masks and count local crop rectangles with zero or near-zero foreground. They leave the crop draws unchanged. The measured diagnostic is sensitive to mask extent and placement. Crop acceptance, local-view weighting and exposure changes require review before adoption.
+
+## Post-training OSR
+
+Use the completed linear probe and its pinned EMA teacher. The exported final normalized CLS is the probe input. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.

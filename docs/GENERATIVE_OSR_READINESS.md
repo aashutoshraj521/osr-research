@@ -1,5 +1,7 @@
 # Generative OSR implementation readiness
 
+The [OSR implementation audit](OSR_IMPLEMENTATION_AUDIT.md) supersedes the implementation status below for S01–S08. The [scoring runbook](models/OSR_SCORING.md) describes the framework and pending real-data checks. The historical readiness notes remain available for provenance.
+
 The six classifier exports provide model and checkpoint identity, an experiment and seed reference, view and partition, source and instance IDs, known-class WNIDs and indices, pooled feature semantics, and raw logits. ConvNeXt V2's reconstruction-only FCMAE encoder can export normalized pooled features but has no class logits. Confirm the classifier feature space and use a single checkpoint for fitting and scoring. The new [semantic interface](SEMANTIC_ANALYSIS.md) is diagnostic. Gaussian density, Mahalanobis, GMM, COSTARR and standalone kNN knownness are pending scientific approval and implementation.
 
 Let N be the number of selected known-training rows, d the fitted feature width, K the number of known classes, M the total number of mixture components and Q the number of query rows. Build a detector per recognition checkpoint and its approved reference view. Store its parameters with the exact ordered class map, fit-partition artifact digest, checkpoint, feature normalization and fitted transform. Apply predeclared source grouping or sample weights so repeated original photographs do not silently get extra representation in density or neighbor fitting.
