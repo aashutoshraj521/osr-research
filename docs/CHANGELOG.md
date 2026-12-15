@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-15 — Verified all validation images and annotations, the devkit, the full training XML archive and 679 readable training class archives. Published per-class coverage and readiness evidence. The remaining 46.71 GB of the training tar blocks production preparation.
+
 - 2026-12-15 — Opened the ImageNet-1K dataset integrity audit and captured the initial stalled training transfer state.
 
 - 2026-12-11 — Documented the approved frozen-classifier S01–S08 protocol and real-feature verification workflow. Production remains gated.

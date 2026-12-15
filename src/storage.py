@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from vision import np, sha
+from source_geometry import decode, project as project_box
 from PIL import Image, ImageOps
 from scipy.io import loadmat
 
@@ -54,31 +55,8 @@ def png(path, a):
             raise ValueError(f"PNG round trip {path}")
 
 
-def decode(data):
-    with warnings.catch_warnings(record=True) as ws:
-        warnings.simplefilter("always")
-        with Image.open(io.BytesIO(data)) as im:
-            im.verify()
-        with Image.open(io.BytesIO(data)) as im:
-            size = im.size
-            orientation = im.getexif().get(274, 1)
-            rgb = np.array(ImageOps.exif_transpose(im).convert("RGB"))
-    return rgb, size, orientation, bool(ws)
-
-
 def project(b, size, xml, o):
-    w, h = size
-    if o not in range(1, 9) or (o >= 5 and w != h and xml == (h, w)):
-        raise ValueError("EXIF_FRAME_AMBIGUOUS")
-    x, y, u, v = [max(0, min(d - int(i < 2), round(a * (d / s))))
-                  for i, (a, d, s) in enumerate(zip(b, size * 2, xml * 2))]
-    if u <= x or v <= y:
-        raise ValueError("INVALID_BOX")
-    if o in (2, 3, 7, 8):
-        x, u = w - u, w - x
-    if o in (3, 4, 6, 7):
-        y, v = h - v, h - y
-    return [y, x, v, u] if o >= 5 else [x, y, u, v]
+    return project_box(b, size, xml, o)
 
 
 def parse(data, sid, wnid, size, orientation):

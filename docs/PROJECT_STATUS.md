@@ -1,5 +1,21 @@
 # Project status
 
+## ImageNet-1K dataset verification and research readiness (2026-12-15)
+
+- **Last updated** 2026-12-15 IST.
+- **Current research phase** Dataset acquisition verification. **NOT READY** for canonical original data preparation or foreground preprocessing.
+- **Approved tasks** Audit the real CLS-LOC archives, use the separately authorized read-only validation XML archive, reconcile annotations, review comparison and capacity gates, and publish the measured evidence.
+- **Completed implementation** Added a CPU-only resumable archive and XML auditor. It shares production RGB decoding and coordinate projection, records exact findings externally and exports aggregate coverage.
+- **Files created or modified** `scripts/audit_imagenet.py`, `src/source_geometry.py`, `src/storage.py`, the verification report and per-class CSV, the dataset card, status and changelog.
+- **Commands executed** `scripts/download_torrent.py status`, the existing read-only torrent piece verifier, `scripts/audit_imagenet.py --audit-partial`, a validation XML pass using `--validation-xml`, a checkpoint replay, the downloader unit suite, SQLite/CSV reconciliation and the production preflight guard.
+- **Actual measured results** The training file remains a 101,187,584,000-byte partial, 48,250/70,524 freshly matched pieces (68.42%), with 46,709,893,120 bytes remaining. All 870,864 images in its 679 complete class tars decoded. All 50,000 validation JPEGs decoded, with the reference MD5 and ordered labels verified. Both XML archives and the devkit matched their references. The audit joined 385,853 eligible training-prefix boxes and 80,364 eligible validation boxes. `D:` had 878,505,541,632 bytes free. No active downloader was observed and the existing writer lock was acquirable.
+- **Software verification status** Downloader suite passed 22/22 in 32.592 s. Exact RGB parity passed on 25 real validation photographs and coordinate parity passed on 200 cases. Both SQLite checkpoints and the 1,000-class CSV reconciled. The replay reused 679 training class checkpoints and all 50 validation batches. Production preflight rejected the missing final inventory.
+- **Known errors and limitations** Full training MD5, 321 remaining class tars and 176,845 training XML/image joins are unverified. The audit preserved filename conflicts, dog-breed name labels excluded by the frozen WNID rule, decoder warnings and orientation exclusions. The external phase-one YAML still references the damaged historical validation image tar. Production outputs and the final inventory are absent.
+- **Pending implementation tasks** Resume the authorized training web-seed transfer from the existing pieces in the standalone workflow. After promotion, run the full audit with the authorized validation XML, finalize the inventory with the canonical paths and verify the actual production asset and preflight gates.
+- **Research decisions requiring approval** Review class coverage after exclusions, the final known/unknown split, source repetition and matched cohort, and the shared recipe and budget. A conversion of dog-breed names to WNIDs would require separate approval.
+- **Supporting paths** [Dataset verification report](DATASET_VERIFICATION_REPORT.md), [per-class CSV](storage/dataset_verification_class_coverage.csv) and `D:/OSR-Datasets/inventory/dataset-audit` for detailed checkpoints and issues.
+- **Git provenance** Opening checkpoint `3d95107c3d4d4178d9fc217c6e63fa504ceecb0d`. Final audit checkpoint subject “Verify ImageNet archives and document training readiness blockers”.
+
 ## ImageNet-1K dataset audit opened (2026-12-15)
 
 - **Last updated** 2026-12-15 IST.
