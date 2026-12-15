@@ -548,7 +548,7 @@ def query_scheduled_task(task_name: str) -> dict:
         "@{ registered = $true; state = [string]$t.State; enabled = [bool]$t.Settings.Enabled; "
         "last_run_time = if ($i -and $i.LastRunTime -and $i.LastRunTime.Year -gt 1900) { $i.LastRunTime.ToString('o') } else { $null }; "
         "next_run_time = if ($i -and $i.NextRunTime -and $i.NextRunTime.Year -gt 1900) { $i.NextRunTime.ToString('o') } else { $null }; "
-        "last_task_result = if ($i) { [int]$i.LastTaskResult } else { $null } "
+        "last_task_result = if ($i -and $null -ne $i.LastTaskResult) { [int64]$i.LastTaskResult } else { $null } "
         "} | ConvertTo-Json -Compress }"
     )
     data = _run_powershell_json(ps, timeout=10.0)
@@ -562,6 +562,8 @@ def query_scheduled_task(task_name: str) -> dict:
             "next_run_time": None,
             "last_task_result": None,
         }
+    raw_res = data.get("last_task_result")
+    last_task_result = raw_res if isinstance(raw_res, int) and not isinstance(raw_res, bool) else None
     return {
         "name": task_name,
         "registered": True,
@@ -569,7 +571,7 @@ def query_scheduled_task(task_name: str) -> dict:
         "enabled": data.get("enabled"),
         "last_run_time": data.get("last_run_time"),
         "next_run_time": data.get("next_run_time"),
-        "last_task_result": data.get("last_task_result"),
+        "last_task_result": last_task_result,
     }
 
 
@@ -1006,23 +1008,25 @@ def build_canonical_external_config(
     return output_config_path
 
 
-def _inspect_partial_consistency(
+def _compute_partial_consistency(
     torrent: dict,
     tpart: Path,
     tstate_path: Path,
     tstate: dict,
     manifest_entry: dict,
-) -> tuple[bool, str | None]:
-    """Return (needs_recheck, fatal_blocker_message)."""
+    *,
+    writer_held: bool = False,
+) -> tuple[bool, str | None, int]:
+    """Return (needs_recheck, fatal_blocker_message, in_flight_uncheckpointed_bytes)."""
     if not tstate_path.is_file():
         if tpart.is_file() and tpart.stat().st_size > 0:
-            return True, None
-        return False, None
+            return True, None, 0
+        return False, None, 0
 
     if not isinstance(tstate, dict) or not tstate:
         if tpart.is_file():
-            return True, None
-        return False, None
+            return True, None, 0
+        return False, None, 0
 
     expected_len = int(torrent["length"])
     piece_len = int(torrent["piece_length"])
@@ -1035,16 +1039,16 @@ def _inspect_partial_consistency(
         or tstate.get("piece_length") != piece_len
         or tstate.get("total_pieces") != total_pieces
     ):
-        return True, None
+        return True, None, 0
 
     bitmask = tstate.get("bitmask", "")
     if not isinstance(bitmask, str) or len(bitmask) != total_pieces or not (set(bitmask) <= {"0", "1"}):
-        return True, None
+        return True, None, 0
 
     ones = bitmask.count("1")
     verified_bytes = download_torrent.verified_bytes_from_bitmask(bitmask, piece_len, expected_len)
     if tstate.get("verified_pieces") != ones or tstate.get("current_bytes") != verified_bytes:
-        return True, None
+        return True, None, 0
 
     if ones > 0 and not tpart.is_file():
         final_candidate = tpart.parent.parent / "completed" / torrent["name"]
@@ -1054,29 +1058,56 @@ def _inspect_partial_consistency(
             and final_candidate.stat().st_size == expected_len
             and manifest_entry.get("status") in ("verifying", "complete")
         ):
-            return False, None
-        return False, "Missing torrent partial file despite recorded verified pieces; run recheck manually after inspection"
+            return False, None, 0
+        return False, "Missing torrent partial file despite recorded verified pieces; run recheck manually after inspection", 0
 
+    in_flight_bytes = 0
     if tpart.is_file():
         part_size = tpart.stat().st_size
         if part_size > expected_len:
-            return True, None
+            return True, None, 0
         if ones > 0:
             last_one = bitmask.rfind("1")
             off, plen = download_torrent.piece_bounds(last_one, piece_len, expected_len)
             highest_end = off + plen
-            if part_size < highest_end:
-                return True, None
-            if part_size > highest_end:
-                return True, None
-        elif part_size > 0:
-            return True, None
+        else:
+            highest_end = 0
+        if part_size < highest_end:
+            return True, None, 0
+        if part_size > highest_end:
+            delta = part_size - highest_end
+            max_in_flight = int(download_torrent.CHECKPOINT_BYTES) + int(piece_len)
+            if writer_held and delta <= max_in_flight:
+                in_flight_bytes = delta
+            else:
+                return True, None, 0
 
     for err in (tstate.get("last_error"), manifest_entry.get("last_error")):
         if isinstance(err, str):
             if any(m in err for m in RECHECK_ERROR_MARKERS) or ("Piece " in err and "SHA-1 mismatch" in err):
-                return True, None
-    return False, None
+                return True, None, 0
+    return False, None, in_flight_bytes
+
+
+def _inspect_partial_consistency(
+    torrent: dict,
+    tpart: Path,
+    tstate_path: Path,
+    tstate: dict,
+    manifest_entry: dict,
+    *,
+    writer_held: bool = False,
+) -> tuple[bool, str | None]:
+    """Return (needs_recheck, fatal_blocker_message)."""
+    needs_recheck, fatal_msg, _in_flight = _compute_partial_consistency(
+        torrent,
+        tpart,
+        tstate_path,
+        tstate,
+        manifest_entry,
+        writer_held=writer_held,
+    )
+    return needs_recheck, fatal_msg
 
 
 class SpeedTracker:
@@ -1513,6 +1544,9 @@ class DownloadSupervisor:
         return False
 
     def _run_recheck(self, torrent: dict) -> bool:
+        if self._is_user_stop_pending():
+            self._log("info", "User stop or shutdown pending before recheck; skipping")
+            return False
         self._log("info", "Starting download_torrent.py recheck")
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         tag = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1546,6 +1580,13 @@ class DownloadSupervisor:
             proc_ct = get_process_create_time(proc.pid)
             started_iso = utc_now_iso()
             while proc.poll() is None:
+                if self._is_user_stop_pending():
+                    self._log("info", "Stopping download_torrent.py recheck on user stop or shutdown")
+                    self._terminate_subprocess(proc)
+                    lock_deadline = self.now_mono_fn() + 10.0
+                    while is_lock_held(self.writer_lock_path) and self.now_mono_fn() < lock_deadline:
+                        self.sleep_fn(0.25)
+                    return False
                 self._persist_state(
                     status=STATE_RECHECKING,
                     torrent=torrent,
@@ -1557,11 +1598,13 @@ class DownloadSupervisor:
                     downloader_err_log=err_p,
                 )
                 if self._sleep_interruptible(min(self.poll_seconds, 5.0)):
-                    # Allow cooperative or clean stop check; recheck is read-only + checkpoint sync
-                    if self._shutdown_requested:
-                        proc.terminate()
-                        with contextlib.suppress(subprocess.TimeoutExpired):
-                            proc.wait(timeout=5.0)
+                    # Recheck is read-only until final save; stop immediately on user stop or shutdown
+                    if self._is_user_stop_pending():
+                        self._log("info", "Stopping download_torrent.py recheck on user stop or shutdown")
+                        self._terminate_subprocess(proc)
+                        lock_deadline = self.now_mono_fn() + 10.0
+                        while is_lock_held(self.writer_lock_path) and self.now_mono_fn() < lock_deadline:
+                            self.sleep_fn(0.25)
                         return False
             rc = proc.returncode
         self._log("info", f"download_torrent.py recheck exited rc={rc}")
@@ -3057,6 +3100,8 @@ def format_status_human(st: dict) -> str:
     sup = st.get("supervisor") or {}
     dl = st.get("downloader") or {}
     post = st.get("post_download") or {}
+    last_res = sched.get("last_task_result")
+    last_res_str = str(last_res) if isinstance(last_res, int) and not isinstance(last_res, bool) else "n/a"
     lines = [
         f"Dataset Filename     : {st['filename']}",
         f"Status               : {st['status']} (downloader phase: {st['downloader_phase']})",
@@ -3075,7 +3120,7 @@ def format_status_human(st: dict) -> str:
         f"User Stop Requested  : {st['stop_requested']}",
         f"Supervisor Process   : alive={sup.get('alive')} pid={sup.get('pid')} lock={st['supervisor_lock_held']}",
         f"Downloader Process   : alive={dl.get('alive')} pid={dl.get('pid')} mode={dl.get('command_mode')}",
-        f"Scheduled Task       : {sched.get('name')} registered={sched.get('registered')} state={sched.get('state')} enabled={sched.get('enabled')}",
+        f"Scheduled Task       : {sched.get('name')} registered={sched.get('registered')} state={sched.get('state')} enabled={sched.get('enabled')} last_result={last_res_str}",
         f"Post-Download        : verified={post.get('download_verified')} audit={post.get('audit_status')} inventory={post.get('inventory_status')}",
     ]
     if st.get("blocker_reason"):
@@ -3179,8 +3224,9 @@ def _cmd_resume(args) -> int:
     tstate = _read_json_safe(tstate_path, {})
     manifest = _read_json_safe(root / "download_manifest.json", {})
     m_entry = manifest.get(torrent["name"], {}) if isinstance(manifest, dict) else {}
+    writer_held = is_lock_held(root / "writer.lock")
     needs_recheck, fatal_msg = _inspect_partial_consistency(
-        torrent, tpart_path, tstate_path, tstate, m_entry
+        torrent, tpart_path, tstate_path, tstate, m_entry, writer_held=writer_held
     )
     if fatal_msg:
         print(f"ERROR: {fatal_msg}", file=sys.stderr)
@@ -3188,6 +3234,17 @@ def _cmd_resume(args) -> int:
     if (args.recheck or needs_recheck) and not is_lock_held(root / "writer.lock"):
         ok_recheck = sup._run_recheck(torrent)
         if not ok_recheck:
+            if sup._check_user_stop_intent(torrent):
+                st = collect_live_status(
+                    root=root,
+                    plan=args.plan,
+                    torrent_path=args.torrent,
+                    expected_info_hash=args.expected_info_hash,
+                    task_name=args.task_name,
+                    use_scheduler=not args.no_scheduler,
+                )
+                print(json.dumps(st, indent=2) if args.json else format_status_human(st))
+                return 0
             print("ERROR: Recheck failed", file=sys.stderr)
             return 1
 
@@ -3313,9 +3370,13 @@ def _cmd_verify(args) -> int:
     manifest = _read_json_safe(root / "download_manifest.json", {})
     m_entry = manifest.get(torrent["name"], {}) if isinstance(manifest, dict) else {}
     is_complete, _ = sup._is_download_complete_on_disk(torrent)
-    needs_recheck, fatal_msg = (False, None) if is_complete else _inspect_partial_consistency(
-        torrent, tpart_path, tstate_path, tstate, m_entry
-    )
+    writer_held = is_lock_held(root / "writer.lock")
+    if is_complete:
+        needs_recheck, fatal_msg, in_flight_bytes = False, None, 0
+    else:
+        needs_recheck, fatal_msg, in_flight_bytes = _compute_partial_consistency(
+            torrent, tpart_path, tstate_path, tstate, m_entry, writer_held=writer_held
+        )
     disk_ok, disk_kind, disk_msg = check_storage_ready(
         root,
         tpart_path,
@@ -3335,6 +3396,8 @@ def _cmd_verify(args) -> int:
         "storage_ready": disk_ok,
         "storage_issue": None if disk_ok else {"kind": disk_kind, "message": disk_msg},
         "complete_on_disk": is_complete,
+        "writer_lock_held": writer_held,
+        "in_flight_uncheckpointed_bytes": in_flight_bytes,
         "checkpoint_consistent": (not needs_recheck and fatal_msg is None),
         "checkpoint_issue": fatal_msg or ("partial_needs_recheck" if needs_recheck else None),
         "scheduled_task": sched,

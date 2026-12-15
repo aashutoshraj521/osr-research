@@ -254,6 +254,184 @@ class SupervisorUnitTests(unittest.TestCase):
             self.assertFalse(needs_recheck3)
             self.assertIsNotNone(fatal3)
 
+    def test_partial_consistency_writer_held_and_bounds(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "downloads"
+            (root / "partial").mkdir(parents=True)
+            piece_len = 32768
+            total_len = piece_len * 4  # 131,072 B
+            payload = _incompressible_bytes(total_len)
+            t_bytes, ih = _make_torrent("sample.tar", payload, ["https://archive.org/sample.tar"], piece_length=piece_len)
+            t_file = root / "sample.torrent"
+            t_file.write_bytes(t_bytes)
+            torrent = download_torrent.parse_torrent(t_file)
+            tpart = root / "partial" / "sample.tar.torrent.part"
+            tstate_path = root / "partial" / "sample.tar.torrent_state.json"
+
+            orig_ckpt = download_torrent.CHECKPOINT_BYTES
+            download_torrent.CHECKPOINT_BYTES = 16384
+            try:
+                # 1) Verified prefix = 1 piece (32,768 B); +20,000 B in-flight <= 16,384 + 32,768 = 49,152 B
+                tstate_1 = {
+                    "filename": "sample.tar",
+                    "info_hash": ih,
+                    "expected_bytes": total_len,
+                    "piece_length": piece_len,
+                    "total_pieces": 4,
+                    "bitmask": "1000",
+                    "verified_pieces": 1,
+                    "current_bytes": piece_len,
+                    "status": "downloading",
+                }
+                tstate_path.write_text(json.dumps(tstate_1), encoding="utf-8")
+                tpart.write_bytes(payload[: piece_len + 20000])
+
+                # Unlocked -> must flag recheck
+                nr_free, fatal_free, inf_free = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_1, {}, writer_held=False
+                )
+                self.assertTrue(nr_free)
+                self.assertIsNone(fatal_free)
+                self.assertEqual(inf_free, 0)
+
+                # Locked within CHECKPOINT_BYTES + piece_length -> consistent with exact in-flight byte count
+                nr_held, fatal_held, inf_held = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_1, {}, writer_held=True
+                )
+                self.assertFalse(nr_held)
+                self.assertIsNone(fatal_held)
+                self.assertEqual(inf_held, 20000)
+
+                # Locked at exact boundary CHECKPOINT_BYTES + piece_length -> consistent
+                max_delta = download_torrent.CHECKPOINT_BYTES + piece_len
+                tpart.write_bytes(payload[: piece_len + max_delta])
+                nr_edge, fatal_edge, inf_edge = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_1, {}, writer_held=True
+                )
+                self.assertFalse(nr_edge)
+                self.assertIsNone(fatal_edge)
+                self.assertEqual(inf_edge, max_delta)
+
+                # Locked exceeding CHECKPOINT_BYTES + piece_length -> flags recheck
+                tpart.write_bytes(payload[: piece_len + max_delta + 1])
+                nr_over, _, inf_over = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_1, {}, writer_held=True
+                )
+                self.assertTrue(nr_over)
+                self.assertEqual(inf_over, 0)
+
+                # Locked with truncated partial (< highest_end) -> flags recheck
+                tpart.write_bytes(payload[: piece_len - 1])
+                nr_short, _, inf_short = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_1, {}, writer_held=True
+                )
+                self.assertTrue(nr_short)
+                self.assertEqual(inf_short, 0)
+
+                # Locked with partial > expected_bytes -> flags recheck
+                tpart.write_bytes(payload + b"x")
+                nr_big, _, inf_big = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_1, {}, writer_held=True
+                )
+                self.assertTrue(nr_big)
+                self.assertEqual(inf_big, 0)
+
+                # 0 verified pieces with active writer buffer <= CHECKPOINT_BYTES + piece_length
+                tstate_0 = dict(tstate_1, bitmask="0000", verified_pieces=0, current_bytes=0)
+                tstate_path.write_text(json.dumps(tstate_0), encoding="utf-8")
+                tpart.write_bytes(payload[:8192])
+                nr_z_held, fatal_z, inf_z = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_0, {}, writer_held=True
+                )
+                self.assertFalse(nr_z_held)
+                self.assertIsNone(fatal_z)
+                self.assertEqual(inf_z, 8192)
+                nr_z_free, _, _ = download_supervisor._compute_partial_consistency(
+                    torrent, tpart, tstate_path, tstate_0, {}, writer_held=False
+                )
+                self.assertTrue(nr_z_free)
+            finally:
+                download_torrent.CHECKPOINT_BYTES = orig_ckpt
+
+    def test_query_scheduled_task_and_status_uint32_last_task_result(self):
+        src_text = (SCRIPTS_DIR / "download_supervisor.py").read_text(encoding="utf-8")
+        self.assertIn("[int64]$i.LastTaskResult", src_text)
+        self.assertNotIn("[int]$i.LastTaskResult", src_text)
+
+        if os.name == "nt":
+            # Verify PowerShell 5.1 casts uint32 > Int32.MaxValue cleanly with [int64]
+            ps_script = (
+                "$res = @(); "
+                "foreach ($v in @([uint32]0, [uint32]2147946720, [uint32]4294967295, $null)) { "
+                "  $i = [pscustomobject]@{ LastTaskResult = $v }; "
+                "  $res += @{ last_task_result = if ($i -and $null -ne $i.LastTaskResult) { [int64]$i.LastTaskResult } else { $null } } "
+                "}; "
+                "$res | ConvertTo-Json -Compress"
+            )
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            parsed = json.loads(proc.stdout)
+            self.assertEqual([x["last_task_result"] for x in parsed], [0, 2147946720, 4294967295, None])
+
+        orig_run_ps = download_supervisor._run_powershell_json
+        try:
+            download_supervisor._run_powershell_json = lambda *_a, **_kw: {
+                "registered": True,
+                "state": "Running",
+                "enabled": True,
+                "last_run_time": "2026-12-15T12:59:50+05:30",
+                "next_run_time": "2026-12-15T13:04:49+05:30",
+                "last_task_result": 2147946720,
+            }
+            info = download_supervisor.query_scheduled_task("OSR-Test-Task")
+            self.assertEqual(info["last_task_result"], 2147946720)
+            self.assertIsInstance(info["last_task_result"], int)
+
+            # Defensive normalization if unexpected non-int value ever appears
+            download_supervisor._run_powershell_json = lambda *_a, **_kw: {
+                "registered": True,
+                "state": "Running",
+                "enabled": True,
+                "last_task_result": {},
+            }
+            info_bad = download_supervisor.query_scheduled_task("OSR-Test-Task")
+            self.assertIsNone(info_bad["last_task_result"])
+        finally:
+            download_supervisor._run_powershell_json = orig_run_ps
+
+        human = download_supervisor.format_status_human(
+            {
+                "filename": "ILSVRC2012_img_train.tar",
+                "status": "DOWNLOADING",
+                "downloader_phase": "downloading",
+                "verified_bytes": 100,
+                "expected_bytes": 200,
+                "percent_complete": 50.0,
+                "remaining_bytes": 100,
+                "verified_pieces": 1,
+                "total_pieces": 2,
+                "remaining_pieces": 1,
+                "partial_file_bytes": 100,
+                "retry_count": 0,
+                "manifest_retry_count": 0,
+                "supervisor_retry_count": 0,
+                "stall_restart_count": 0,
+                "writer_lock_held": True,
+                "stop_requested": False,
+                "supervisor_lock_held": True,
+                "supervisor": {"alive": True, "pid": 123},
+                "downloader": {"alive": True, "pid": 456, "command_mode": "start"},
+                "scheduled_task": {"name": "OSR-Test", "registered": True, "state": "Running", "enabled": True, "last_task_result": 2147946720},
+                "post_download": {"download_verified": False, "audit_status": "not_started", "inventory_status": "not_started"},
+            }
+        )
+        self.assertIn("last_result=2147946720", human)
+
     def test_validate_full_audit_summary_gates(self):
         fake_classes = {f"n{i:08d}": [50, 50] for i in range(1000)}
         good = {
@@ -1159,6 +1337,219 @@ class SupervisorLoopbackIntegrationTests(unittest.TestCase):
             if ext_proc.poll() is None:
                 ext_proc.terminate()
                 ext_proc.wait(timeout=5)
+
+    def test_verify_cli_allows_active_writer_in_flight_bytes_and_rejects_unlocked_or_invalid(self):
+        import contextlib as _ctx
+
+        (self.root / "partial").mkdir(parents=True, exist_ok=True)
+        tpart = self.root / "partial" / f"{self.filename}.torrent.part"
+        tstate_p = self.root / "partial" / f"{self.filename}.torrent_state.json"
+        tstate = {
+            "filename": self.filename,
+            "info_hash": self.info_hash,
+            "expected_bytes": len(self.payload),
+            "piece_length": self.piece_length,
+            "total_pieces": 4,
+            "bitmask": "1000",
+            "verified_pieces": 1,
+            "current_bytes": self.piece_length,
+            "status": "downloading",
+        }
+        tstate_p.write_text(json.dumps(tstate), encoding="utf-8")
+
+        def _run_verify():
+            buf = io.StringIO()
+            with _ctx.redirect_stdout(buf):
+                rc = download_supervisor.main(
+                    [
+                        "verify",
+                        "--root", str(self.root),
+                        "--plan", str(self.plan_path),
+                        "--torrent", str(self.torrent_path),
+                        "--expected-info-hash", self.info_hash,
+                        "--python", sys.executable,
+                        "--inventory-python", sys.executable,
+                        "--no-scheduler",
+                    ]
+                )
+            return rc, json.loads(buf.getvalue())
+
+        # 1) Trailing 4096 B with writer.lock unlocked -> exit 1 & partial_needs_recheck
+        tpart.write_bytes(self.payload[: self.piece_length + 4096])
+        rc_free, rep_free = _run_verify()
+        self.assertEqual(rc_free, 1)
+        self.assertFalse(rep_free["writer_lock_held"])
+        self.assertEqual(rep_free["in_flight_uncheckpointed_bytes"], 0)
+        self.assertFalse(rep_free["checkpoint_consistent"])
+        self.assertEqual(rep_free["checkpoint_issue"], "partial_needs_recheck")
+
+        # 2) Same trailing 4096 B with writer.lock actively held -> exit 0 & consistent
+        lock_h = download_supervisor._acquire_nonblocking_lock(self.root / "writer.lock")
+        self.assertIsNotNone(lock_h)
+        try:
+            rc_held, rep_held = _run_verify()
+            self.assertEqual(rc_held, 0)
+            self.assertTrue(rep_held["writer_lock_held"])
+            self.assertEqual(rep_held["in_flight_uncheckpointed_bytes"], 4096)
+            self.assertTrue(rep_held["checkpoint_consistent"])
+            self.assertIsNone(rep_held["checkpoint_issue"])
+
+            # 3) Truncated partial (< highest_end) even while writer.lock held -> exit 1
+            tpart.write_bytes(self.payload[: self.piece_length - 100])
+            rc_short, rep_short = _run_verify()
+            self.assertEqual(rc_short, 1)
+            self.assertFalse(rep_short["checkpoint_consistent"])
+            self.assertEqual(rep_short["checkpoint_issue"], "partial_needs_recheck")
+
+            # 4) Oversized partial (> expected_bytes) even while writer.lock held -> exit 1
+            tpart.write_bytes(self.payload + b"extra")
+            rc_over, rep_over = _run_verify()
+            self.assertEqual(rc_over, 1)
+            self.assertFalse(rep_over["checkpoint_consistent"])
+            self.assertEqual(rep_over["checkpoint_issue"], "partial_needs_recheck")
+        finally:
+            download_supervisor._release_lock(lock_h)
+
+    def test_run_recheck_stops_promptly_on_supervisor_stop_and_resume_respects_stop(self):
+        # 1) Pre-existing SUPERVISOR_STOP aborts _run_recheck immediately
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "SUPERVISOR_STOP").write_text(json.dumps({"stopped_at": "pre"}), encoding="utf-8")
+        sup_pre = self._make_supervisor()
+        torrent = download_torrent.parse_torrent(self.torrent_path)
+        self.assertFalse(sup_pre._run_recheck(torrent))
+        (self.root / "SUPERVISOR_STOP").unlink()
+
+        # 2) Trailing bytes trigger _run_recheck; SUPERVISOR_STOP mid-recheck stops child & sets USER_PAUSED
+        (self.root / "partial").mkdir(parents=True, exist_ok=True)
+        (self.root / "partial" / f"{self.filename}.torrent.part").write_bytes(self.payload[: self.piece_length + 123])
+        (self.root / "partial" / f"{self.filename}.torrent_state.json").write_text(
+            json.dumps(
+                {
+                    "filename": self.filename,
+                    "info_hash": self.info_hash,
+                    "expected_bytes": len(self.payload),
+                    "piece_length": self.piece_length,
+                    "total_pieces": 4,
+                    "bitmask": "1000",
+                    "verified_pieces": 1,
+                    "current_bytes": self.piece_length,
+                    "status": "paused",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Helper child command that acquires writer.lock (mimicking slow recheck) and sleeps 30s
+        slow_recheck_code = (
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(SCRIPTS_DIR)!r})\n"
+            "import download_imagenet\n"
+            "with download_imagenet.lock(Path(sys.argv[1])):\n"
+            "    time.sleep(30)\n"
+        )
+        orig_popen = download_supervisor.subprocess.Popen
+        spawned_rechecks = []
+
+        def fake_popen(cmd, *args, **kwargs):
+            if len(cmd) >= 5 and "download_torrent.py" in str(cmd[3]) and cmd[4] == "recheck":
+                p = orig_popen([sys.executable, "-c", slow_recheck_code, str(self.root)], *args, **kwargs)
+                spawned_rechecks.append(p)
+                return p
+            return orig_popen(cmd, *args, **kwargs)
+
+        def write_stop_when_rechecking():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                st_p = self.root / "supervisor_state.json"
+                if st_p.is_file() and download_supervisor.is_lock_held(self.root / "writer.lock"):
+                    try:
+                        st_obj = json.loads(st_p.read_text(encoding="utf-8"))
+                        if st_obj.get("status") == download_supervisor.STATE_RECHECKING:
+                            (self.root / "SUPERVISOR_STOP").write_text(json.dumps({"stopped_at": "mid"}), encoding="utf-8")
+                            return
+                    except Exception:
+                        pass
+                time.sleep(0.05)
+
+        download_supervisor.subprocess.Popen = fake_popen
+        stopper = threading.Thread(target=write_stop_when_rechecking, daemon=True)
+        try:
+            sup = self._make_supervisor(poll_seconds=0.2)
+            stopper.start()
+            t0 = time.monotonic()
+            rc = sup.run_forever()
+            elapsed = time.monotonic() - t0
+            stopper.join(timeout=3.0)
+        finally:
+            download_supervisor.subprocess.Popen = orig_popen
+            for p in spawned_rechecks:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(len(spawned_rechecks), 1)
+        self.assertIsNotNone(spawned_rechecks[0].poll())
+        self.assertLess(elapsed, 8.0)
+        self.assertFalse(download_supervisor.is_lock_held(self.root / "writer.lock"))
+        self.assertEqual(self.server.calls, [])
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_USER_PAUSED)
+
+        # 3) _cmd_resume with --recheck interrupted mid-recheck does NOT re-enable scheduled task
+        toggled = []
+        orig_set = download_supervisor.set_scheduled_task_enabled
+        orig_query = download_supervisor.query_scheduled_task
+        download_supervisor.set_scheduled_task_enabled = lambda name, en: (toggled.append((name, en)) or True, "")
+        download_supervisor.query_scheduled_task = lambda name: {
+            "name": name, "registered": True, "state": "Disabled", "enabled": False,
+            "last_run_time": None, "next_run_time": None, "last_task_result": 0,
+        }
+        download_supervisor.subprocess.Popen = fake_popen
+        spawned_rechecks.clear()
+
+        def stop_resume_recheck():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if download_supervisor.is_lock_held(self.root / "writer.lock"):
+                    (self.root / "SUPERVISOR_STOP").write_text(json.dumps({"stopped_at": "resume"}), encoding="utf-8")
+                    return
+                time.sleep(0.05)
+
+        stopper2 = threading.Thread(target=stop_resume_recheck, daemon=True)
+        try:
+            stopper2.start()
+            t1 = time.monotonic()
+            rc_res = download_supervisor.main(
+                [
+                    "resume",
+                    "--root", str(self.root),
+                    "--plan", str(self.plan_path),
+                    "--torrent", str(self.torrent_path),
+                    "--expected-info-hash", self.info_hash,
+                    "--python", sys.executable,
+                    "--inventory-python", sys.executable,
+                    "--task-name", "OSR-Test-Task",
+                    "--recheck",
+                    "--no-launch",
+                ]
+            )
+            elapsed2 = time.monotonic() - t1
+            stopper2.join(timeout=3.0)
+        finally:
+            download_supervisor.subprocess.Popen = orig_popen
+            download_supervisor.set_scheduled_task_enabled = orig_set
+            download_supervisor.query_scheduled_task = orig_query
+            for p in spawned_rechecks:
+                if p.poll() is None:
+                    p.kill()
+                    p.wait(timeout=5)
+
+        self.assertEqual(rc_res, 0)
+        self.assertLess(elapsed2, 8.0)
+        self.assertNotIn(("OSR-Test-Task", True), toggled)
+        self.assertFalse(download_supervisor.is_lock_held(self.root / "writer.lock"))
 
 
 if __name__ == "__main__":
