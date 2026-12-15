@@ -1,0 +1,784 @@
+"""Unit and isolated loopback integration tests for scripts/download_supervisor.py."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import download_imagenet  # noqa: E402
+import download_supervisor  # noqa: E402
+import download_torrent  # noqa: E402
+
+
+def _incompressible_bytes(size: int) -> bytes:
+    blocks = []
+    cur = b"supervisor-test-seed"
+    total = 0
+    while total < size:
+        cur = hashlib.sha256(cur).digest()
+        blocks.append(cur)
+        total += len(cur)
+    return b"".join(blocks)[:size]
+
+
+def _make_tar_bytes(members: list[tuple[str, bytes]]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:") as tf:
+        for name, payload in members:
+            info = tarfile.TarInfo(name=name)
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+    return buf.getvalue()
+
+
+def _bencode(obj) -> bytes:
+    if isinstance(obj, int) and not isinstance(obj, bool):
+        return f"i{obj}e".encode("ascii")
+    if isinstance(obj, bytes):
+        return f"{len(obj)}:".encode("ascii") + obj
+    if isinstance(obj, str):
+        raw = obj.encode("utf-8")
+        return f"{len(raw)}:".encode("ascii") + raw
+    if isinstance(obj, list):
+        return b"l" + b"".join(_bencode(x) for x in obj) + b"e"
+    if isinstance(obj, dict):
+        items = sorted((k.encode("utf-8") if isinstance(k, str) else k, v) for k, v in obj.items())
+        return b"d" + b"".join(_bencode(k) + _bencode(v) for k, v in items) + b"e"
+    raise TypeError(type(obj))
+
+
+def _make_torrent(filename: str, payload: bytes, url_list: list[str], piece_length: int = 32768) -> tuple[bytes, str]:
+    pieces = b"".join(
+        hashlib.sha1(payload[i : i + piece_length]).digest()
+        for i in range(0, len(payload), piece_length)
+    )
+    info = {
+        b"length": len(payload),
+        b"name": filename.encode("utf-8"),
+        b"piece length": piece_length,
+        b"pieces": pieces,
+    }
+    raw_info = _bencode(info)
+    info_hash = hashlib.sha1(raw_info).hexdigest()
+    root_dict = {
+        b"info": info,
+        b"url-list": [u.encode("utf-8") for u in url_list],
+    }
+    return _bencode(root_dict), info_hash
+
+
+class _FaultyWebSeedHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        rng = self.headers.get("Range", "")
+        if not rng.startswith("bytes="):
+            self.send_error(400)
+            return
+        start_s, end_s = rng[len("bytes=") :].split("-", 1)
+        start, end = int(start_s), int(end_s)
+        self.server.calls.append((start, end))
+
+        scripted = self.server.scripted_responses
+        if scripted:
+            action = scripted.pop(0)
+            kind = action.get("kind")
+            if kind == "http_error":
+                code = int(action["code"])
+                body = f"err {code}".encode("ascii")
+                self.send_response(code)
+                if action.get("retry_after") is not None:
+                    self.send_header("Retry-After", str(action["retry_after"]))
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if kind == "eof_after":
+                cutoff = int(action["bytes"])
+                chunk = self.server.payload[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(self.server.payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                try:
+                    self.wfile.write(chunk[:cutoff])
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                return
+            if kind == "drop_conn":
+                try:
+                    self.connection.close()
+                except OSError:
+                    pass
+                return
+            if kind == "stall_after":
+                cutoff = int(action["bytes"])
+                delay = float(action["sleep"])
+                chunk = self.server.payload[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(self.server.payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                try:
+                    self.wfile.write(chunk[:cutoff])
+                    self.wfile.flush()
+                    self.server.stall_event.wait(delay)
+                    self.wfile.write(chunk[cutoff:])
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                return
+
+        if getattr(self.server, "pause_after_calls", 0) and len(self.server.calls) >= self.server.pause_after_calls:
+            self.server.pause_after_calls = 0
+            (self.server.root / "STOP").touch()
+
+        chunk = self.server.payload[start : end + 1]
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {start}-{end}/{len(self.server.payload)}")
+        self.send_header("Content-Length", str(len(chunk)))
+        self.end_headers()
+        try:
+            self.wfile.write(chunk)
+            self.wfile.flush()
+        except OSError:
+            pass
+
+
+class SupervisorUnitTests(unittest.TestCase):
+    def test_backoff_schedule_jitter_and_retry_after(self):
+        import random
+        rng = random.Random(42)
+        self.assertEqual(download_supervisor.compute_retry_delay(1, jitter_fraction=0.0), 15.0)
+        self.assertEqual(download_supervisor.compute_retry_delay(2, jitter_fraction=0.0), 30.0)
+        self.assertEqual(download_supervisor.compute_retry_delay(3, jitter_fraction=0.0), 60.0)
+        self.assertEqual(download_supervisor.compute_retry_delay(4, jitter_fraction=0.0), 120.0)
+        self.assertEqual(download_supervisor.compute_retry_delay(5, jitter_fraction=0.0), 300.0)
+        self.assertEqual(download_supervisor.compute_retry_delay(20, jitter_fraction=0.0), 300.0)
+
+        d_jitter = download_supervisor.compute_retry_delay(5, jitter_fraction=0.15, rng=rng)
+        self.assertGreaterEqual(d_jitter, 255.0)
+        self.assertLessEqual(d_jitter, 300.0)
+
+        d_ra = download_supervisor.compute_retry_delay(1, retry_after_seconds=90, jitter_fraction=0.0)
+        self.assertEqual(d_ra, 90.0)
+        d_ra_cap = download_supervisor.compute_retry_delay(1, retry_after_seconds=99999, jitter_fraction=0.0)
+        self.assertEqual(d_ra_cap, 3600.0)
+
+    def test_storage_checks_and_partial_consistency(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "downloads"
+            root.mkdir()
+            tpart = root / "partial" / "sample.tar.torrent.part"
+            tstate_path = root / "partial" / "sample.tar.torrent_state.json"
+            tpart.parent.mkdir(parents=True)
+
+            # Insufficient disk space
+            class FakeUsage:
+                def __init__(self, free):
+                    self.total = 10**12
+                    self.used = 10**12 - free
+                    self.free = free
+
+            ok, kind, _ = download_supervisor.check_storage_ready(
+                root, tpart, expected_bytes=100_000, already_complete=False,
+                min_free_margin_bytes=10_000, disk_usage_fn=lambda _: FakeUsage(50_000),
+            )
+            self.assertFalse(ok)
+            self.assertEqual(kind, "insufficient_disk_space")
+
+            # Missing drive / path
+            bad_root = Path("Z:/nonexistent_osr_drive_check/downloads")
+            ok_d, kind_d, _ = download_supervisor.check_storage_ready(
+                bad_root, bad_root / "x", expected_bytes=100, already_complete=False,
+            )
+            self.assertFalse(ok_d)
+            self.assertEqual(kind_d, "drive_inaccessible")
+
+            # Partial consistency: valid prefix passes without recheck
+            payload = _incompressible_bytes(65536)
+            t_bytes, ih = _make_torrent("sample.tar", payload, ["https://archive.org/sample.tar"], piece_length=32768)
+            t_file = root / "sample.torrent"
+            t_file.write_bytes(t_bytes)
+            torrent = download_torrent.parse_torrent(t_file)
+            tpart.write_bytes(payload[:32768])
+            tstate = {
+                "filename": "sample.tar",
+                "info_hash": ih,
+                "expected_bytes": len(payload),
+                "piece_length": 32768,
+                "total_pieces": 2,
+                "bitmask": "10",
+                "verified_pieces": 1,
+                "current_bytes": 32768,
+                "status": "paused",
+            }
+            tstate_path.write_text(json.dumps(tstate), encoding="utf-8")
+            needs_recheck, fatal = download_supervisor._inspect_partial_consistency(
+                torrent, tpart, tstate_path, tstate, {}
+            )
+            self.assertFalse(needs_recheck)
+            self.assertIsNone(fatal)
+
+            # Trailing bytes trigger recheck
+            tpart.write_bytes(payload[:40000])
+            needs_recheck2, _ = download_supervisor._inspect_partial_consistency(
+                torrent, tpart, tstate_path, tstate, {}
+            )
+            self.assertTrue(needs_recheck2)
+
+            # Missing partial file with verified_pieces > 0 produces fatal blocker instead of silent wipe
+            tpart.unlink()
+            needs_recheck3, fatal3 = download_supervisor._inspect_partial_consistency(
+                torrent, tpart, tstate_path, tstate, {}
+            )
+            self.assertFalse(needs_recheck3)
+            self.assertIsNotNone(fatal3)
+
+    def test_validate_full_audit_summary_gates(self):
+        good = {
+            "devkit": {"reference_match": True, "class_count": 1000, "label_count": 50000},
+            "splits": {
+                "validation": {
+                    "image_artifact": {"reference_match": True},
+                    "xml_artifact": {"reference_match": True},
+                    "images": {
+                        "partial": False,
+                        "counts": {"discovered": 50000, "decoded": 50000, "decode_failures": 0},
+                        "missing_validation_names": [],
+                    },
+                    "annotations": {"counts": {"annotation_files": 50000, "invalid_projected_boxes": 113}},
+                },
+                "train": {
+                    "image_artifact": {"reference_match": True},
+                    "xml_artifact": {"reference_match": True},
+                    "images": {
+                        "partial": False,
+                        "counts": {
+                            "readable_class_archives": 1000,
+                            "unreadable_class_archives": 0,
+                            "discovered": 1281167,
+                            "decoded": 1281167,
+                            "decode_failures": 0,
+                            "duplicate_filenames": 0,
+                            "unexpected_files": 0,
+                            "decoder_warning_images": 14,
+                            "format_PNG": 1,
+                        },
+                        "unobserved_train_classes": [],
+                    },
+                    "annotations": {
+                        "counts": {
+                            "annotation_files": 544546,
+                            "invalid_annotations": 624,
+                            "annotations_without_target_box": 19956,
+                            "invalid_projected_boxes": 539,
+                            "unverified_image_joins": 0,
+                            "orphaned_annotations": 0,
+                        }
+                    },
+                },
+            },
+        }
+        self.assertEqual(download_supervisor.validate_full_audit_summary(good), [])
+
+        bad = json.loads(json.dumps(good))
+        bad["splits"]["train"]["images"]["counts"]["readable_class_archives"] = 999
+        bad["splits"]["train"]["images"]["counts"]["decode_failures"] = 1
+        bad["splits"]["train"]["annotations"]["counts"]["unverified_image_joins"] = 5
+        errs = download_supervisor.validate_full_audit_summary(bad)
+        self.assertGreaterEqual(len(errs), 3)
+
+    def test_rejects_training_plan_with_peer_wire_enabled(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            root = tmp / "downloads"
+            root.mkdir()
+            payload = _incompressible_bytes(32768)
+            t_bytes, ih = _make_torrent("ILSVRC2012_img_train.tar", payload, ["https://archive.org/x.tar"], piece_length=32768)
+            t_file = tmp / "train.torrent"
+            t_file.write_bytes(t_bytes)
+            plan = tmp / "resume.plan.json"
+            plan.write_text(
+                json.dumps(
+                    {
+                        "resources": [
+                            {
+                                "filename": "ILSVRC2012_img_train.tar",
+                                "provider": "image-net.org",
+                                "expected_bytes": len(payload),
+                                "maximum_bytes": len(payload),
+                                "md5": hashlib.md5(payload).hexdigest(),
+                                "torrent_info_hash": ih,
+                                "require_tls": True,
+                                "require_range_resume": True,
+                                "allow_small_whole": False,
+                                "allow_peer_wire": True,
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sup = download_supervisor.DownloadSupervisor(
+                root=root,
+                plan=plan,
+                torrent=t_file,
+                expected_info_hash=ih,
+                python_exe=Path(sys.executable),
+                inventory_python_exe=Path(sys.executable),
+                audit_output=tmp / "audit",
+                audit_workers=2,
+                validation_xml=tmp / "val.tgz",
+                external_config=tmp / "osr.yaml",
+                task_name="TestTask",
+                use_scheduler=False,
+                skip_post_download=True,
+                jitter_fraction=0.0,
+            )
+            rc = sup.run_forever()
+            self.assertEqual(rc, 2)
+            st = json.loads((root / "supervisor_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["status"], download_supervisor.STATE_BLOCKED)
+            self.assertIn("peer_wire", st["blocker_reason"])
+
+
+class SupervisorLoopbackIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.root = self.base / "downloads"
+        self.filename = "fixture_train.tar"
+        # 4 pieces at 32 KiB (> 96 KiB)
+        self.payload = _make_tar_bytes([("n01440764/img_1.JPEG", _incompressible_bytes(110000))])
+        self.piece_length = 32768
+        self.md5 = hashlib.md5(self.payload).hexdigest()
+        self.sha256 = hashlib.sha256(self.payload).hexdigest()
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), _FaultyWebSeedHandler)
+        self.server.payload = self.payload
+        self.server.root = self.root
+        self.server.calls = []
+        self.server.scripted_responses = []
+        self.server.pause_after_calls = 0
+        self.server.stall_event = threading.Event()
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.stall_event.set)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+        self.url = f"http://127.0.0.1:{self.server.server_port}/{self.filename}?token=SECRET"
+        t_bytes, self.info_hash = _make_torrent(
+            self.filename, self.payload, [self.url], piece_length=self.piece_length
+        )
+        self.torrent_path = self.base / f"{self.filename}.torrent"
+        self.torrent_path.write_bytes(t_bytes)
+
+        self.plan_path = self.base / "plan.json"
+        self.plan_path.write_text(
+            json.dumps(
+                {
+                    "resources": [
+                        {
+                            "filename": self.filename,
+                            "provider": "127.0.0.1",
+                            "expected_bytes": len(self.payload),
+                            "maximum_bytes": len(self.payload),
+                            "md5": self.md5,
+                            "torrent_info_hash": self.info_hash,
+                            "allowed_webseed_hosts": ["127.0.0.1"],
+                            "allowed_webseed_redirect_hosts": ["127.0.0.1"],
+                            "require_tls": True,
+                            "require_range_resume": True,
+                            "allow_small_whole": False,
+                            "allow_peer_wire": False,
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def _make_supervisor(self, **overrides):
+        kwargs = dict(
+            root=self.root,
+            plan=self.plan_path,
+            torrent=self.torrent_path,
+            expected_info_hash=self.info_hash,
+            python_exe=Path(sys.executable),
+            inventory_python_exe=Path(sys.executable),
+            audit_output=self.base / "audit",
+            audit_workers=2,
+            validation_xml=self.base / "val.tgz",
+            external_config=self.base / "osr.yaml",
+            task_name="OSR-Test-Task",
+            poll_seconds=0.25,
+            stall_seconds=10.0,
+            stop_timeout=10.0,
+            downloader_retries=0,
+            batch_pieces=2,
+            min_free_margin_bytes=1024,
+            skip_post_download=True,
+            use_scheduler=False,
+            jitter_fraction=0.0,
+        )
+        kwargs.update(overrides)
+        return download_supervisor.DownloadSupervisor(**kwargs)
+
+    def _assert_no_secret(self):
+        for p in self.root.rglob("*"):
+            if p.is_file() and p.suffix in (".json", ".log"):
+                self.assertNotIn("SECRET", p.read_text(encoding="utf-8", errors="ignore"), str(p))
+
+    def test_transient_503_and_midstream_eof_recover_and_complete(self):
+        # 503 -> internal retries=0 fails -> supervisor retries (fast test backoff) -> EOF after 1 piece -> completes
+        self.server.scripted_responses = [
+            {"kind": "http_error", "code": 503},
+            {"kind": "eof_after", "bytes": 32768 + 100},  # piece 0 saved, piece 1 truncated
+        ]
+        # Patch BACKOFF_STEPS_SECONDS briefly so unit test finishes in ~1s
+        orig_steps = download_supervisor.BACKOFF_STEPS_SECONDS
+        download_supervisor.BACKOFF_STEPS_SECONDS = (0.3, 0.5, 0.5, 0.5, 0.5)
+        try:
+            sup = self._make_supervisor()
+            rc = sup.run_forever()
+        finally:
+            download_supervisor.BACKOFF_STEPS_SECONDS = orig_steps
+        self.assertEqual(rc, 0)
+        final = self.root / "completed" / self.filename
+        self.assertEqual(final.read_bytes(), self.payload)
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_COMPLETE)
+        self.assertEqual(st["verified_pieces"], 4)
+        self.assertTrue(st["post_download"]["download_verified"])
+        self.assertEqual(st["post_download"]["verified_sha256"], self.sha256)
+        self.assertGreaterEqual(st["supervisor_retry_count"], 2)
+        self._assert_no_secret()
+
+    def test_429_retry_after_respected_and_recovers(self):
+        self.server.scripted_responses = [{"kind": "http_error", "code": 429, "retry_after": 2}]
+        orig_steps = download_supervisor.BACKOFF_STEPS_SECONDS
+        download_supervisor.BACKOFF_STEPS_SECONDS = (0.2, 0.2, 0.2, 0.2, 0.2)
+        t0 = time.monotonic()
+        try:
+            sup = self._make_supervisor(downloader_retries=1)
+            rc = sup.run_forever()
+        finally:
+            download_supervisor.BACKOFF_STEPS_SECONDS = orig_steps
+        elapsed = time.monotonic() - t0
+        self.assertEqual(rc, 0)
+        self.assertGreaterEqual(elapsed, 1.8)
+        self.assertEqual((self.root / "completed" / self.filename).read_bytes(), self.payload)
+
+    def test_permanent_403_and_416_block_without_discarding_partial(self):
+        # First get piece 0+1 via EOF, then hit permanent 403 -> must BLOCK and preserve partial
+        self.server.scripted_responses = [
+            {"kind": "eof_after", "bytes": 32768 + 64},
+            {"kind": "http_error", "code": 403},
+        ]
+        orig_steps = download_supervisor.BACKOFF_STEPS_SECONDS
+        download_supervisor.BACKOFF_STEPS_SECONDS = (0.2, 0.2, 0.2, 0.2, 0.2)
+        try:
+            sup = self._make_supervisor()
+            rc = sup.run_forever()
+        finally:
+            download_supervisor.BACKOFF_STEPS_SECONDS = orig_steps
+        self.assertEqual(rc, 2)
+        tstate = json.loads((self.root / "partial" / f"{self.filename}.torrent_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(tstate["verified_pieces"], 1)
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_BLOCKED)
+        self.assertIn("403", st["blocker_reason"])
+
+        # Now test 416 preserves partial too
+        self.server.scripted_responses = [{"kind": "http_error", "code": 416}]
+        sup2 = self._make_supervisor()
+        rc2 = sup2.run_forever()
+        self.assertEqual(rc2, 2)
+        st2 = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st2["status"], download_supervisor.STATE_BLOCKED)
+        self.assertEqual(st2["verified_pieces"], 1)
+
+    def test_network_down_waits_for_network_and_auto_resumes(self):
+        probe_seq = [
+            {"kind": "network_down", "reason": "DNS resolution failed"},
+            {"kind": "network_down", "reason": "DNS resolution failed"},
+            {"kind": "reachable", "reason": "HTTP 206 verified"},
+        ]
+
+        def fake_probe(*_args, **_kwargs):
+            return probe_seq.pop(0) if probe_seq else {"kind": "reachable", "reason": "HTTP 206 verified"}
+
+        self.server.scripted_responses = [{"kind": "drop_conn"}]
+        orig_steps = download_supervisor.BACKOFF_STEPS_SECONDS
+        download_supervisor.BACKOFF_STEPS_SECONDS = (0.2, 0.2, 0.2, 0.2, 0.2)
+        try:
+            sup = self._make_supervisor(probe_fn=fake_probe)
+            rc = sup.run_forever()
+        finally:
+            download_supervisor.BACKOFF_STEPS_SECONDS = orig_steps
+        self.assertEqual(rc, 0)
+        self.assertEqual(probe_seq, [])
+        self.assertEqual((self.root / "completed" / self.filename).read_bytes(), self.payload)
+
+    def test_verifying_phase_is_exempt_from_stall_restart(self):
+        # Simulate a slow verification / promotion step by holding tstate status == "verifying"
+        self.server.scripted_responses = [{"kind": "stall_after", "bytes": 100, "sleep": 2.0}]
+        sup = self._make_supervisor(stall_seconds=0.8, stop_timeout=1.5, poll_seconds=0.2)
+
+        def watch_and_flip():
+            tstate_p = self.root / "partial" / f"{self.filename}.torrent_state.json"
+            for _ in range(50):
+                if tstate_p.is_file():
+                    d = json.loads(tstate_p.read_text(encoding="utf-8"))
+                    d["status"] = "verifying"
+                    tstate_p.write_text(json.dumps(d), encoding="utf-8")
+                    break
+                time.sleep(0.05)
+
+        t = threading.Thread(target=watch_and_flip, daemon=True)
+        t.start()
+        try:
+            rc = sup.run_forever()
+        finally:
+            self.server.stall_event.set()
+            t.join(timeout=2.0)
+        self.assertEqual(rc, 0)
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["stall_restart_count"], 0)
+        self.assertEqual(st["status"], download_supervisor.STATE_COMPLETE)
+
+    def test_stall_detection_stops_and_recovers_to_complete(self):
+        # First batch stalls after sending 100 bytes; supervisor stall_seconds=1.2 triggers cooperative/safe stop
+        self.server.scripted_responses = [{"kind": "stall_after", "bytes": 100, "sleep": 25.0}]
+        orig_steps = download_supervisor.BACKOFF_STEPS_SECONDS
+        download_supervisor.BACKOFF_STEPS_SECONDS = (0.2, 0.2, 0.2, 0.2, 0.2)
+        try:
+            sup = self._make_supervisor(stall_seconds=1.2, stop_timeout=1.5, poll_seconds=0.2)
+            rc = sup.run_forever()
+        finally:
+            self.server.stall_event.set()
+            download_supervisor.BACKOFF_STEPS_SECONDS = orig_steps
+        self.assertEqual(rc, 0)
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_COMPLETE)
+        self.assertGreaterEqual(st["stall_restart_count"], 1)
+
+    def test_persistent_stop_resume_and_stale_status_safety(self):
+        # 1) Pause via STOP after 2 calls (batch 1 = 2 pieces)
+        self.server.pause_after_calls = 2
+        sup = self._make_supervisor()
+        rc = sup.run_forever()
+        self.assertEqual(rc, 0)
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_USER_PAUSED)
+        self.assertTrue((self.root / "SUPERVISOR_STOP").exists())
+        calls_at_pause = len(self.server.calls)
+
+        # 2) Relaunching run while USER_PAUSED must stay paused with ZERO HTTP requests
+        sup2 = self._make_supervisor()
+        rc2 = sup2.run_forever()
+        self.assertEqual(rc2, 0)
+        self.assertEqual(len(self.server.calls), calls_at_pause)
+
+        # 3) start must refuse while USER_PAUSED
+        rc_start = download_supervisor.main(
+            [
+                "start",
+                "--root",
+                str(self.root),
+                "--plan",
+                str(self.plan_path),
+                "--torrent",
+                str(self.torrent_path),
+                "--expected-info-hash",
+                self.info_hash,
+                "--no-scheduler",
+            ]
+        )
+        self.assertEqual(rc_start, 2)
+
+        # 4) Even if supervisor_state.json erroneously says DOWNLOADING when no process exists,
+        # live status MUST NOT report DOWNLOADING!
+        (self.root / "SUPERVISOR_STOP").unlink()
+        (self.root / "STOP").unlink(missing_ok=True)
+        stale_state = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        stale_state["status"] = download_supervisor.STATE_DOWNLOADING
+        stale_state["stop_requested"] = False
+        (self.root / "supervisor_state.json").write_text(json.dumps(stale_state), encoding="utf-8")
+        live = download_supervisor.collect_live_status(
+            root=self.root,
+            plan=self.plan_path,
+            torrent_path=self.torrent_path,
+            expected_info_hash=self.info_hash,
+            task_name="OSR-Test",
+            use_scheduler=False,
+        )
+        self.assertNotEqual(live["status"], download_supervisor.STATE_DOWNLOADING)
+        self.assertFalse(live["writer_lock_held"])
+
+        # 5) Re-create stop, run resume (--no-scheduler --no-launch), then run_forever to complete
+        rc_stop = download_supervisor.main(
+            [
+                "stop",
+                "--root",
+                str(self.root),
+                "--plan",
+                str(self.plan_path),
+                "--torrent",
+                str(self.torrent_path),
+                "--expected-info-hash",
+                self.info_hash,
+                "--no-scheduler",
+            ]
+        )
+        self.assertEqual(rc_stop, 0)
+        rc_res = download_supervisor.main(
+            [
+                "resume",
+                "--root",
+                str(self.root),
+                "--plan",
+                str(self.plan_path),
+                "--torrent",
+                str(self.torrent_path),
+                "--expected-info-hash",
+                self.info_hash,
+                "--python",
+                sys.executable,
+                "--inventory-python",
+                sys.executable,
+                "--no-scheduler",
+                "--no-launch",
+            ]
+        )
+        self.assertEqual(rc_res, 0)
+        self.assertFalse((self.root / "SUPERVISOR_STOP").exists())
+        rc3 = self._make_supervisor().run_forever()
+        self.assertEqual(rc3, 0)
+        self.assertEqual((self.root / "completed" / self.filename).read_bytes(), self.payload)
+
+    def test_idempotent_supervisor_lock_and_external_config_builder(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        lock_h = download_supervisor._acquire_nonblocking_lock(self.root / "supervisor.lock")
+        self.assertIsNotNone(lock_h)
+        try:
+            sup = self._make_supervisor()
+            rc = sup.run_forever()
+            self.assertEqual(rc, 0)
+            self.assertEqual(self.server.calls, [])
+        finally:
+            download_supervisor._release_lock(lock_h)
+
+        # Build canonical external config if PyYAML is available in current interpreter
+        try:
+            import yaml
+        except ImportError:
+            yaml = None
+        if yaml is not None:
+            ext_cfg = self.base / "osr.yaml"
+            val_xml = self.base / "ILSVRC2012_bbox_val_v3.tgz"
+            val_xml.write_bytes(b"placeholder")
+            download_supervisor.build_canonical_external_config(
+                template_path=REPO_ROOT / "configs" / "production.yaml",
+                output_config_path=ext_cfg,
+                root=self.root,
+                filename=self.filename,
+                validation_xml=val_xml,
+                inventory_python=Path(sys.executable),
+                destination=self.base,
+            )
+            loaded = yaml.safe_load(ext_cfg.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["train_expected_xml"], 544546)
+            self.assertEqual(loaded["validation_expected_xml"], 50000)
+            self.assertEqual(loaded["verified_inventory"], (self.base.resolve() / "inventory" / "verified.json").as_posix())
+            self.assertEqual(loaded["validation_archive"], (self.root.resolve() / "completed" / "ILSVRC2012_img_val.tar").as_posix())
+
+    def test_download_torrent_recheck_complete_guard_and_interrupted_status(self):
+        # Complete archive via supervisor
+        sup = self._make_supervisor()
+        self.assertEqual(sup.run_forever(), 0)
+        final = self.root / "completed" / self.filename
+        self.assertTrue(final.is_file())
+
+        # Running download_torrent.py recheck on already-complete archive must preserve complete status
+        res_rec = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPTS_DIR / "download_torrent.py"),
+                "recheck",
+                "--root",
+                str(self.root),
+                "--plan",
+                str(self.plan_path),
+                "--torrent",
+                str(self.torrent_path),
+                "--expected-info-hash",
+                self.info_hash,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(res_rec.returncode, 0, res_rec.stdout + res_rec.stderr)
+        manifest = json.loads((self.root / "download_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest[self.filename]["status"], "complete")
+        self.assertEqual(manifest[self.filename]["current_bytes"], len(self.payload))
+
+        # Stale 'downloading' in manifest when writer.lock is unlocked reports effective_statuses='interrupted'
+        manifest[self.filename]["status"] = "downloading"
+        (self.root / "download_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        res_st = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(SCRIPTS_DIR / "download_torrent.py"),
+                "status",
+                "--root",
+                str(self.root),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(res_st.returncode, 0, res_st.stdout + res_st.stderr)
+        st_json = json.loads(res_st.stdout)
+        self.assertFalse(st_json["writer_lock_held"])
+        self.assertEqual(st_json["effective_statuses"][self.filename], "interrupted")
+
+    def test_external_downloader_stop_sentinel_promotes_to_persistent_user_paused(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "STOP").touch()
+        sup = self._make_supervisor()
+        rc = sup.run_forever()
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.root / "SUPERVISOR_STOP").is_file())
+        self.assertEqual(self.server.calls, [])
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_USER_PAUSED)
+
+
+if __name__ == "__main__":
+    unittest.main()

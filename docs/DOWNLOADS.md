@@ -97,6 +97,21 @@ $valIh = '5d6d0df7ed81efd49ca99ea4737e0ae5e3a5f2e5'
 
 ### Training archive (`ILSVRC2012_img_train.tar`) PowerShell commands
 
+- **Persistent Automated Supervisor (`2026-12-15`)**: Production acquisition of `ILSVRC2012_img_train.tar` now runs under the persistent Windows Task Scheduler supervisor (`OSR-ImageNet-Download-Supervisor`), which wraps `scripts/download_torrent.py` (`configs/images.plan.json`, strict-TLS `archive.org` BEP-19 web-seed, `allow_peer_wire: false`) with automatic backoff/stall/network recovery, persistent `SUPERVISOR_STOP` user pause controls, and automated post-download `verify` -> full `audit_imagenet.py` -> `D:/osr.yaml` -> `inventory_inputs.py --finalize`. See [`docs/DOWNLOAD_SUPERVISOR.md`](DOWNLOAD_SUPERVISOR.md) for the full operational runbook and state machine.
+
+~~~powershell
+# Install/register Task Scheduler supervisor and start immediately
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action install -StartNow
+
+# Lock-free live status, cooperative persistent stop, resume, verify, and log inspection
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action status
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action stop
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action resume
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action verify
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action logs -Tail 60
+~~~
+
+- **2026-12-13 Interruption Root Cause**: Windows System Event Log confirmed `MoUsoCoreWorker.exe` (`User32/1074` at `2026-12-13 01:12:11 IST` and `Winlogon/7002` user logoff at `01:12:14 IST`) terminated the earlier interactive downloader 23s after the `01:11:48.636 IST` checkpoint (`48,250/70,524` pieces, `101,187,584,000` bytes), leaving `writer.lock` released and `download_manifest.json` stale at `"downloading"` (`28` prior retries unconfirmed without post-`2026-12-09` logs). Both `download_torrent.py status` (`writer_lock_held`, `effective_statuses`) and `download_supervisor.py status` now detect stale non-running states cleanly.
 - **R5 Initialization & Standalone Handoff State (`2026-12-09`)**: Detached `Start-Process` (`PID 8580`, logs `D:/OSR-Datasets/downloads/logs/train_20261209-132859.{out,err}`) started inside the runner subshell, confirmed tracker reachability (`academictorrents.com` HTTPS; `tracker.opentrackr.org` UDP `7` complete / `1` incomplete), and created `0`-byte `ILSVRC2012_img_train.tar.torrent.part` before job-object containment terminated the child on runner shell exit. Lock-protected `scripts/download_torrent.py init` then cleanly registered `ILSVRC2012_img_train.tar` in `D:/OSR-Datasets/downloads/download_manifest.json` (`status: "initialized"`, `verified_pieces: 0/70524`, `current_bytes: 0`, `expected_bytes: 147,897,477,120`, `piece_length: 2,097,152`, `acquisition_method: "torrent_webseed"`, `torrent_info_hash: "a306397ccf9c2ead27155983c254227c0fd938e2"`, `webseed_hosts: ["archive.org"]`, `last_error: null`, `writer.lock` free, zero active downloaders). Remaining `D:` free capacity: `979,774,304,256` bytes (`979.77 GB` / `912.49 GiB`).
 
 Run in an independent researcher-controlled PowerShell terminal (redirecting stdout/stderr to `D:/OSR-Datasets/downloads/logs/`). Do **not** run `verify` while `ILSVRC2012_img_train.tar` is still incomplete; monitor via lock-free `status`.

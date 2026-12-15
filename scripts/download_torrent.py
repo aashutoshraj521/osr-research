@@ -5,6 +5,7 @@ single-writer lock via download_imagenet.lock, and plan-compatible download_mani
 """
 import argparse
 from collections import deque
+import email.utils
 import hashlib
 import http.client
 import json
@@ -12,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import ssl
 import struct
@@ -583,14 +585,64 @@ def verify_file_pieces(path: Path, torrent) -> list[str]:
     return flags
 
 
-def read_exact(resp, count: int) -> bytes:
+def read_exact(resp, count: int, *, piece_timeout: float = 300.0) -> bytes:
     buf = bytearray()
+    deadline = time.monotonic() + piece_timeout if piece_timeout and piece_timeout > 0 else None
     while len(buf) < count:
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("Piece read stall")
         chunk = resp.read(min(READ_CHUNK, count - len(buf)))
         if not chunk:
             raise ConnectionError("Unexpected EOF")
         buf.extend(chunk)
     return bytes(buf)
+
+
+def _parse_retry_after(raw: str | None) -> int | None:
+    if not raw:
+        return None
+    val = raw.strip()
+    if not val:
+        return None
+    if val.isdigit():
+        return max(0, int(val))
+    try:
+        dt = email.utils.parsedate_to_datetime(val)
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        import datetime as _dt
+        dt = dt.replace(tzinfo=_dt.timezone.utc)
+    delta = math.ceil(dt.timestamp() - time.time())
+    return max(0, delta)
+
+
+def _sanitized_diag_error(exc: BaseException) -> tuple[str, dict[str, object]]:
+    reason = getattr(exc, "reason", None)
+    details: dict[str, object] = {"exc": type(exc).__name__}
+    if reason is not None:
+        details["reason"] = type(reason).__name__
+    errno_val = getattr(exc, "errno", None)
+    if errno_val is None and reason is not None:
+        errno_val = getattr(reason, "errno", None)
+    if isinstance(errno_val, int):
+        details["errno"] = errno_val
+    winerr = getattr(exc, "winerror", None)
+    if winerr is None and reason is not None:
+        winerr = getattr(reason, "winerror", None)
+    if isinstance(winerr, int):
+        details["winerror"] = winerr
+    return " ".join(f"{k}={v}" for k, v in details.items()), details
+
+
+def _emit_diag(event: str, **fields: object) -> None:
+    parts = [f"OSR_DIAG event={event}"]
+    for k, v in fields.items():
+        if v is not None:
+            parts.append(f"{k}={v}")
+    print(" ".join(parts), file=sys.stderr, flush=True)
 
 
 def contiguous_batches(bitmask: list[str], batch_pieces: int):
@@ -659,6 +711,7 @@ def _fetch_batch_into_part(
     states: dict | None = None,
     manifest_path: Path | None = None,
     manifest_entry: dict | None = None,
+    stop_event: threading.Event | None = None,
 ):
     piece_length = torrent["piece_length"]
     total_length = torrent["length"]
@@ -671,6 +724,9 @@ def _fetch_batch_into_part(
 
     verified_pieces = bitmask.count("1")
     current_bytes = verified_bytes_from_bitmask("".join(bitmask), piece_length, total_length)
+
+    def _should_stop() -> bool:
+        return stop.exists() or (stop_event is not None and stop_event.is_set())
 
     def _checkpoint(status: str, error: str | None = None, flush_part: bool = False):
         if flush_part:
@@ -691,22 +747,31 @@ def _fetch_batch_into_part(
             manifest_entry["last_error"] = error
             manifest_entry["updated"] = now_ts
             download_imagenet.save(manifest_path, states)
+        print(
+            f"OSR_PROGRESS status={status} verified_pieces={verified_pieces}/{torrent['total_pieces']} "
+            f"current_bytes={current_bytes}/{total_length}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     last_exc = None
     for url in urls:
         attempts = 0
         while True:
-            if stop.exists():
+            if _should_stop():
                 return False
             req = urllib.request.Request(
                 url,
                 headers={"Accept-Encoding": "identity", "Range": f"bytes={range_start}-{range_end}"},
             )
+            retry_after_s: int | None = None
             try:
-                resp = opener.open(req, timeout=30)
+                resp = opener.open(req, timeout=45)
             except urllib.error.HTTPError as exc:
                 code = exc.code
+                retry_after_s = _parse_retry_after(exc.headers.get("Retry-After") if exc.headers else None)
                 exc.close()
+                _emit_diag("http_error", status=code, retry_after=retry_after_s, batch_start=batch[0])
                 if code == 416:
                     raise Unsafe("HTTP 416 range error") from None
                 if code in (401, 403):
@@ -715,9 +780,16 @@ def _fetch_batch_into_part(
                     last_exc = Unsafe(f"HTTP {code}")
                     break
                 last_exc = OSError(f"HTTP {code}")
+                if retry_after_s is not None and retry_after_s > 15:
+                    break
             except Unsafe:
                 raise
             except (OSError, http.client.HTTPException) as exc:
+                reason = getattr(exc, "reason", None)
+                diag_line, _ = _sanitized_diag_error(exc)
+                _emit_diag("transport_error", stage="open", batch_start=batch[0], info=diag_line.replace(" ", ","))
+                if isinstance(exc, ssl.SSLCertVerificationError) or isinstance(reason, ssl.SSLCertVerificationError):
+                    raise Unsafe("TLS certificate verification failed") from None
                 last_exc = exc
             else:
                 pieces_since_checkpoint = 0
@@ -759,7 +831,7 @@ def _fetch_batch_into_part(
                             current_bytes += plen
                             pieces_since_checkpoint += 1
                             bytes_since_checkpoint += plen
-                            stop_now = stop.exists()
+                            stop_now = _should_stop()
                             if bytes_since_checkpoint >= CHECKPOINT_BYTES or idx == batch[-1] or stop_now:
                                 _checkpoint("downloading", None, flush_part=True)
                                 pieces_since_checkpoint = 0
@@ -778,6 +850,8 @@ def _fetch_batch_into_part(
                 except (OSError, http.client.HTTPException) as exc:
                     if pieces_since_checkpoint > 0:
                         _checkpoint("downloading", None, flush_part=True)
+                    diag_line, _ = _sanitized_diag_error(exc)
+                    _emit_diag("transport_error", stage="read", batch_start=batch[0], info=diag_line.replace(" ", ","))
                     last_exc = exc
                 except BaseException:
                     if pieces_since_checkpoint > 0:
@@ -790,8 +864,11 @@ def _fetch_batch_into_part(
             if manifest_entry is not None:
                 manifest_entry["retry_count"] = int(manifest_entry.get("retry_count", 0)) + 1
             _checkpoint("retry", type(last_exc).__name__, flush_part=False)
-            for _ in range(min(60, 2 ** (attempts - 1))):
-                if stop.exists():
+            sleep_secs = min(60, 2 ** (attempts - 1))
+            if retry_after_s is not None and retry_after_s > 0:
+                sleep_secs = min(60, max(sleep_secs, retry_after_s))
+            for _ in range(sleep_secs):
+                if _should_stop():
                     return False
                 time.sleep(1)
 
@@ -1170,6 +1247,36 @@ def _fetch_via_peer_wire(
     raise Unsafe("No valid BEP-3 peers available")
 
 
+def is_writer_lock_held(root: Path) -> bool:
+    lock_path = root / "writer.lock"
+    if not lock_path.exists():
+        return False
+    try:
+        with lock_path.open("a+b") as f:
+            f.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    try:
+                        f.seek(0)
+                        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+            except OSError:
+                return True
+    except OSError:
+        return True
+    return False
+
+
 def execute(args):
     root = args.root.resolve()
     require(not root.is_relative_to(Path(__file__).resolve().parents[1]), "Use external storage")
@@ -1185,9 +1292,19 @@ def execute(args):
             for p in sorted(partial_dir.glob("*.torrent_state.json")):
                 tdata = download_imagenet._read_json_retry(p, {})
                 torrents[p.name] = {k: v for k, v in tdata.items() if k != "bitmask"}
+        lock_held = is_writer_lock_held(root)
+        effective_statuses = {}
+        for k, v in states.items():
+            raw_st = v.get("status")
+            if raw_st in ("downloading", "checking", "retry", "verifying") and not lock_held:
+                effective_statuses[k] = "interrupted"
+            else:
+                effective_statuses[k] = raw_st
         out = {
             "manifest": {k: {x: y for x, y in v.items() if x != "chunks"} for k, v in states.items()},
             "torrents": torrents,
+            "writer_lock_held": lock_held,
+            "effective_statuses": effective_statuses,
         }
         print(json.dumps(out, indent=2))
         return
@@ -1318,6 +1435,39 @@ def execute(args):
             return s_obj
 
         if args.action == "recheck":
+            if (
+                final.exists()
+                and name in states
+                and states[name].get("status") == "complete"
+                and states[name].get("expected_bytes") == length
+                and not tpart.exists()
+            ):
+                flags = verify_file_pieces(final, torrent)
+                require("0" not in flags, "Completed file failed torrent piece verification")
+                tstate = load_or_init_tstate(tstate_path, torrent, hosts, rejected_count)
+                tstate["bitmask"] = "".join(flags)
+                tstate["verified_pieces"] = flags.count("1")
+                tstate["current_bytes"] = verified_bytes_from_bitmask(
+                    tstate["bitmask"], torrent["piece_length"], length
+                )
+                tstate["status"] = "complete"
+                tstate["last_error"] = None
+                tstate["updated"] = download_imagenet.now()
+                download_imagenet.save(tstate_path, tstate)
+                print(
+                    json.dumps(
+                        {
+                            "filename": name,
+                            "status": "complete",
+                            "verified_pieces": tstate["verified_pieces"],
+                            "total_pieces": torrent["total_pieces"],
+                            "current_bytes": tstate["current_bytes"],
+                            "expected_bytes": length,
+                        },
+                        indent=2,
+                    )
+                )
+                return
             tstate = load_or_init_tstate(tstate_path, torrent, hosts, rejected_count)
             if tpart.is_file() and tpart.stat().st_size > length:
                 with tpart.open("r+b") as tf:
@@ -1439,6 +1589,19 @@ def execute(args):
         s = _sync_manifest_entry("checking", tstate, acquisition_method=active_method)
         download_imagenet.save(manifest, states)
 
+        stop_event = threading.Event()
+        prev_handlers: list[tuple[int, object]] = []
+        if threading.current_thread() is threading.main_thread():
+            def _handle_stop_signal(_signum, _frame):
+                stop_event.set()
+            for sig_name in ("SIGTERM", "SIGBREAK"):
+                sig_obj = getattr(signal, sig_name, None)
+                if sig_obj is not None:
+                    try:
+                        prev_handlers.append((sig_obj, signal.signal(sig_obj, _handle_stop_signal)))
+                    except (ValueError, OSError):
+                        pass
+
         try:
             require(bool(approved_urls) or (allow_peer_wire and bool(tracker_urls)), "No approved HTTPS web-seed URL")
             bitmask = list(tstate["bitmask"])
@@ -1459,7 +1622,7 @@ def execute(args):
                         opener = build_webseed_opener(allowed_redirect_hosts=allowed_webseed_redirect_hosts)
                         try:
                             for batch in batches:
-                                if stop.exists():
+                                if stop.exists() or stop_event.is_set():
                                     now_ts = download_imagenet.now()
                                     tstate["status"] = "paused"
                                     tstate["updated"] = now_ts
@@ -1482,6 +1645,7 @@ def execute(args):
                                     states=states,
                                     manifest_path=manifest,
                                     manifest_entry=s,
+                                    stop_event=stop_event,
                                 )
                                 if not completed_batch:
                                     now_ts = download_imagenet.now()
@@ -1493,7 +1657,7 @@ def execute(args):
                                     download_imagenet.save(manifest, states)
                                     return
                         except (Unsafe, OSError, http.client.HTTPException):
-                            if not allow_peer_wire or stop.exists():
+                            if not allow_peer_wire or stop.exists() or stop_event.is_set():
                                 raise
                             use_peer_wire = True
 
@@ -1581,6 +1745,12 @@ def execute(args):
             s["updated"] = now_ts
             download_imagenet.save(manifest, states)
             raise
+        finally:
+            for sig_obj, old_h in prev_handlers:
+                try:
+                    signal.signal(sig_obj, old_h)
+                except (ValueError, OSError):
+                    pass
 
 
 if __name__ == "__main__":
