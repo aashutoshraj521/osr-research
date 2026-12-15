@@ -1617,15 +1617,22 @@ class DownloadSupervisor:
         torrent: dict,
         *,
         for_stall: bool,
+        internal_reason: str | None = None,
     ) -> None:
-        if for_stall:
+        if for_stall and internal_reason is None:
+            internal_reason = "Download stalled; initiating cooperative shutdown"
+        preexisting_user_stop = self.stop_marker_path.exists() or (
+            self.downloader_stop_path.exists() and not self.state.get("stall_stop_active")
+        )
+        internal_stop = bool(internal_reason) and not preexisting_user_stop
+        if internal_stop:
             self._persist_state(
                 status=STATE_RETRYING,
                 torrent=torrent,
                 downloader_pid=proc.pid,
                 downloader_create_time=proc_ct,
                 stall_stop_active=True,
-                last_error="Download stalled; initiating cooperative shutdown",
+                last_error=internal_reason,
             )
         try:
             self.downloader_stop_path.touch()
@@ -1647,15 +1654,48 @@ class DownloadSupervisor:
         lock_deadline = self.now_mono_fn() + 10.0
         while is_lock_held(self.writer_lock_path) and self.now_mono_fn() < lock_deadline:
             self.sleep_fn(0.25)
-        if for_stall and not self.stop_marker_path.exists():
+        if internal_stop and not self.stop_marker_path.exists():
             with contextlib.suppress(OSError):
                 self.downloader_stop_path.unlink(missing_ok=True)
+            final_msg = (
+                "Stalled downloader stopped cleanly for restart"
+                if for_stall
+                else (internal_reason or "Supervisor shutdown requested; download paused for recovery")
+            )
             self._persist_state(
                 status=STATE_RETRYING,
                 torrent=torrent,
                 stall_stop_active=False,
-                last_error="Stalled downloader stopped cleanly for restart",
+                last_error=final_msg,
             )
+
+    def _stop_adopted_writer_on_user_stop(
+        self,
+        ext_pid: int | None,
+        ext_ct: int | None,
+        torrent: dict,
+    ) -> None:
+        if self.downloader_stop_path.exists() and not self.stop_marker_path.exists() and not self.state.get("stall_stop_active"):
+            _save_json_atomic(
+                self.stop_marker_path,
+                {"stopped_at": utc_now_iso(), "reason": "external_downloader_stop_sentinel"},
+            )
+            if self.use_scheduler:
+                set_scheduled_task_enabled(self.task_name, False)
+        with contextlib.suppress(OSError):
+            self.downloader_stop_path.touch()
+        deadline = self.now_mono_fn() + self.stop_timeout
+        while is_lock_held(self.writer_lock_path) and self.now_mono_fn() < deadline:
+            if ext_pid and not is_process_alive(ext_pid, ext_ct):
+                break
+            self.sleep_fn(0.5)
+        if is_lock_held(self.writer_lock_path) and ext_pid and is_process_alive(ext_pid, ext_ct):
+            self._log("warning", f"Adopted downloader pid={ext_pid} ignored cooperative STOP for {self.stop_timeout}s; terminating")
+            terminate_verified_process(ext_pid, ext_ct, "download_torrent.py", self.root)
+        lock_deadline = self.now_mono_fn() + 10.0
+        while is_lock_held(self.writer_lock_path) and self.now_mono_fn() < lock_deadline:
+            self.sleep_fn(0.25)
+        self._check_user_stop_intent(torrent)
 
     def _monitor_existing_writer(self, torrent: dict) -> str:
         """Monitor an existing external writer.lock holder without starting a duplicate writer."""
@@ -1669,7 +1709,11 @@ class DownloadSupervisor:
         last_prog_mono = self.now_mono_fn()
         last_prog_iso = utc_now_iso()
         while is_lock_held(self.writer_lock_path):
-            if self._check_user_stop_intent(torrent):
+            user_stop_only = self.stop_marker_path.exists() or (
+                self.downloader_stop_path.exists() and not self.state.get("stall_stop_active")
+            )
+            if user_stop_only:
+                self._stop_adopted_writer_on_user_stop(ext_pid, ext_ct, torrent)
                 return "user_paused"
             if self._shutdown_requested:
                 return "shutdown"
@@ -1757,7 +1801,11 @@ class DownloadSupervisor:
                 self._sleep_interruptible(delay)
                 return "stalled"
             if self._sleep_interruptible(self.poll_seconds):
-                if self._check_user_stop_intent(torrent):
+                user_stop_only = self.stop_marker_path.exists() or (
+                    self.downloader_stop_path.exists() and not self.state.get("stall_stop_active")
+                )
+                if user_stop_only:
+                    self._stop_adopted_writer_on_user_stop(ext_pid, ext_ct, torrent)
                     return "user_paused"
                 return "shutdown"
             if not ext_pid or not is_process_alive(ext_pid, ext_ct):
@@ -2666,10 +2714,17 @@ class DownloadSupervisor:
                     proc_ct = get_process_create_time(proc.pid)
                     first_loop = True
                     while proc.poll() is None:
-                        if self._shutdown_requested:
-                            self._stop_owned_process_safely(proc, proc_ct, torrent, for_stall=False)
-                            return 0
-                        if self._check_user_stop_intent(torrent):
+                        user_stop_only = self.stop_marker_path.exists() or (
+                            self.downloader_stop_path.exists() and not self.state.get("stall_stop_active")
+                        )
+                        if user_stop_only:
+                            if self.downloader_stop_path.exists() and not self.stop_marker_path.exists():
+                                _save_json_atomic(
+                                    self.stop_marker_path,
+                                    {"stopped_at": utc_now_iso(), "reason": "external_downloader_stop_sentinel"},
+                                )
+                                if self.use_scheduler:
+                                    set_scheduled_task_enabled(self.task_name, False)
                             self._stop_owned_process_safely(proc, proc_ct, torrent, for_stall=False)
                             self._persist_state(
                                 status=STATE_USER_PAUSED,
@@ -2677,6 +2732,16 @@ class DownloadSupervisor:
                                 last_error=None,
                                 refresh_task=True,
                             )
+                            return 0
+                        if self._shutdown_requested:
+                            self._stop_owned_process_safely(
+                                proc,
+                                proc_ct,
+                                torrent,
+                                for_stall=False,
+                                internal_reason="Supervisor shutdown requested; download paused for recovery",
+                            )
+                            self._check_user_stop_intent(torrent)
                             return 0
 
                         cur_pieces = self._current_verified_pieces(filename)
@@ -2950,6 +3015,7 @@ def collect_live_status(
     dl_meta = state.get("downloader") if isinstance(state.get("downloader"), dict) else {}
     dl_pid = dl_meta.get("pid")
     dl_ct = dl_meta.get("create_time")
+    dl_mode = dl_meta.get("command_mode")
     dl_alive = bool(writer_lock_held and is_process_alive(dl_pid, dl_ct))
     if writer_lock_held and not dl_alive:
         found_dls = discover_matching_python_processes("download_torrent.py", root)
@@ -2957,6 +3023,13 @@ def collect_live_status(
             dl_pid = found_dls[0]["pid"]
             dl_ct = found_dls[0]["create_time"]
             dl_alive = True
+            found_cmd = str(found_dls[0].get("command_line") or "").lower()
+            if " recheck " in f" {found_cmd} ":
+                dl_mode = "recheck"
+            elif " start " in f" {found_cmd} ":
+                dl_mode = "start"
+            else:
+                dl_mode = "external"
 
     sched_info = query_scheduled_task(task_name) if use_scheduler else {
         "name": task_name,
@@ -2993,7 +3066,7 @@ def collect_live_status(
         dl_phase = tstate.get("status") or m_entry.get("status")
         if dl_phase == "verifying":
             effective_status = STATE_VERIFYING
-        elif dl_meta.get("command_mode") == "recheck":
+        elif dl_mode == "recheck":
             effective_status = STATE_RECHECKING
         elif dl_phase == "retry":
             effective_status = STATE_RETRYING
@@ -3041,7 +3114,7 @@ def collect_live_status(
             "create_time": dl_ct if (dl_alive or writer_lock_held) else None,
             "alive": dl_alive,
             "started_at": dl_meta.get("started_at") if dl_alive else None,
-            "command_mode": dl_meta.get("command_mode") if dl_alive else None,
+            "command_mode": dl_mode if dl_alive else None,
         },
         "supervisor": {
             "pid": sup_pid if sup_alive else None,
@@ -3141,11 +3214,17 @@ def _cmd_stop(args) -> int:
         set_scheduled_task_enabled(args.task_name, False)
 
     # Wait cooperatively for downloader & supervisor to exit and release locks
-    deadline = time.monotonic() + float(args.stop_timeout)
-    while time.monotonic() < deadline:
+    base_wait = float(args.stop_timeout)
+    grace_wait = 12.0 if base_wait >= 30.0 else 0.0
+    deadline = time.monotonic() + base_wait
+    max_deadline = deadline + grace_wait
+    while True:
         sup_held = is_lock_held(root / SUPERVISOR_LOCK_NAME)
         writer_held = is_lock_held(root / "writer.lock")
         if not sup_held and not writer_held:
+            break
+        now_m = time.monotonic()
+        if now_m >= max_deadline or (now_m >= deadline and not sup_held):
             break
         time.sleep(0.5)
 
@@ -3250,7 +3329,7 @@ def _cmd_resume(args) -> int:
 
     if not args.no_scheduler:
         ok_en, msg_en = set_scheduled_task_enabled(args.task_name, True)
-        if ok_en and not args.no_launch:
+        if ok_en and not args.no_launch and not is_lock_held(root / SUPERVISOR_LOCK_NAME):
             ok_st, msg_st = start_scheduled_task(args.task_name)
             if not ok_st:
                 print(f"WARNING: Unable to start scheduled task {args.task_name}: {msg_st}", file=sys.stderr)
@@ -3377,6 +3456,19 @@ def _cmd_verify(args) -> int:
         needs_recheck, fatal_msg, in_flight_bytes = _compute_partial_consistency(
             torrent, tpart_path, tstate_path, tstate, m_entry, writer_held=writer_held
         )
+        # Re-read once on mismatch while writer is active to avoid false positives across a concurrent checkpoint/promotion
+        if writer_held and (needs_recheck or fatal_msg is not None):
+            is_complete, _ = sup._is_download_complete_on_disk(torrent)
+            if is_complete:
+                needs_recheck, fatal_msg, in_flight_bytes = False, None, 0
+            else:
+                writer_held = is_lock_held(root / "writer.lock")
+                tstate = _read_json_safe(tstate_path, {})
+                manifest = _read_json_safe(root / "download_manifest.json", {})
+                m_entry = manifest.get(torrent["name"], {}) if isinstance(manifest, dict) else {}
+                needs_recheck, fatal_msg, in_flight_bytes = _compute_partial_consistency(
+                    torrent, tpart_path, tstate_path, tstate, m_entry, writer_held=writer_held
+                )
     disk_ok, disk_kind, disk_msg = check_storage_ready(
         root,
         tpart_path,

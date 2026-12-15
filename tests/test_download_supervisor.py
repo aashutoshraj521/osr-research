@@ -765,12 +765,15 @@ class SupervisorLoopbackIntegrationTests(unittest.TestCase):
 
         def watch_and_flip():
             tstate_p = self.root / "partial" / f"{self.filename}.torrent_state.json"
-            for _ in range(50):
+            while not self.server.stall_event.is_set():
                 if tstate_p.is_file():
-                    d = json.loads(tstate_p.read_text(encoding="utf-8"))
-                    d["status"] = "verifying"
-                    tstate_p.write_text(json.dumps(d), encoding="utf-8")
-                    break
+                    d = download_supervisor._read_json_safe(tstate_p, {})
+                    if isinstance(d, dict) and d and d.get("status") != "verifying":
+                        d["status"] = "verifying"
+                        try:
+                            download_supervisor._save_json_atomic(tstate_p, d)
+                        except OSError:
+                            pass
                 time.sleep(0.05)
 
         t = threading.Thread(target=watch_and_flip, daemon=True)
@@ -1550,6 +1553,206 @@ class SupervisorLoopbackIntegrationTests(unittest.TestCase):
         self.assertLess(elapsed2, 8.0)
         self.assertNotIn(("OSR-Test-Task", True), toggled)
         self.assertFalse(download_supervisor.is_lock_held(self.root / "writer.lock"))
+
+    def test_shutdown_signal_cleans_internal_stop_and_allows_auto_resume(self):
+        # Stall first attempt long enough to receive internal _shutdown_requested (SIGTERM/SIGINT/restart)
+        self.server.scripted_responses = [{"kind": "stall_after", "bytes": 100, "sleep": 25.0}]
+        sup = self._make_supervisor(stall_seconds=20.0, stop_timeout=1.5, poll_seconds=0.2)
+
+        def trigger_internal_shutdown():
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if download_supervisor.is_lock_held(self.root / "writer.lock"):
+                    sup._shutdown_requested = True
+                    return
+                time.sleep(0.05)
+
+        t = threading.Thread(target=trigger_internal_shutdown, daemon=True)
+        t.start()
+        try:
+            rc = sup.run_forever()
+        finally:
+            self.server.stall_event.set()
+            t.join(timeout=3.0)
+
+        self.assertEqual(rc, 0)
+        self.assertFalse((self.root / "STOP").exists())
+        self.assertFalse((self.root / "SUPERVISOR_STOP").exists())
+        self.assertFalse(download_supervisor.is_lock_held(self.root / "writer.lock"))
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_RETRYING)
+        self.assertFalse(st["stall_stop_active"])
+
+        # Subsequent supervisor launch (e.g., after reboot/logon) MUST resume automatically and complete
+        self.server.stall_event.clear()
+        sup2 = self._make_supervisor()
+        rc2 = sup2.run_forever()
+        self.assertEqual(rc2, 0)
+        self.assertEqual((self.root / "completed" / self.filename).read_bytes(), self.payload)
+
+    def test_verify_cli_rechecks_on_concurrent_checkpoint_flush(self):
+        import contextlib as _ctx
+
+        (self.root / "partial").mkdir(parents=True, exist_ok=True)
+        tpart = self.root / "partial" / f"{self.filename}.torrent.part"
+        tstate_p = self.root / "partial" / f"{self.filename}.torrent_state.json"
+        # Initial stale tstate shows 0 verified pieces while tpart already holds 2 pieces (exceeding 1-piece delta)
+        stale_tstate = {
+            "filename": self.filename,
+            "info_hash": self.info_hash,
+            "expected_bytes": len(self.payload),
+            "piece_length": self.piece_length,
+            "total_pieces": 4,
+            "bitmask": "0000",
+            "verified_pieces": 0,
+            "current_bytes": 0,
+            "status": "downloading",
+        }
+        fresh_tstate = dict(
+            stale_tstate,
+            bitmask="1100",
+            verified_pieces=2,
+            current_bytes=2 * self.piece_length,
+        )
+        tstate_p.write_text(json.dumps(stale_tstate), encoding="utf-8")
+        tpart.write_bytes(self.payload[: 2 * self.piece_length + 1024])
+
+        lock_h = download_supervisor._acquire_nonblocking_lock(self.root / "writer.lock")
+        self.assertIsNotNone(lock_h)
+        orig_read = download_supervisor._read_json_safe
+        orig_ckpt = download_torrent.CHECKPOINT_BYTES
+        download_torrent.CHECKPOINT_BYTES = 16384
+        reads = {"tstate": 0}
+
+        def racy_read(path, default=None):
+            if Path(path) == tstate_p:
+                reads["tstate"] += 1
+                if reads["tstate"] == 1:
+                    return stale_tstate
+                return fresh_tstate
+            return orig_read(path, default)
+
+        download_supervisor._read_json_safe = racy_read
+        try:
+            buf = io.StringIO()
+            with _ctx.redirect_stdout(buf):
+                rc = download_supervisor.main(
+                    [
+                        "verify",
+                        "--root", str(self.root),
+                        "--plan", str(self.plan_path),
+                        "--torrent", str(self.torrent_path),
+                        "--expected-info-hash", self.info_hash,
+                        "--python", sys.executable,
+                        "--inventory-python", sys.executable,
+                        "--no-scheduler",
+                    ]
+                )
+            rep = json.loads(buf.getvalue())
+            self.assertEqual(rc, 0)
+            self.assertTrue(rep["checkpoint_consistent"])
+            self.assertEqual(rep["in_flight_uncheckpointed_bytes"], 1024)
+            self.assertGreaterEqual(reads["tstate"], 2)
+        finally:
+            download_supervisor._read_json_safe = orig_read
+            download_torrent.CHECKPOINT_BYTES = orig_ckpt
+            download_supervisor._release_lock(lock_h)
+
+    def test_adopted_external_writer_stops_cleanly_on_user_stop_and_reports_recheck_mode(self):
+        # 1) External recheck process holding writer.lock is reported as RECHECKING with command_mode="recheck"
+        (self.root / "partial").mkdir(parents=True, exist_ok=True)
+        (self.root / "supervisor_state.json").write_text(
+            json.dumps({"status": "DOWNLOADING", "downloader": {"command_mode": "start"}}),
+            encoding="utf-8",
+        )
+        lock_h = download_supervisor._acquire_nonblocking_lock(self.root / "writer.lock")
+        self.assertIsNotNone(lock_h)
+        orig_disc = download_supervisor.discover_matching_python_processes
+        download_supervisor.discover_matching_python_processes = lambda *_a, **_kw: [
+            {
+                "pid": os.getpid(),
+                "parent_pid": 0,
+                "name": "python.exe",
+                "create_time": download_supervisor.get_process_create_time(os.getpid()),
+                "command_line": f'python.exe -B scripts/download_torrent.py recheck --root "{self.root}"',
+            }
+        ]
+        try:
+            live = download_supervisor.collect_live_status(
+                root=self.root,
+                plan=self.plan_path,
+                torrent_path=self.torrent_path,
+                expected_info_hash=self.info_hash,
+                task_name="OSR-Test",
+                use_scheduler=False,
+            )
+            self.assertEqual(live["status"], download_supervisor.STATE_RECHECKING)
+            self.assertEqual(live["downloader"]["command_mode"], "recheck")
+        finally:
+            download_supervisor.discover_matching_python_processes = orig_disc
+            download_supervisor._release_lock(lock_h)
+            (self.root / "supervisor_state.json").unlink(missing_ok=True)
+
+        # 2) Adopted writer stalling on socket read is cleanly stopped & lock-released on SUPERVISOR_STOP
+        self.server.scripted_responses = [{"kind": "stall_after", "bytes": 100, "sleep": 25.0}]
+        ext_cmd = [
+            sys.executable,
+            "-B",
+            "-u",
+            str(SCRIPTS_DIR / "download_torrent.py"),
+            "start",
+            "--root",
+            str(self.root),
+            "--plan",
+            str(self.plan_path),
+            "--torrent",
+            str(self.torrent_path),
+            "--expected-info-hash",
+            self.info_hash,
+            "--retries",
+            "0",
+            "--batch-pieces",
+            "2",
+            "--approved",
+        ]
+        ext_proc = subprocess.Popen(ext_cmd, cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not download_supervisor.is_lock_held(self.root / "writer.lock"):
+                time.sleep(0.05)
+            self.assertTrue(download_supervisor.is_lock_held(self.root / "writer.lock"))
+
+            sup = self._make_supervisor(stall_seconds=30.0, stop_timeout=1.5, poll_seconds=0.2)
+
+            def stop_after_adoption():
+                dl_end = time.monotonic() + 10.0
+                while time.monotonic() < dl_end:
+                    st_p = self.root / "supervisor_state.json"
+                    if st_p.is_file():
+                        d = download_supervisor._read_json_safe(st_p, {})
+                        if isinstance(d, dict) and d.get("downloader", {}).get("command_mode") == "external":
+                            (self.root / "SUPERVISOR_STOP").write_text(json.dumps({"stopped_at": "adopted"}), encoding="utf-8")
+                            return
+                    time.sleep(0.05)
+
+            stopper = threading.Thread(target=stop_after_adoption, daemon=True)
+            stopper.start()
+            t0 = time.monotonic()
+            rc = sup.run_forever()
+            elapsed = time.monotonic() - t0
+            stopper.join(timeout=3.0)
+
+            self.assertEqual(rc, 0)
+            self.assertLess(elapsed, 10.0)
+            self.assertIsNotNone(ext_proc.poll())
+            self.assertFalse(download_supervisor.is_lock_held(self.root / "writer.lock"))
+            st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["status"], download_supervisor.STATE_USER_PAUSED)
+        finally:
+            self.server.stall_event.set()
+            if ext_proc.poll() is None:
+                ext_proc.kill()
+                ext_proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

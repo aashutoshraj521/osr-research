@@ -245,15 +245,18 @@ switch ($Action) {
             Disable-ScheduledTask -TaskName $TaskName | Out-Null
             Write-Host "Registered scheduled task '$TaskName' in Disabled state because user stop marker is active."
         } elseif ($StartNow) {
-            Start-ScheduledTask -TaskName $TaskName
-            $deadline = (Get-Date).AddSeconds(6)
-            while ((Get-Date) -lt $deadline) {
-                $tNow = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-                if ($tNow -and $tNow.State -eq 'Running') {
-                    Start-Sleep -Milliseconds 750
-                    break
+            $tCur = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+            if (-not $tCur -or $tCur.State -ne 'Running') {
+                Start-ScheduledTask -TaskName $TaskName
+                $deadline = (Get-Date).AddSeconds(6)
+                while ((Get-Date) -lt $deadline) {
+                    $tNow = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+                    if ($tNow -and $tNow.State -eq 'Running') {
+                        Start-Sleep -Milliseconds 750
+                        break
+                    }
+                    Start-Sleep -Milliseconds 250
                 }
-                Start-Sleep -Milliseconds 250
             }
         }
 
