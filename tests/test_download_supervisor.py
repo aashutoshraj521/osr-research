@@ -255,6 +255,7 @@ class SupervisorUnitTests(unittest.TestCase):
             self.assertIsNotNone(fatal3)
 
     def test_validate_full_audit_summary_gates(self):
+        fake_classes = {f"n{i:08d}": [50, 50] for i in range(1000)}
         good = {
             "devkit": {"reference_match": True, "class_count": 1000, "label_count": 50000},
             "splits": {
@@ -263,16 +264,23 @@ class SupervisorUnitTests(unittest.TestCase):
                     "xml_artifact": {"reference_match": True},
                     "images": {
                         "partial": False,
+                        "boundary": None,
                         "counts": {"discovered": 50000, "decoded": 50000, "decode_failures": 0},
+                        "class_counts": fake_classes,
+                        "issues": [],
                         "missing_validation_names": [],
                     },
-                    "annotations": {"counts": {"annotation_files": 50000, "invalid_projected_boxes": 113}},
+                    "annotations": {
+                        "counts": {"annotation_files": 50000, "invalid_projected_boxes": 113},
+                        "images_without_xml_in_scanned_scope": 0,
+                    },
                 },
                 "train": {
                     "image_artifact": {"reference_match": True},
                     "xml_artifact": {"reference_match": True},
                     "images": {
                         "partial": False,
+                        "boundary": None,
                         "counts": {
                             "readable_class_archives": 1000,
                             "unreadable_class_archives": 0,
@@ -284,12 +292,15 @@ class SupervisorUnitTests(unittest.TestCase):
                             "decoder_warning_images": 14,
                             "format_PNG": 1,
                         },
+                        "class_counts": fake_classes,
+                        "issues": [["n01440764_1.JPEG", "DECODER_WARNING", "warn"], ["n01440764_2.JPEG", "NON_JPEG_FORMAT", "PNG"]],
                         "unobserved_train_classes": [],
                     },
                     "annotations": {
                         "counts": {
                             "annotation_files": 544546,
                             "invalid_annotations": 624,
+                            "checked_image_joins": 543922,
                             "annotations_without_target_box": 19956,
                             "invalid_projected_boxes": 539,
                             "unverified_image_joins": 0,
@@ -304,9 +315,35 @@ class SupervisorUnitTests(unittest.TestCase):
         bad = json.loads(json.dumps(good))
         bad["splits"]["train"]["images"]["counts"]["readable_class_archives"] = 999
         bad["splits"]["train"]["images"]["counts"]["decode_failures"] = 1
+        bad["splits"]["train"]["images"]["issues"].append(["dup.tar", "DUPLICATE_MEMBER"])
         bad["splits"]["train"]["annotations"]["counts"]["unverified_image_joins"] = 5
+        bad["splits"]["train"]["annotations"]["counts"]["unexpected_members"] = 2
+        bad["splits"]["validation"]["images"]["counts"]["decoder_warning_images"] = 3
+        bad["splits"]["validation"]["images"]["issues"] = [["extra.txt", "UNEXPECTED_MEMBER"]]
+        bad["splits"]["validation"]["annotations"]["counts"]["invalid_annotations"] = 4
+        bad["splits"]["validation"]["annotations"]["images_without_xml_in_scanned_scope"] = 4
         errs = download_supervisor.validate_full_audit_summary(bad)
-        self.assertGreaterEqual(len(errs), 3)
+        self.assertGreaterEqual(len(errs), 8)
+
+    def test_cmd_matches_script_and_root_handles_short_paths_and_rejects_false_positives(self):
+        with tempfile.TemporaryDirectory() as d:
+            real_root = (Path(d).resolve() / "downloads")
+            real_root.mkdir(parents=True)
+            short_root = Path(d) / "downloads"  # preserves Windows 8.3 short name when present
+            cmd_ok = f'"C:\\Python312\\python.exe" -B -u C:\\repo\\scripts\\download_torrent.py start --root "{short_root}" --approved'
+            self.assertTrue(download_supervisor.cmd_matches_script_and_root(cmd_ok, "download_torrent.py", real_root))
+
+            cmd_unittest = f'python.exe -B -m unittest discover -s tests -p test_download_supervisor.py --root "{real_root}"'
+            self.assertFalse(download_supervisor.cmd_matches_script_and_root(cmd_unittest, "download_supervisor.py", real_root))
+
+            cmd_inline = f'python.exe -c "import download_supervisor; print(1)" --root "{real_root}"'
+            self.assertFalse(download_supervisor.cmd_matches_script_and_root(cmd_inline, "download_supervisor.py", real_root))
+
+            cmd_test_file = f'python.exe tests\\test_download_supervisor.py --root "{real_root}"'
+            self.assertFalse(download_supervisor.cmd_matches_script_and_root(cmd_test_file, "download_supervisor.py", real_root))
+
+            cmd_other_root = 'python.exe scripts\\download_torrent.py start --root "D:\\Other\\downloads"'
+            self.assertFalse(download_supervisor.cmd_matches_script_and_root(cmd_other_root, "download_torrent.py", real_root))
 
     def test_rejects_training_plan_with_peer_wire_enabled(self):
         with tempfile.TemporaryDirectory() as d:
@@ -365,8 +402,9 @@ class SupervisorUnitTests(unittest.TestCase):
 class SupervisorLoopbackIntegrationTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
+        self.temp_dir = temp
         self.addCleanup(temp.cleanup)
-        self.base = Path(temp.name)
+        self.base = Path(temp.name).resolve()
         self.root = self.base / "downloads"
         self.filename = "fixture_train.tar"
         # 4 pieces at 32 KiB (> 96 KiB)
@@ -778,6 +816,349 @@ class SupervisorLoopbackIntegrationTests(unittest.TestCase):
         self.assertEqual(self.server.calls, [])
         st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
         self.assertEqual(st["status"], download_supervisor.STATE_USER_PAUSED)
+
+    def test_drive_inaccessible_waits_without_crashing_and_recovers(self):
+        offset1 = {"dt": 0.0}
+        def fast_sleep1(s):
+            offset1["dt"] += max(0.05, float(s))
+
+        # 1) Non-existent drive exits cleanly at max_cycles without FileNotFoundError
+        bad_root = Path("Q:/nonexistent_osr_drive_test/downloads")
+        sup_bad = download_supervisor.DownloadSupervisor(
+            root=bad_root,
+            plan=self.plan_path,
+            torrent=self.torrent_path,
+            expected_info_hash=self.info_hash,
+            python_exe=Path(sys.executable),
+            inventory_python_exe=Path(sys.executable),
+            audit_output=self.base / "audit",
+            audit_workers=1,
+            validation_xml=self.base / "val.tgz",
+            external_config=self.base / "osr.yaml",
+            task_name="OSR-Drive-Test",
+            use_scheduler=False,
+            skip_post_download=True,
+            max_cycles=1,
+            sleep_fn=fast_sleep1,
+            now_mono_fn=lambda: time.monotonic() + offset1["dt"],
+        )
+        rc_bad = sup_bad.run_forever()
+        self.assertEqual(rc_bad, 0)
+        self.assertEqual(sup_bad.state["status"], download_supervisor.STATE_BLOCKED)
+        self.assertEqual(sup_bad.state["blocker_kind"], "drive_inaccessible")
+
+        # 2) Transient drive OSError mid-run recovers cleanly when storage comes back
+        calls = {"n": 0}
+        offset2 = {"dt": 0.0}
+        def fast_sleep2(s):
+            if s >= 1.0:
+                offset2["dt"] += float(s)
+            else:
+                time.sleep(s)
+
+        class FakeUsage:
+            total = 10**12
+            used = 10**9
+            free = 9 * 10**11
+
+        def flaky_disk_usage(_p):
+            calls["n"] += 1
+            if calls["n"] in (2, 3):
+                raise OSError("Simulated temporary drive disconnect")
+            return FakeUsage()
+
+        sup = self._make_supervisor(
+            disk_usage_fn=flaky_disk_usage,
+            sleep_fn=fast_sleep2,
+            now_mono_fn=lambda: time.monotonic() + offset2["dt"],
+        )
+        rc = sup.run_forever()
+        self.assertEqual(rc, 0)
+        self.assertEqual((self.root / "completed" / self.filename).read_bytes(), self.payload)
+        self.assertGreaterEqual(calls["n"], 3)
+
+    def test_post_promotion_crash_recovers_without_redownload(self):
+        # Simulate crash right after os.replace(tpart, final) and before save(manifest, complete)
+        (self.root / "completed").mkdir(parents=True, exist_ok=True)
+        (self.root / "partial").mkdir(parents=True, exist_ok=True)
+        (self.root / "completed" / self.filename).write_bytes(self.payload)
+        torrent = download_torrent.parse_torrent(self.torrent_path)
+        tstate = {
+            "filename": self.filename,
+            "info_hash": self.info_hash,
+            "expected_bytes": len(self.payload),
+            "piece_length": self.piece_length,
+            "total_pieces": torrent["total_pieces"],
+            "bitmask": "1" * torrent["total_pieces"],
+            "verified_pieces": torrent["total_pieces"],
+            "current_bytes": len(self.payload),
+            "status": "verifying",
+            "last_error": None,
+            "updated": "2026-12-15T00:00:00+00:00",
+        }
+        (self.root / "partial" / f"{self.filename}.torrent_state.json").write_text(
+            json.dumps(tstate), encoding="utf-8"
+        )
+        manifest = {
+            self.filename: {
+                "resource_id": self.filename,
+                "dataset_version": "ILSVRC2012 CLS-LOC",
+                "provider": "127.0.0.1",
+                "filename": self.filename,
+                "expected_bytes": len(self.payload),
+                "sha256": None,
+                "md5": self.md5,
+                "partial_path": str(self.root / "partial" / f"{self.filename}.part"),
+                "final_path": str(self.root / "completed" / self.filename),
+                "current_bytes": len(self.payload),
+                "chunks": [],
+                "validator": None,
+                "retry_count": 0,
+                "last_error": None,
+                "verified_sha256": None,
+                "status": "verifying",
+                "updated": "2026-12-15T00:00:00+00:00",
+            }
+        }
+        (self.root / "download_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        sup = self._make_supervisor()
+        rc = sup.run_forever()
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.server.calls, [])
+        updated_m = json.loads((self.root / "download_manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(updated_m[self.filename]["status"], "complete")
+        self.assertEqual(updated_m[self.filename]["verified_sha256"], self.sha256)
+        st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st["status"], download_supervisor.STATE_COMPLETE)
+
+    def test_post_download_stop_preemption_and_full_post_check(self):
+        # Set up completed archive cleanly
+        sup_dl = self._make_supervisor()
+        self.assertEqual(sup_dl.run_forever(), 0)
+        self.assertTrue((self.root / "completed" / self.filename).is_file())
+
+        # 1) Active SUPERVISOR_STOP preempts post-download without overwriting USER_PAUSED with COMPLETE
+        (self.root / "SUPERVISOR_STOP").write_text(json.dumps({"stopped_at": "now"}), encoding="utf-8")
+        sup_stopped = self._make_supervisor()
+        torrent = download_torrent.parse_torrent(self.torrent_path)
+        ok_stopped = sup_stopped.run_post_download_pipeline(torrent)
+        self.assertFalse(ok_stopped)
+        st_paused = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st_paused["status"], download_supervisor.STATE_USER_PAUSED)
+        (self.root / "SUPERVISOR_STOP").unlink()
+
+        # 2) Live stop during post-download subprocess terminates child cleanly and sets USER_PAUSED
+        val_xml = self.base / "ILSVRC2012_bbox_val_v3.tgz"
+        val_xml.write_bytes(b"placeholder")
+        sup_mid = self._make_supervisor(skip_post_download=False, poll_seconds=0.2, validation_xml=val_xml)
+        sup_mid.logger = download_supervisor.setup_logger(sup_mid.log_path)
+        self.addCleanup(download_supervisor.close_logger, sup_mid.logger)
+        sup_mid.state["post_download"] = {"download_verified": True, "audit_status": "not_started", "inventory_status": "not_started"}
+
+        def trigger_stop_soon():
+            time.sleep(0.6)
+            (self.root / "SUPERVISOR_STOP").write_text(json.dumps({"stopped_at": "mid"}), encoding="utf-8")
+
+        orig_run = sup_mid._run_interruptible_command
+        # Run a real slow python subprocess in place of audit_imagenet.py to verify termination on stop
+        def fake_cmd(cmd, **kwargs):
+            if "audit_imagenet.py" in " ".join(cmd):
+                slow_cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+                return orig_run(slow_cmd, torrent=kwargs["torrent"], timeout=kwargs.get("timeout", 60.0), log_path=kwargs.get("log_path"), kill_tree=True)
+            return orig_run(cmd, **kwargs)
+
+        sup_mid._run_interruptible_command = fake_cmd
+        stopper = threading.Thread(target=trigger_stop_soon, daemon=True)
+        stopper.start()
+        t0 = time.monotonic()
+        ok_mid = sup_mid.run_post_download_pipeline(torrent)
+        elapsed = time.monotonic() - t0
+        stopper.join(timeout=3.0)
+        self.assertFalse(ok_mid)
+        self.assertLess(elapsed, 10.0)
+        st_mid = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(st_mid["status"], download_supervisor.STATE_USER_PAUSED)
+        self.assertEqual(st_mid["post_download"]["audit_status"], "paused")
+        (self.root / "SUPERVISOR_STOP").unlink(missing_ok=True)
+
+        # 3) Full post-download pipeline completes (with stubbed audit & finalize subprocesses, plus real config builder when yaml present)
+        try:
+            import yaml as _yaml_mod
+        except ImportError:
+            _yaml_mod = None
+        if _yaml_mod is not None:
+            sup_full = self._make_supervisor(skip_post_download=False, validation_xml=val_xml)
+            sup_full.state = {"post_download": {"download_verified": True, "verified_sha256": self.sha256, "audit_status": "not_started", "inventory_status": "not_started"}}
+            audit_out = sup_full.audit_output
+            audit_out.mkdir(parents=True, exist_ok=True)
+            fake_classes = {f"n{i:08d}": [50, 50] for i in range(1000)}
+            valid_summary = {
+                "devkit": {"reference_match": True, "class_count": 1000, "label_count": 50000},
+                "splits": {
+                    "validation": {
+                        "image_artifact": {"reference_match": True},
+                        "xml_artifact": {"reference_match": True},
+                        "images": {"partial": False, "boundary": None, "counts": {"discovered": 50000, "decoded": 50000, "decode_failures": 0}, "class_counts": fake_classes, "issues": [], "missing_validation_names": []},
+                        "annotations": {"counts": {"annotation_files": 50000}, "images_without_xml_in_scanned_scope": 0},
+                    },
+                    "train": {
+                        "image_artifact": {"reference_match": True},
+                        "xml_artifact": {"reference_match": True},
+                        "images": {"partial": False, "boundary": None, "counts": {"readable_class_archives": 1000, "unreadable_class_archives": 0, "discovered": 1281167, "decoded": 1281167, "decode_failures": 0, "duplicate_filenames": 0, "unexpected_files": 0}, "class_counts": fake_classes, "issues": [], "unobserved_train_classes": []},
+                        "annotations": {"counts": {"annotation_files": 544546, "invalid_annotations": 624, "checked_image_joins": 543922, "unverified_image_joins": 0, "orphaned_annotations": 0}},
+                    },
+                },
+            }
+            def fake_full_cmd(cmd, **kwargs):
+                joined = " ".join(cmd)
+                if "audit_imagenet.py" in joined:
+                    (audit_out / "summary.json").write_text(json.dumps(valid_summary), encoding="utf-8")
+                    return "ok", 0, ""
+                if "inventory_inputs.py" in joined:
+                    inv_dir = self.base / "inventory"
+                    inv_dir.mkdir(parents=True, exist_ok=True)
+                    (inv_dir / "verified.json").write_text(json.dumps({"train_xml_count": 544546, "validation_xml_count": 50000}), encoding="utf-8")
+                    return "ok", 0, ""
+                return "ok", 0, ""
+            sup_full._run_interruptible_command = fake_full_cmd
+            sup_full.logger = download_supervisor.setup_logger(sup_full.log_path)
+            self.addCleanup(download_supervisor.close_logger, sup_full.logger)
+            self.assertTrue(sup_full.run_post_download_pipeline(torrent))
+            st_done = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st_done["status"], download_supervisor.STATE_COMPLETE)
+            self.assertEqual(st_done["post_download"]["audit_status"], "complete")
+            self.assertEqual(st_done["post_download"]["inventory_status"], "finalized")
+            comp_doc = json.loads((self.base / "inventory" / "post_download_completion.json").read_text(encoding="utf-8"))
+            self.assertFalse(comp_doc["production_approval_generated"])
+            self.assertTrue(sup_full.external_config.is_file())
+
+    def test_permanent_blocked_disables_scheduler_and_blocks_relaunch_until_resume(self):
+        orig_set = download_supervisor.set_scheduled_task_enabled
+        orig_query = download_supervisor.query_scheduled_task
+        toggled = []
+        download_supervisor.set_scheduled_task_enabled = lambda name, en: (toggled.append((name, en)) or True, "")
+        download_supervisor.query_scheduled_task = lambda name: {
+            "name": name, "registered": True, "state": "Ready", "enabled": True,
+            "last_run_time": None, "next_run_time": None, "last_task_result": 0,
+        }
+        try:
+            self.server.scripted_responses = [{"kind": "http_error", "code": 403}]
+            sup = self._make_supervisor(use_scheduler=True)
+            rc = sup.run_forever()
+            self.assertEqual(rc, 2)
+            self.assertIn(("OSR-Test-Task", False), toggled)
+            st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["status"], download_supervisor.STATE_BLOCKED)
+            self.assertFalse(st["blocker_recoverable"])
+
+            # Relaunching run_forever under scheduler while permanent BLOCKED must NOT hit HTTP server
+            calls_before = len(self.server.calls)
+            sup2 = self._make_supervisor(use_scheduler=True)
+            rc2 = sup2.run_forever()
+            self.assertEqual(rc2, 0)
+            self.assertEqual(len(self.server.calls), calls_before)
+
+            # start must refuse while permanent BLOCKED
+            rc_start = download_supervisor.main(
+                [
+                    "start", "--root", str(self.root), "--plan", str(self.plan_path),
+                    "--torrent", str(self.torrent_path), "--expected-info-hash", self.info_hash,
+                    "--task-name", "OSR-Test-Task",
+                ]
+            )
+            self.assertEqual(rc_start, 2)
+
+            # resume clears permanent block, re-enables task, and completes
+            rc_res = download_supervisor.main(
+                [
+                    "resume", "--root", str(self.root), "--plan", str(self.plan_path),
+                    "--torrent", str(self.torrent_path), "--expected-info-hash", self.info_hash,
+                    "--python", sys.executable, "--inventory-python", sys.executable,
+                    "--task-name", "OSR-Test-Task", "--no-launch",
+                ]
+            )
+            self.assertEqual(rc_res, 0)
+            self.assertIn(("OSR-Test-Task", True), toggled)
+            sup3 = self._make_supervisor(use_scheduler=True)
+            self.assertEqual(sup3.run_forever(), 0)
+            self.assertEqual((self.root / "completed" / self.filename).read_bytes(), self.payload)
+        finally:
+            download_supervisor.set_scheduled_task_enabled = orig_set
+            download_supervisor.query_scheduled_task = orig_query
+
+    def test_stale_scheduled_task_state_refreshes_on_startup(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "supervisor_state.json").write_text(
+            json.dumps({
+                "status": download_supervisor.STATE_USER_PAUSED,
+                "scheduled_task": {"name": "OSR-Test-Task", "registered": True, "state": "Disabled", "enabled": False},
+            }),
+            encoding="utf-8",
+        )
+        orig_query = download_supervisor.query_scheduled_task
+        download_supervisor.query_scheduled_task = lambda name: {
+            "name": name, "registered": True, "state": "Running", "enabled": True,
+            "last_run_time": None, "next_run_time": None, "last_task_result": 0,
+        }
+        try:
+            sup = self._make_supervisor(use_scheduler=True)
+            self.assertEqual(sup.run_forever(), 0)
+            st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["scheduled_task"]["state"], "Running")
+            self.assertTrue(st["scheduled_task"]["enabled"])
+        finally:
+            download_supervisor.query_scheduled_task = orig_query
+
+    def test_adopted_external_writer_stall_recovers_safely(self):
+        # Spawn a standalone download_torrent.py using raw (possibly 8.3 short) --root path; supervisor adopts and recovers it
+        self.server.scripted_responses = [{"kind": "stall_after", "bytes": 100, "sleep": 25.0}]
+        raw_root = Path(self.temp_dir.name) / "downloads" if hasattr(self, "temp_dir") else self.root
+        ext_cmd = [
+            sys.executable,
+            "-B",
+            "-u",
+            str(SCRIPTS_DIR / "download_torrent.py"),
+            "start",
+            "--root",
+            str(raw_root),
+            "--plan",
+            str(self.plan_path),
+            "--torrent",
+            str(self.torrent_path),
+            "--expected-info-hash",
+            self.info_hash,
+            "--retries",
+            "0",
+            "--batch-pieces",
+            "2",
+            "--approved",
+        ]
+        ext_proc = subprocess.Popen(ext_cmd, cwd=str(REPO_ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                if download_supervisor.is_lock_held(self.root / "writer.lock"):
+                    break
+                time.sleep(0.05)
+            self.assertTrue(download_supervisor.is_lock_held(self.root / "writer.lock"))
+
+            orig_steps = download_supervisor.BACKOFF_STEPS_SECONDS
+            download_supervisor.BACKOFF_STEPS_SECONDS = (0.2, 0.2, 0.2, 0.2, 0.2)
+            try:
+                sup = self._make_supervisor(stall_seconds=1.2, stop_timeout=1.5, poll_seconds=0.2)
+                rc = sup.run_forever()
+            finally:
+                download_supervisor.BACKOFF_STEPS_SECONDS = orig_steps
+            self.assertEqual(rc, 0)
+            st = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
+            self.assertEqual(st["status"], download_supervisor.STATE_COMPLETE)
+            self.assertGreaterEqual(st["stall_restart_count"], 1)
+        finally:
+            self.server.stall_event.set()
+            if ext_proc.poll() is None:
+                ext_proc.terminate()
+                ext_proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

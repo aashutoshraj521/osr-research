@@ -136,6 +136,17 @@ NETWORK_ERRNO_CODES = {
     1232,   # ERROR_HOST_UNREACHABLE
 }
 
+STORAGE_RECOVERABLE_BLOCKERS = {"drive_inaccessible", "insufficient_disk_space"}
+
+FATAL_AUDIT_IMAGE_ISSUES = {
+    "UNEXPECTED_MEMBER",
+    "DUPLICATE_MEMBER",
+    "TAR_ERROR",
+    "DECODE_ERROR",
+    "DUPLICATE_FILENAME",
+    "UNEXPECTED_IMAGE_MEMBER",
+}
+
 
 def utc_now_iso() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -343,9 +354,114 @@ def _run_powershell_json(script: str, timeout: float = 12.0):
         return None
 
 
+def _split_cmdline_tokens(cmd: str) -> list[str]:
+    tokens: list[str] = []
+    buf: list[str] = []
+    in_quote: str | None = None
+    in_token = False
+    for ch in cmd:
+        if in_quote is not None:
+            if ch == in_quote:
+                in_quote = None
+            else:
+                buf.append(ch)
+        elif ch in ('"', "'"):
+            in_quote = ch
+            in_token = True
+        elif ch.isspace():
+            if in_token:
+                tokens.append("".join(buf))
+                buf.clear()
+                in_token = False
+        else:
+            buf.append(ch)
+            in_token = True
+    if in_token:
+        tokens.append("".join(buf))
+    return tokens
+
+
 def _norm_path_for_cmd_match(p: Path) -> tuple[str, str]:
     resolved = str(p.resolve())
     return resolved.replace("\\", "/").lower(), resolved.replace("/", "\\").lower()
+
+
+def _cmd_contains_root_path(cmd_norm: str, cmd_lower: str, fwd: str, bwd: str) -> bool:
+    for needle, hay in ((fwd, cmd_norm), (bwd, cmd_lower)):
+        start = 0
+        while True:
+            idx = hay.find(needle, start)
+            if idx == -1:
+                break
+            end = idx + len(needle)
+            before_ok = idx == 0 or hay[idx - 1] in (' ', '"', "'", "=")
+            after_ok = end == len(hay) or hay[end] in (' ', '"', "'")
+            if before_ok and after_ok:
+                return True
+            start = idx + 1
+    return False
+
+
+def cmd_matches_script_and_root(cmd: str, script_name: str, root: Path) -> bool:
+    tokens = _split_cmdline_tokens(cmd)
+    if len(tokens) < 2:
+        return False
+
+    # Locate the Python script argument while rejecting -c / -m / non-matching filenames
+    script_idx: int | None = None
+    i = 1
+    target_script = script_name.lower()
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in ("-c", "-m"):
+            return False
+        if tok.startswith(("-c", "-m")) and len(tok) > 2:
+            return False
+        if tok == "--":
+            i += 1
+            if i < len(tokens) and Path(tokens[i]).name.lower() == target_script:
+                script_idx = i
+            break
+        if tok.startswith("-"):
+            if tok in ("-W", "-X", "--check-hash-based-pycs"):
+                i += 2
+            else:
+                i += 1
+            continue
+        if Path(tok).name.lower() == target_script:
+            script_idx = i
+        break
+    if script_idx is None:
+        return False
+
+    # Compare --root via resolved path first (handles Windows 8.3 short paths & relative paths)
+    tail = tokens[script_idx + 1 :]
+    root_arg: str | None = None
+    j = 0
+    while j < len(tail):
+        arg = tail[j]
+        if arg == "--root" and j + 1 < len(tail):
+            root_arg = tail[j + 1]
+            break
+        if arg.startswith("--root="):
+            root_arg = arg.split("=", 1)[1]
+            break
+        j += 1
+
+    target_root_resolved = os.path.normcase(str(root.resolve()))
+    is_default = root.resolve() == DEFAULT_ROOT.resolve()
+    if root_arg is not None:
+        try:
+            if os.path.normcase(str(Path(root_arg).resolve())) == target_root_resolved:
+                return True
+        except OSError:
+            pass
+        return os.path.normcase(os.path.abspath(root_arg)) == target_root_resolved
+
+    fwd, bwd = _norm_path_for_cmd_match(root)
+    cmd_lower = cmd.lower()
+    cmd_norm = cmd_lower.replace("\\", "/")
+    return _cmd_contains_root_path(cmd_norm, cmd_lower, fwd, bwd) or is_default
 
 
 def discover_matching_python_processes(script_name: str, root: Path) -> list[dict]:
@@ -360,25 +476,21 @@ def discover_matching_python_processes(script_name: str, root: Path) -> list[dic
     if data is None:
         return []
     rows = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
-    fwd, bwd = _norm_path_for_cmd_match(root)
-    is_default = root.resolve() == DEFAULT_ROOT.resolve()
     matches = []
     for row in rows:
         cmd = str(row.get("CommandLine") or "")
-        cmd_lower = cmd.lower()
-        if script_name.lower() not in cmd_lower:
+        if not cmd_matches_script_and_root(cmd, script_name, root):
             continue
-        cmd_norm = cmd_lower.replace("\\", "/")
-        if fwd in cmd_norm or bwd in cmd_lower or (is_default and "--root" not in cmd_lower):
-            pid = int(row["ProcessId"])
-            matches.append(
-                {
-                    "pid": pid,
-                    "parent_pid": int(row.get("ParentProcessId") or 0),
-                    "name": row.get("Name"),
-                    "create_time": get_process_create_time(pid),
-                }
-            )
+        pid = int(row["ProcessId"])
+        matches.append(
+            {
+                "pid": pid,
+                "parent_pid": int(row.get("ParentProcessId") or 0),
+                "name": row.get("Name"),
+                "create_time": get_process_create_time(pid),
+                "command_line": cmd,
+            }
+        )
     return matches
 
 
@@ -632,6 +744,8 @@ def probe_webseed_endpoint(
         with opener.open(req, timeout=timeout) as resp:
             status = getattr(resp, "status", None)
             headers = resp.headers
+            if headers.get("Content-Encoding", "identity") != "identity":
+                return {"kind": "permanent_block", "reason": "Content encoding changed"}
             if status != 206:
                 return {"kind": "permanent_block", "reason": f"Expected HTTP 206 Range reply, got HTTP {status}"}
             cr = headers.get("Content-Range", "")
@@ -743,17 +857,47 @@ def validate_full_audit_summary(summary: dict) -> list[str]:
     val_counts = val_imgs.get("counts") or {}
     if val_imgs.get("partial") is not False:
         errors.append("Validation images audit marked partial")
+    if val_imgs.get("boundary") is not None:
+        errors.append("Validation images audit has incomplete boundary")
     if val_counts.get("discovered") != 50000 or val_counts.get("decoded") != 50000:
         errors.append(
             f"Validation images discovered/decoded={val_counts.get('discovered')}/{val_counts.get('decoded')} != 50000/50000"
         )
     if val_counts.get("decode_failures", 0) != 0:
         errors.append(f"Validation decode_failures={val_counts.get('decode_failures')}")
+    if val_counts.get("duplicate_filenames", 0) != 0:
+        errors.append(f"Validation duplicate_filenames={val_counts.get('duplicate_filenames')}")
+    if val_counts.get("unexpected_files", 0) != 0:
+        errors.append(f"Validation unexpected_files={val_counts.get('unexpected_files')}")
+    if val_counts.get("decoder_warning_images", 0) != 0:
+        errors.append(f"Validation decoder_warning_images={val_counts.get('decoder_warning_images')}")
     if val_imgs.get("missing_validation_names"):
         errors.append(f"Validation missing names: {len(val_imgs.get('missing_validation_names'))}")
-    val_ann_counts = ((val.get("annotations") or {}).get("counts") or {})
+    if len(val_imgs.get("class_counts") or {}) != 1000:
+        errors.append(f"Validation class_counts={len(val_imgs.get('class_counts') or {})} != 1000")
+    val_issues = val_imgs.get("issues") or []
+    if val_issues:
+        errors.append(f"Validation image issues present: {len(val_issues)}")
+    val_ann = val.get("annotations") or {}
+    val_ann_counts = val_ann.get("counts") or {}
     if val_ann_counts.get("annotation_files") != 50000:
         errors.append(f"Validation annotation_files={val_ann_counts.get('annotation_files')} != 50000")
+    if val_ann_counts.get("invalid_annotations", 0) != 0:
+        errors.append(f"Validation invalid_annotations={val_ann_counts.get('invalid_annotations')}")
+    if val_ann_counts.get("orphaned_annotations", 0) != 0:
+        errors.append(f"Validation orphaned_annotations={val_ann_counts.get('orphaned_annotations')}")
+    if val_ann_counts.get("unverified_image_joins", 0) != 0:
+        errors.append(f"Validation unverified_image_joins={val_ann_counts.get('unverified_image_joins')}")
+    if val_ann_counts.get("dimension_mismatches", 0) != 0:
+        errors.append(f"Validation dimension_mismatches={val_ann_counts.get('dimension_mismatches')}")
+    if val_ann_counts.get("unexpected_members", 0) != 0:
+        errors.append(f"Validation unexpected_members={val_ann_counts.get('unexpected_members')}")
+    if val_ann_counts.get("unreadable_associated_images", 0) != 0:
+        errors.append(f"Validation unreadable_associated_images={val_ann_counts.get('unreadable_associated_images')}")
+    if val_ann.get("images_without_xml_in_scanned_scope", 0) != 0:
+        errors.append(
+            f"Validation images_without_xml_in_scanned_scope={val_ann.get('images_without_xml_in_scanned_scope')}"
+        )
 
     tr = splits.get("train") or {}
     if not (tr.get("image_artifact") or {}).get("reference_match"):
@@ -764,6 +908,8 @@ def validate_full_audit_summary(summary: dict) -> list[str]:
     tr_counts = tr_imgs.get("counts") or {}
     if tr_imgs.get("partial") is not False:
         errors.append("Training images audit marked partial")
+    if tr_imgs.get("boundary") is not None:
+        errors.append("Training images audit has incomplete boundary")
     if tr_counts.get("readable_class_archives") != 1000:
         errors.append(f"Training readable_class_archives={tr_counts.get('readable_class_archives')} != 1000")
     if tr_counts.get("unreadable_class_archives", 0) != 0:
@@ -780,13 +926,29 @@ def validate_full_audit_summary(summary: dict) -> list[str]:
         errors.append(f"Training unexpected_files={tr_counts.get('unexpected_files')}")
     if tr_imgs.get("unobserved_train_classes"):
         errors.append(f"Training unobserved classes: {len(tr_imgs.get('unobserved_train_classes'))}")
-    tr_ann_counts = ((tr.get("annotations") or {}).get("counts") or {})
+    if len(tr_imgs.get("class_counts") or {}) != 1000:
+        errors.append(f"Training class_counts={len(tr_imgs.get('class_counts') or {})} != 1000")
+    for issue in tr_imgs.get("issues") or []:
+        if isinstance(issue, (list, tuple)) and len(issue) >= 2 and issue[1] in FATAL_AUDIT_IMAGE_ISSUES:
+            errors.append(f"Training fatal image issue {issue[1]} on {issue[0]}")
+    tr_ann = tr.get("annotations") or {}
+    tr_ann_counts = tr_ann.get("counts") or {}
     if tr_ann_counts.get("annotation_files") != 544546:
         errors.append(f"Training annotation_files={tr_ann_counts.get('annotation_files')} != 544546")
     if tr_ann_counts.get("unverified_image_joins", 0) != 0:
         errors.append(f"Training unverified_image_joins={tr_ann_counts.get('unverified_image_joins')}")
     if tr_ann_counts.get("orphaned_annotations", 0) != 0:
         errors.append(f"Training orphaned_annotations={tr_ann_counts.get('orphaned_annotations')}")
+    if tr_ann_counts.get("unexpected_members", 0) != 0:
+        errors.append(f"Training unexpected_members={tr_ann_counts.get('unexpected_members')}")
+    if tr_ann_counts.get("unreadable_associated_images", 0) != 0:
+        errors.append(f"Training unreadable_associated_images={tr_ann_counts.get('unreadable_associated_images')}")
+    checked_joins = tr_ann_counts.get("checked_image_joins")
+    invalid_anns = tr_ann_counts.get("invalid_annotations", 0)
+    if checked_joins is None or (int(checked_joins) + int(invalid_anns)) != 544546:
+        errors.append(
+            f"Training checked_image_joins+invalid_annotations={checked_joins}+{invalid_anns} != 544546"
+        )
     return errors
 
 
@@ -885,6 +1047,14 @@ def _inspect_partial_consistency(
         return True, None
 
     if ones > 0 and not tpart.is_file():
+        final_candidate = tpart.parent.parent / "completed" / torrent["name"]
+        if (
+            ones == total_pieces
+            and final_candidate.is_file()
+            and final_candidate.stat().st_size == expected_len
+            and manifest_entry.get("status") in ("verifying", "complete")
+        ):
+            return False, None
         return False, "Missing torrent partial file despite recorded verified pieces; run recheck manually after inspection"
 
     if tpart.is_file():
@@ -1024,7 +1194,7 @@ class DownloadSupervisor:
         task_name: str,
         poll_seconds: float = 30.0,
         stall_seconds: float = 600.0,
-        stop_timeout: float = 45.0,
+        stop_timeout: float = 60.0,
         downloader_retries: int = 2,
         batch_pieces: int = 32,
         min_free_margin_bytes: int = 256 * 1024 * 1024,
@@ -1080,6 +1250,7 @@ class DownloadSupervisor:
         self.create_time = get_process_create_time(self.pid)
         self.speed_tracker = SpeedTracker()
         self._shutdown_requested = False
+        self._last_task_refresh_mono = 0.0
 
         # Runtime tracking
         self.state: dict = _read_json_safe(self.state_path, {})
@@ -1092,7 +1263,35 @@ class DownloadSupervisor:
 
     def _log(self, level: str, msg: str) -> None:
         if self.logger is not None:
-            getattr(self.logger, level)(msg)
+            with contextlib.suppress(OSError):
+                getattr(self.logger, level)(msg)
+
+    def _is_storage_accessible(self) -> tuple[bool, str | None]:
+        anchor = Path(self.root.anchor) if self.root.anchor else self.root
+        try:
+            if self.root.anchor and not anchor.exists():
+                return False, f"Dataset drive unavailable: {anchor}"
+            probe_path = self.root if self.root.exists() else anchor
+            if not probe_path.exists():
+                return False, f"Dataset storage path unavailable: {probe_path}"
+            self.disk_usage_fn(probe_path)
+            return True, None
+        except OSError as exc:
+            return False, f"Dataset storage inaccessible ({type(exc).__name__})"
+
+    def _is_user_stop_pending(self) -> bool:
+        if self._shutdown_requested:
+            return True
+        with contextlib.suppress(OSError):
+            if self.stop_marker_path.exists():
+                return True
+            if self.downloader_stop_path.exists() and not self.state.get("stall_stop_active"):
+                return True
+        return False
+
+    def _disable_scheduler_on_permanent_block(self) -> None:
+        if self.use_scheduler:
+            set_scheduled_task_enabled(self.task_name, False)
 
     def _validate_config_and_torrent(self) -> tuple[dict, dict, list[str]]:
         if self.root.is_relative_to(REPO_ROOT):
@@ -1124,6 +1323,7 @@ class DownloadSupervisor:
         last_error: str | None = None,
         blocker_reason: str | None = None,
         blocker_kind: str | None = None,
+        blocker_recoverable: bool | None = None,
         next_retry_at: str | None = None,
         last_progress_at: str | None = None,
         stall_stop_active: bool | None = None,
@@ -1165,8 +1365,10 @@ class DownloadSupervisor:
         avg_bps = speed_info["rolling_avg_speed_bps"]
         eta_seconds = int(remaining_bytes / avg_bps) if (avg_bps and avg_bps > 0 and remaining_bytes > 0) else None
 
+        now_mono = self.now_mono_fn()
         sched_info = self.state.get("scheduled_task")
-        if refresh_task or not isinstance(sched_info, dict):
+        if refresh_task or not isinstance(sched_info, dict) or (now_mono - self._last_task_refresh_mono) >= 120.0:
+            self._last_task_refresh_mono = now_mono
             sched_info = query_scheduled_task(self.task_name) if self.use_scheduler else {
                 "name": self.task_name,
                 "registered": False,
@@ -1222,6 +1424,11 @@ class DownloadSupervisor:
             "last_error": last_error,
             "blocker_kind": blocker_kind,
             "blocker_reason": blocker_reason,
+            "blocker_recoverable": (
+                blocker_recoverable
+                if blocker_recoverable is not None
+                else (blocker_kind in STORAGE_RECOVERABLE_BLOCKERS if blocker_kind else None)
+            ),
             "next_retry_at": next_retry_at,
             "writer_lock_held": writer_held,
             "stop_requested": self.stop_marker_path.exists(),
@@ -1413,40 +1620,109 @@ class DownloadSupervisor:
         ext = procs[0] if procs else None
         ext_pid = ext["pid"] if ext else None
         ext_ct = ext["create_time"] if ext else None
+        ext_cmd = str((ext or {}).get("command_line") or "").lower()
         self._log("info", f"Detected existing writer.lock holder pid={ext_pid}; monitoring instead of spawning duplicate")
         last_pieces = self._current_verified_pieces(torrent["name"])
         last_prog_mono = self.now_mono_fn()
+        last_prog_iso = utc_now_iso()
         while is_lock_held(self.writer_lock_path):
             if self._check_user_stop_intent(torrent):
                 return "user_paused"
             if self._shutdown_requested:
                 return "shutdown"
+            now_mono = self.now_mono_fn()
             cur_pieces = self._current_verified_pieces(torrent["name"])
-            if cur_pieces > last_pieces:
+            progressed = cur_pieces > last_pieces
+            if progressed:
                 last_pieces = cur_pieces
-                last_prog_mono = self.now_mono_fn()
+                last_prog_mono = now_mono
+                last_prog_iso = utc_now_iso()
+                if self.consecutive_failures != 0 or self.piece_mismatch_streak != 0:
+                    self.consecutive_failures = 0
+                    self.piece_mismatch_streak = 0
             tstate = _read_json_safe(self.root / "partial" / f"{torrent['name']}.torrent_state.json", {})
             phase = tstate.get("status")
-            st = STATE_VERIFYING if phase == "verifying" else STATE_DOWNLOADING
+            is_verifying = phase == "verifying" or cur_pieces >= int(torrent["total_pieces"])
+            is_rechecking = (" recheck " in f" {ext_cmd} ")
+            if is_verifying:
+                last_prog_mono = now_mono
+                st = STATE_VERIFYING
+            elif is_rechecking:
+                last_prog_mono = now_mono
+                st = STATE_RECHECKING
+            elif phase == "retry":
+                st = STATE_RETRYING
+            else:
+                st = STATE_DOWNLOADING
             self._persist_state(
                 status=st,
                 torrent=torrent,
                 downloader_pid=ext_pid,
                 downloader_create_time=ext_ct,
-                downloader_mode="external",
-                last_error=None,
-                last_progress_at=utc_now_iso() if cur_pieces > last_pieces else None,
+                downloader_mode="recheck" if is_rechecking else "external",
+                last_error=tstate.get("last_error"),
+                last_progress_at=last_prog_iso if progressed else None,
             )
+            if (
+                not is_verifying
+                and not is_rechecking
+                and ext_pid
+                and is_process_alive(ext_pid, ext_ct)
+                and (now_mono - last_prog_mono) >= self.stall_seconds
+            ):
+                self._log(
+                    "warning",
+                    f"Confirmed stall on adopted downloader pid={ext_pid} after {now_mono - last_prog_mono:.1f}s "
+                    f"(pieces={cur_pieces}/{torrent['total_pieces']}, phase={phase}); initiating cooperative shutdown",
+                )
+                self.stall_restart_count += 1
+                self._persist_state(
+                    status=STATE_RETRYING,
+                    torrent=torrent,
+                    downloader_pid=ext_pid,
+                    downloader_create_time=ext_ct,
+                    stall_stop_active=True,
+                    last_error="Adopted downloader stalled; initiating cooperative shutdown",
+                )
+                with contextlib.suppress(OSError):
+                    self.downloader_stop_path.touch()
+                deadline = self.now_mono_fn() + self.stop_timeout
+                while is_process_alive(ext_pid, ext_ct) and self.now_mono_fn() < deadline:
+                    self.sleep_fn(0.5)
+                if is_process_alive(ext_pid, ext_ct):
+                    terminate_verified_process(ext_pid, ext_ct, "download_torrent.py", self.root)
+                lock_deadline = self.now_mono_fn() + 10.0
+                while is_lock_held(self.writer_lock_path) and self.now_mono_fn() < lock_deadline:
+                    self.sleep_fn(0.25)
+                if not self.stop_marker_path.exists():
+                    with contextlib.suppress(OSError):
+                        self.downloader_stop_path.unlink(missing_ok=True)
+                self.consecutive_failures += 1
+                self.supervisor_retry_count += 1
+                delay = compute_retry_delay(self.consecutive_failures, jitter_fraction=self.jitter_fraction)
+                next_iso = (
+                    datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=delay)
+                ).isoformat()
+                self._persist_state(
+                    status=STATE_RETRYING,
+                    torrent=torrent,
+                    stall_stop_active=False,
+                    last_error=f"Stalled adopted transfer recovered; restarting in {delay:.1f}s",
+                    next_retry_at=next_iso,
+                    refresh_task=True,
+                )
+                self._sleep_interruptible(delay)
+                return "stalled"
             if self._sleep_interruptible(self.poll_seconds):
                 if self._check_user_stop_intent(torrent):
                     return "user_paused"
                 return "shutdown"
-            if ext_pid and not is_process_alive(ext_pid, ext_ct):
+            if not ext_pid or not is_process_alive(ext_pid, ext_ct):
                 procs = discover_matching_python_processes("download_torrent.py", self.root)
                 ext = procs[0] if procs else None
                 ext_pid = ext["pid"] if ext else None
                 ext_ct = ext["create_time"] if ext else None
-            _ = last_prog_mono
+                ext_cmd = str((ext or {}).get("command_line") or "").lower()
         return "released"
 
     def _current_verified_pieces(self, filename: str) -> int:
@@ -1663,11 +1939,103 @@ class DownloadSupervisor:
             "needs_recheck": False,
         }
 
+    def _terminate_subprocess(self, proc: subprocess.Popen, *, kill_tree: bool = False) -> None:
+        if proc.poll() is not None:
+            return
+        with contextlib.suppress(OSError):
+            proc.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=6.0)
+        if proc.poll() is None and kill_tree and os.name == "nt":
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=10.0,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                )
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5.0)
+
+    def _run_interruptible_command(
+        self,
+        cmd: list[str],
+        *,
+        torrent: dict,
+        env: dict | None = None,
+        timeout: float = 3600.0,
+        log_path: Path | None = None,
+        kill_tree: bool = False,
+    ) -> tuple[str, int | None, str]:
+        """Run a subprocess while polling user stop intent and heartbeating STATE_VERIFYING."""
+        creationflags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else 0
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        capture_path = log_path
+        remove_capture = False
+        if capture_path is None:
+            capture_path = self.logs_dir / f".post_cmd_{os.getpid()}_{time.time_ns()}.log"
+            remove_capture = True
+        try:
+            with capture_path.open("a" if log_path is not None else "w", encoding="utf-8") as flog:
+                if log_path is not None:
+                    flog.write(f"\n=== {Path(cmd[2]).name if len(cmd) > 2 else cmd[0]} start {utc_now_iso()} ===\n")
+                    flog.flush()
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(REPO_ROOT),
+                    env=env,
+                    stdout=flog,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=creationflags,
+                )
+                proc_ct = get_process_create_time(proc.pid)
+                started_iso = utc_now_iso()
+                deadline = self.now_mono_fn() + float(timeout)
+                last_hb = 0.0
+                while proc.poll() is None:
+                    if self._is_user_stop_pending():
+                        self._terminate_subprocess(proc, kill_tree=kill_tree)
+                        return "stopped", proc.returncode, ""
+                    now_mono = self.now_mono_fn()
+                    if now_mono >= deadline:
+                        self._terminate_subprocess(proc, kill_tree=kill_tree)
+                        return "timeout", proc.returncode, f"Timed out after {timeout:.0f}s"
+                    if (now_mono - last_hb) >= min(self.poll_seconds, 15.0):
+                        last_hb = now_mono
+                        self._persist_state(
+                            status=STATE_VERIFYING,
+                            torrent=torrent,
+                            downloader_pid=proc.pid,
+                            downloader_create_time=proc_ct,
+                            downloader_started_at=started_iso,
+                            downloader_mode="post_download",
+                        )
+                    self.sleep_fn(min(1.0, self.poll_seconds))
+                rc = proc.returncode
+            out_txt = ""
+            if remove_capture and capture_path.is_file():
+                out_txt = capture_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
+            return ("ok" if rc == 0 else "failed"), rc, out_txt
+        finally:
+            if remove_capture:
+                with contextlib.suppress(OSError):
+                    capture_path.unlink(missing_ok=True)
+
     def run_post_download_pipeline(self, torrent: dict) -> bool:
         filename = torrent["name"]
         final_path = self.root / "completed" / filename
         if not final_path.is_file() or final_path.stat().st_size != int(torrent["length"]):
             raise RuntimeError(f"Completed archive missing or wrong size at {final_path}")
+
+        if self._check_user_stop_intent(torrent) or self._shutdown_requested:
+            self._log("info", "User stop or shutdown pending before post-download pipeline; staying USER_PAUSED")
+            return False
 
         post = self.state.get("post_download") if isinstance(self.state.get("post_download"), dict) else {}
         post = dict(post)
@@ -1675,6 +2043,40 @@ class DownloadSupervisor:
         def _save_post():
             self.state["post_download"] = post
             self._persist_state(status=STATE_VERIFYING, torrent=torrent, refresh_task=True)
+
+        def _handle_stop_during_post(step_key: str | None = None) -> bool:
+            if not self._is_user_stop_pending():
+                return False
+            if step_key == "audit":
+                post["audit_status"] = "paused"
+            elif step_key == "inventory":
+                post["inventory_status"] = "paused"
+            post["last_error"] = None
+            self.state["post_download"] = post
+            if not self._check_user_stop_intent(torrent):
+                self._persist_state(
+                    status=STATE_VERIFYING,
+                    torrent=torrent,
+                    last_error=None,
+                    refresh_task=True,
+                )
+            self._log("info", "Post-download pipeline paused cooperatively on user stop or shutdown")
+            return True
+
+        def _fail_post_block(blocker_kind: str, msg: str) -> bool:
+            post["last_error"] = msg
+            self.state["post_download"] = post
+            self._disable_scheduler_on_permanent_block()
+            self._persist_state(
+                status=STATE_BLOCKED,
+                torrent=torrent,
+                blocker_kind=blocker_kind,
+                blocker_reason=msg,
+                blocker_recoverable=False,
+                last_error=msg,
+                refresh_task=True,
+            )
+            return False
 
         # 1. Verify promoted archive (exact size, MD5, SHA-256, safe tar structure, all 70,524 torrent pieces)
         if not post.get("download_verified"):
@@ -1695,33 +2097,25 @@ class DownloadSupervisor:
                 "--expected-info-hash",
                 self.expected_info_hash,
             ]
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            res_v = subprocess.run(
-                cmd_verify,
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                timeout=3600,
-                stdin=subprocess.DEVNULL,
-                creationflags=creationflags,
+            outcome, rc_v, out_v = self._run_interruptible_command(
+                cmd_verify, torrent=torrent, timeout=3600.0
             )
-            if res_v.returncode != 0:
-                err = (res_v.stdout + "\n" + res_v.stderr).strip()[:400]
-                post["download_verified"] = False
-                post["last_error"] = f"Archive verification failed: {err}"
-                self.state["post_download"] = post
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    torrent=torrent,
-                    blocker_kind="post_download_verify_failed",
-                    blocker_reason=post["last_error"],
-                    last_error=post["last_error"],
-                )
+            if outcome == "stopped":
+                _handle_stop_during_post()
                 return False
+            if outcome != "ok":
+                post["download_verified"] = False
+                return _fail_post_block(
+                    "post_download_verify_failed",
+                    f"Archive verification failed (outcome={outcome}, rc={rc_v}): {out_v}",
+                )
             manifest = _read_json_safe(self.manifest_path, {})
             post["download_verified"] = True
             post["verified_sha256"] = (manifest.get(filename) or {}).get("verified_sha256")
             _save_post()
+
+        if _handle_stop_during_post():
+            return False
 
         if self.skip_post_download:
             post["audit_status"] = post.get("audit_status", "skipped")
@@ -1735,16 +2129,7 @@ class DownloadSupervisor:
             self._log("info", "Post-download step 2/3: running full audit_imagenet.py")
             if not self.validation_xml.is_file():
                 post["audit_status"] = "failed"
-                post["last_error"] = f"Missing validation XML archive: {self.validation_xml}"
-                self.state["post_download"] = post
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    torrent=torrent,
-                    blocker_kind="missing_validation_xml",
-                    blocker_reason=post["last_error"],
-                    last_error=post["last_error"],
-                )
-                return False
+                return _fail_post_block("missing_validation_xml", f"Missing validation XML archive: {self.validation_xml}")
             post["audit_status"] = "running"
             post["last_error"] = None
             _save_post()
@@ -1768,51 +2153,34 @@ class DownloadSupervisor:
                 "--validation-xml",
                 str(self.validation_xml),
             ]
-            self.logs_dir.mkdir(parents=True, exist_ok=True)
             audit_log = self.logs_dir / "post_download_audit.log"
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            with audit_log.open("a", encoding="utf-8") as flog:
-                flog.write(f"\n=== audit_imagenet.py start {utc_now_iso()} ===\n")
-                res_a = subprocess.run(
-                    cmd_audit,
-                    cwd=str(REPO_ROOT),
-                    env=env,
-                    stdout=flog,
-                    stderr=subprocess.STDOUT,
-                    timeout=14400,
-                    stdin=subprocess.DEVNULL,
-                    creationflags=creationflags,
-                )
-            if res_a.returncode != 0:
-                post["audit_status"] = "failed"
-                post["last_error"] = f"audit_imagenet.py exited rc={res_a.returncode} (see {audit_log})"
-                self.state["post_download"] = post
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    torrent=torrent,
-                    blocker_kind="audit_failed",
-                    blocker_reason=post["last_error"],
-                    last_error=post["last_error"],
-                )
+            outcome, rc_a, out_a = self._run_interruptible_command(
+                cmd_audit, torrent=torrent, env=env, timeout=14400.0, log_path=audit_log, kill_tree=True
+            )
+            if outcome == "stopped":
+                _handle_stop_during_post("audit")
                 return False
+            if outcome != "ok":
+                post["audit_status"] = "failed"
+                return _fail_post_block(
+                    "audit_failed",
+                    f"audit_imagenet.py failed (outcome={outcome}, rc={rc_a}, see {audit_log}) {out_a}",
+                )
 
             summary_path = self.audit_output / "summary.json"
             summary = _read_json_safe(summary_path, {})
             audit_errors = validate_full_audit_summary(summary)
             if audit_errors:
                 post["audit_status"] = "failed"
-                post["last_error"] = "Full audit validation failed: " + "; ".join(audit_errors)
-                self.state["post_download"] = post
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    torrent=torrent,
-                    blocker_kind="audit_validation_failed",
-                    blocker_reason=post["last_error"],
-                    last_error=post["last_error"],
+                return _fail_post_block(
+                    "audit_validation_failed",
+                    "Full audit validation failed: " + "; ".join(audit_errors),
                 )
-                return False
             post["audit_status"] = "complete"
             _save_post()
+
+        if _handle_stop_during_post():
+            return False
 
         # 3. Canonical external config (D:/osr.yaml) + inventory_inputs.py --finalize (without approval receipt)
         if post.get("inventory_status") != "finalized":
@@ -1832,15 +2200,9 @@ class DownloadSupervisor:
                 )
             except Exception as exc:
                 post["inventory_status"] = "failed"
-                post["last_error"] = str(exc)
-                self.state["post_download"] = post
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    torrent=torrent,
-                    blocker_kind="external_config_failed",
-                    blocker_reason=post["last_error"],
-                    last_error=post["last_error"],
-                )
+                return _fail_post_block("external_config_failed", str(exc))
+
+            if _handle_stop_during_post("inventory"):
                 return False
 
             cmd_inv = [
@@ -1851,43 +2213,26 @@ class DownloadSupervisor:
                 str(self.external_config),
                 "--finalize",
             ]
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
-            res_inv = subprocess.run(
-                cmd_inv,
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                timeout=3600,
-                stdin=subprocess.DEVNULL,
-                creationflags=creationflags,
+            outcome, rc_inv, out_inv = self._run_interruptible_command(
+                cmd_inv, torrent=torrent, timeout=3600.0
             )
-            if res_inv.returncode != 0:
-                err = (res_inv.stdout + "\n" + res_inv.stderr).strip()[:400]
-                post["inventory_status"] = "failed"
-                post["last_error"] = f"inventory_inputs.py --finalize failed: {err}"
-                self.state["post_download"] = post
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    torrent=torrent,
-                    blocker_kind="inventory_finalize_failed",
-                    blocker_reason=post["last_error"],
-                    last_error=post["last_error"],
-                )
+            if outcome == "stopped":
+                _handle_stop_during_post("inventory")
                 return False
+            if outcome != "ok":
+                post["inventory_status"] = "failed"
+                return _fail_post_block(
+                    "inventory_finalize_failed",
+                    f"inventory_inputs.py --finalize failed (outcome={outcome}, rc={rc_inv}): {out_inv}",
+                )
 
             verified_path = self.root.parent / "inventory" / "verified.json"
             if not verified_path.is_file():
                 post["inventory_status"] = "failed"
-                post["last_error"] = f"Expected finalized inventory missing: {verified_path}"
-                self.state["post_download"] = post
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    torrent=torrent,
-                    blocker_kind="inventory_missing",
-                    blocker_reason=post["last_error"],
-                    last_error=post["last_error"],
+                return _fail_post_block(
+                    "inventory_missing",
+                    f"Expected finalized inventory missing: {verified_path}",
                 )
-                return False
             post["inventory_status"] = "finalized"
             post["verified_inventory_path"] = str(verified_path)
 
@@ -1907,6 +2252,9 @@ class DownloadSupervisor:
             )
             _save_post()
 
+        if _handle_stop_during_post():
+            return False
+
         self.state["post_download"] = post
         self._persist_state(
             status=STATE_COMPLETE,
@@ -1914,6 +2262,7 @@ class DownloadSupervisor:
             last_error=None,
             blocker_kind=None,
             blocker_reason=None,
+            blocker_recoverable=None,
             next_retry_at=None,
             refresh_task=True,
         )
@@ -1921,40 +2270,87 @@ class DownloadSupervisor:
         return True
 
     def run_forever(self) -> int:
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.logs_dir.mkdir(parents=True, exist_ok=True)
-        self.logger = setup_logger(self.log_path)
         lock_handle = None
         prev_handlers: list[tuple[int, object]] = []
+        if threading.current_thread() is threading.main_thread():
+            def _on_sig(_signum, _frame):
+                self._shutdown_requested = True
+            for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+                sig_obj = getattr(signal, sig_name, None)
+                if sig_obj is not None:
+                    with contextlib.suppress(ValueError, OSError):
+                        prev_handlers.append((sig_obj, signal.signal(sig_obj, _on_sig)))
         try:
+            startup_wait_cycles = 0
+            while True:
+                acc_ok, acc_msg = self._is_storage_accessible()
+                if acc_ok:
+                    break
+                if self.max_cycles is not None and startup_wait_cycles >= self.max_cycles:
+                    print(f"[ERROR] {acc_msg}; reached max_cycles={self.max_cycles}", file=sys.stderr, flush=True)
+                    return 0
+                startup_wait_cycles += 1
+                print(f"[WARNING] {acc_msg}; rechecking in 60s without unsafe writes", file=sys.stderr, flush=True)
+                self.state["status"] = STATE_BLOCKED
+                self.state["blocker_kind"] = "drive_inaccessible"
+                self.state["blocker_reason"] = acc_msg
+                self.state["blocker_recoverable"] = True
+                self.state["last_error"] = acc_msg
+                if self._shutdown_requested:
+                    return 0
+                wait_end = self.now_mono_fn() + 60.0
+                while self.now_mono_fn() < wait_end and not self._shutdown_requested:
+                    self.sleep_fn(min(1.0, max(0.05, wait_end - self.now_mono_fn())))
+                if self._shutdown_requested:
+                    return 0
+
+            self.root.mkdir(parents=True, exist_ok=True)
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            self.logger = setup_logger(self.log_path)
+
             lock_handle = _acquire_nonblocking_lock(self.supervisor_lock_path)
             if lock_handle is None:
                 self._log("info", "Another supervisor already owns supervisor.lock; exiting idempotently")
                 return 0
 
-            if threading.current_thread() is threading.main_thread():
-                def _on_sig(_signum, _frame):
-                    self._shutdown_requested = True
-                for sig_name in ("SIGINT", "SIGTERM", "SIGBREAK"):
-                    sig_obj = getattr(signal, sig_name, None)
-                    if sig_obj is not None:
-                        with contextlib.suppress(ValueError, OSError):
-                            prev_handlers.append((sig_obj, signal.signal(sig_obj, _on_sig)))
+            # Reload state after lock acquisition in case storage just became accessible
+            reloaded = _read_json_safe(self.state_path, {})
+            if isinstance(reloaded, dict) and reloaded:
+                self.state = reloaded
+                self.consecutive_failures = int(self.state.get("consecutive_failures", 0))
+                self.supervisor_retry_count = int(self.state.get("supervisor_retry_count", 0))
+                self.stall_restart_count = int(self.state.get("stall_restart_count", 0))
+                self.piece_mismatch_streak = int(self.state.get("piece_mismatch_streak", 0))
 
             self._log("info", f"Supervisor started pid={self.pid} root={self.root}")
-            try:
-                torrent, entry, approved_urls = self._validate_config_and_torrent()
-            except Exception as exc:
-                msg = str(exc) if isinstance(exc, download_torrent.Unsafe) else f"{type(exc).__name__}: {exc}"
-                self._log("error", f"Configuration validation blocked supervisor: {msg}")
-                self._persist_state(
-                    status=STATE_BLOCKED,
-                    blocker_kind="invalid_configuration",
-                    blocker_reason=msg,
-                    last_error=msg,
-                    refresh_task=True,
-                )
-                return 2
+
+            # Validate config/torrent, waiting safely if drive disappears mid-startup
+            while True:
+                try:
+                    torrent, entry, approved_urls = self._validate_config_and_torrent()
+                    break
+                except Exception as exc:
+                    acc_ok, acc_msg = self._is_storage_accessible()
+                    if not acc_ok:
+                        print(f"[WARNING] {acc_msg}; rechecking in 60s", file=sys.stderr, flush=True)
+                        if self._shutdown_requested:
+                            return 0
+                        wait_end = self.now_mono_fn() + 60.0
+                        while self.now_mono_fn() < wait_end and not self._shutdown_requested:
+                            self.sleep_fn(min(1.0, max(0.05, wait_end - self.now_mono_fn())))
+                        continue
+                    msg = str(exc) if isinstance(exc, download_torrent.Unsafe) else f"{type(exc).__name__}: {exc}"
+                    self._log("error", f"Configuration validation blocked supervisor: {msg}")
+                    self._disable_scheduler_on_permanent_block()
+                    self._persist_state(
+                        status=STATE_BLOCKED,
+                        blocker_kind="invalid_configuration",
+                        blocker_reason=msg,
+                        blocker_recoverable=False,
+                        last_error=msg,
+                        refresh_task=True,
+                    )
+                    return 2
 
             filename = torrent["name"]
             tpart_path = self.root / "partial" / f"{filename}.torrent.part"
@@ -1965,7 +2361,31 @@ class DownloadSupervisor:
                 self._log("info", "Persistent user stop marker active; exiting cleanly in USER_PAUSED state")
                 return 0
 
-            # Initialize speed tracker baseline at current verified bytes
+            # Never auto-retry a persisted permanent blocker under Task Scheduler until explicit resume
+            if (
+                self.use_scheduler
+                and self.state.get("status") == STATE_BLOCKED
+                and self.state.get("blocker_kind") not in STORAGE_RECOVERABLE_BLOCKERS
+                and self.state.get("blocker_recoverable") is False
+            ):
+                self._log(
+                    "warning",
+                    f"Permanent blocker still active ({self.state.get('blocker_kind')}: {self.state.get('blocker_reason')}); "
+                    "waiting for researcher resolution and explicit resume",
+                )
+                self._disable_scheduler_on_permanent_block()
+                self._persist_state(
+                    status=STATE_BLOCKED,
+                    torrent=torrent,
+                    blocker_kind=self.state.get("blocker_kind"),
+                    blocker_reason=self.state.get("blocker_reason"),
+                    blocker_recoverable=False,
+                    last_error=self.state.get("last_error"),
+                    refresh_task=True,
+                )
+                return 0
+
+            # Initialize speed tracker baseline and refresh task metadata on startup
             self.speed_tracker.reset(self.now_mono_fn(), self._current_verified_bytes(filename))
 
             cycles = 0
@@ -1986,6 +2406,8 @@ class DownloadSupervisor:
                 if is_complete:
                     self._log("info", "Training archive complete on disk; checking post-download pipeline")
                     ok = self.run_post_download_pipeline(torrent)
+                    if self._check_user_stop_intent(torrent) or self._shutdown_requested:
+                        return 0
                     return 0 if ok else 2
 
                 # Check storage availability and capacity
@@ -1998,12 +2420,24 @@ class DownloadSupervisor:
                     disk_usage_fn=self.disk_usage_fn,
                 )
                 if not disk_ok:
+                    if disk_kind == "drive_inaccessible":
+                        print(f"[WARNING] {disk_msg}; rechecking in 60s without unsafe writes", file=sys.stderr, flush=True)
+                        self.state["status"] = STATE_BLOCKED
+                        self.state["blocker_kind"] = disk_kind
+                        self.state["blocker_reason"] = disk_msg
+                        self.state["blocker_recoverable"] = True
+                        self.state["last_error"] = disk_msg
+                        wait_end = self.now_mono_fn() + 60.0
+                        while self.now_mono_fn() < wait_end and not self._shutdown_requested:
+                            self.sleep_fn(min(1.0, max(0.05, wait_end - self.now_mono_fn())))
+                        continue
                     self._log("error", disk_msg or "Storage unavailable")
                     self._persist_state(
                         status=STATE_BLOCKED,
                         torrent=torrent,
                         blocker_kind=disk_kind,
                         blocker_reason=disk_msg,
+                        blocker_recoverable=True,
                         last_error=disk_msg,
                         refresh_task=True,
                     )
@@ -2029,11 +2463,13 @@ class DownloadSupervisor:
                 )
                 if fatal_msg:
                     self._log("error", fatal_msg)
+                    self._disable_scheduler_on_permanent_block()
                     self._persist_state(
                         status=STATE_BLOCKED,
                         torrent=torrent,
                         blocker_kind="missing_partial",
                         blocker_reason=fatal_msg,
+                        blocker_recoverable=False,
                         last_error=fatal_msg,
                         refresh_task=True,
                     )
@@ -2041,9 +2477,31 @@ class DownloadSupervisor:
 
                 if self.force_recheck or needs_recheck:
                     self.force_recheck = False
-                    self._run_recheck(torrent)
+                    ok_recheck = self._run_recheck(torrent)
+                    if self._shutdown_requested:
+                        return 0
                     if self._check_user_stop_intent(torrent):
                         return 0
+                    if not ok_recheck:
+                        self.consecutive_failures += 1
+                        self.supervisor_retry_count += 1
+                        delay = compute_retry_delay(
+                            self.consecutive_failures,
+                            jitter_fraction=self.jitter_fraction,
+                        )
+                        next_iso = (
+                            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=delay)
+                        ).isoformat()
+                        self._log("warning", f"download_torrent.py recheck failed; retrying in {delay:.1f}s")
+                        self._persist_state(
+                            status=STATE_RETRYING,
+                            torrent=torrent,
+                            last_error="download_torrent.py recheck failed",
+                            next_retry_at=next_iso,
+                            refresh_task=True,
+                        )
+                        self._sleep_interruptible(delay)
+                        continue
 
                 # Clear stale stall stop marker only if we own it (not user stop)
                 if self.downloader_stop_path.exists() and self.state.get("stall_stop_active") and not self.stop_marker_path.exists():
@@ -2080,14 +2538,36 @@ class DownloadSupervisor:
                         )
                         self._sleep_interruptible(delay)
                         continue
+                    if probe.get("kind") == "transient":
+                        self.consecutive_failures += 1
+                        delay = compute_retry_delay(
+                            self.consecutive_failures,
+                            retry_after_seconds=probe.get("retry_after"),
+                            jitter_fraction=self.jitter_fraction,
+                        )
+                        next_iso = (
+                            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=delay)
+                        ).isoformat()
+                        self._log("info", f"Endpoint still returning transient error ({probe.get('reason')}); retrying in {delay:.1f}s")
+                        self._persist_state(
+                            status=STATE_RETRYING,
+                            torrent=torrent,
+                            last_error=str(probe.get("reason") or "Transient endpoint error"),
+                            next_retry_at=next_iso,
+                            refresh_task=True,
+                        )
+                        self._sleep_interruptible(delay)
+                        continue
                     if probe.get("kind") == "permanent_block":
                         err_msg = str(probe.get("reason") or "Permanent block detected on recovery probe")
                         self._log("error", f"Permanent blocker detected after network recovery: {err_msg}")
+                        self._disable_scheduler_on_permanent_block()
                         self._persist_state(
                             status=STATE_BLOCKED,
                             torrent=torrent,
                             blocker_kind="remote_identity_or_auth",
                             blocker_reason=err_msg,
+                            blocker_recoverable=False,
                             last_error=err_msg,
                             refresh_task=True,
                         )
@@ -2141,6 +2621,7 @@ class DownloadSupervisor:
                         creationflags=creationflags,
                     )
                     proc_ct = get_process_create_time(proc.pid)
+                    first_loop = True
                     while proc.poll() is None:
                         if self._shutdown_requested:
                             self._stop_owned_process_safely(proc, proc_ct, torrent, for_stall=False)
@@ -2188,7 +2669,9 @@ class DownloadSupervisor:
                             last_progress_at=last_progress_iso,
                             downloader_out_log=out_log,
                             downloader_err_log=err_log,
+                            refresh_task=first_loop,
                         )
+                        first_loop = False
 
                         if not is_verifying and (now_mono - last_progress_mono) >= self.stall_seconds:
                             self._log(
@@ -2225,6 +2708,8 @@ class DownloadSupervisor:
                 if is_complete:
                     self._log("info", "Downloader completed and promoted archive; starting post-download verification")
                     ok = self.run_post_download_pipeline(torrent)
+                    if self._check_user_stop_intent(torrent) or self._shutdown_requested:
+                        return 0
                     return 0 if ok else 2
 
                 # Zero exit code without completion & without user stop is NOT treated as success
@@ -2261,11 +2746,13 @@ class DownloadSupervisor:
                 )
                 if cls["state"] == STATE_BLOCKED and not cls["recoverable"]:
                     self._log("error", f"Permanent blocker detected: {cls['error']}")
+                    self._disable_scheduler_on_permanent_block()
                     self._persist_state(
                         status=STATE_BLOCKED,
                         torrent=torrent,
                         blocker_kind=cls["blocker_kind"],
                         blocker_reason=cls["error"],
+                        blocker_recoverable=False,
                         last_error=cls["error"],
                         next_retry_at=None,
                         last_progress_at=last_progress_iso,
@@ -2276,6 +2763,17 @@ class DownloadSupervisor:
                     return 2
 
                 if cls["state"] == STATE_BLOCKED and cls["recoverable"]:
+                    if cls["blocker_kind"] == "drive_inaccessible":
+                        print(f"[WARNING] {cls['error']}; rechecking in 60s without unsafe writes", file=sys.stderr, flush=True)
+                        self.state["status"] = STATE_BLOCKED
+                        self.state["blocker_kind"] = cls["blocker_kind"]
+                        self.state["blocker_reason"] = cls["error"]
+                        self.state["blocker_recoverable"] = True
+                        self.state["last_error"] = cls["error"]
+                        wait_end = self.now_mono_fn() + 60.0
+                        while self.now_mono_fn() < wait_end and not self._shutdown_requested:
+                            self.sleep_fn(min(1.0, max(0.05, wait_end - self.now_mono_fn())))
+                        continue
                     self._log("warning", f"Temporary storage blocker: {cls['error']}; rechecking in 60s")
                     next_iso = (
                         datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)
@@ -2285,6 +2783,7 @@ class DownloadSupervisor:
                         torrent=torrent,
                         blocker_kind=cls["blocker_kind"],
                         blocker_reason=cls["error"],
+                        blocker_recoverable=True,
                         last_error=cls["error"],
                         next_retry_at=next_iso,
                         last_progress_at=last_progress_iso,
@@ -2319,6 +2818,7 @@ class DownloadSupervisor:
                     last_error=cls["error"],
                     blocker_kind=None,
                     blocker_reason=None,
+                    blocker_recoverable=None,
                     next_retry_at=next_iso,
                     last_progress_at=last_progress_iso,
                     downloader_out_log=out_log,
@@ -2619,6 +3119,7 @@ def _cmd_stop(args) -> int:
         if isinstance(cur, dict):
             cur["status"] = STATE_USER_PAUSED
             cur["stop_requested"] = True
+            cur["stall_stop_active"] = False
             cur["writer_lock_held"] = st["writer_lock_held"]
             cur["scheduled_task"] = st["scheduled_task"]
             cur["last_error"] = None
@@ -2640,6 +3141,21 @@ def _cmd_resume(args) -> int:
     dl_stop = root / DOWNLOADER_STOP_NAME
     stop_marker.unlink(missing_ok=True)
     dl_stop.unlink(missing_ok=True)
+
+    state_path = root / SUPERVISOR_STATE_NAME
+    cur_state = _read_json_safe(state_path, {})
+    if isinstance(cur_state, dict) and cur_state:
+        if cur_state.get("status") in (STATE_BLOCKED, STATE_USER_PAUSED):
+            cur_state["status"] = STATE_RETRYING
+        cur_state["stop_requested"] = False
+        cur_state["stall_stop_active"] = False
+        cur_state["blocker_kind"] = None
+        cur_state["blocker_reason"] = None
+        cur_state["blocker_recoverable"] = None
+        cur_state["last_error"] = None
+        cur_state["piece_mismatch_streak"] = 0
+        cur_state["consecutive_failures"] = 0
+        _save_json_atomic(state_path, cur_state)
 
     python_exe = resolve_python_exe(args.python)
     inv_python = resolve_inventory_python_exe(args.inventory_python, fallback=python_exe)
@@ -2669,7 +3185,7 @@ def _cmd_resume(args) -> int:
     if fatal_msg:
         print(f"ERROR: {fatal_msg}", file=sys.stderr)
         return 2
-    if args.recheck or needs_recheck:
+    if (args.recheck or needs_recheck) and not is_lock_held(root / "writer.lock"):
         ok_recheck = sup._run_recheck(torrent)
         if not ok_recheck:
             print("ERROR: Recheck failed", file=sys.stderr)
@@ -2682,7 +3198,7 @@ def _cmd_resume(args) -> int:
             if not ok_st:
                 print(f"WARNING: Unable to start scheduled task {args.task_name}: {msg_st}", file=sys.stderr)
             else:
-                deadline = time.monotonic() + 5.0
+                deadline = time.monotonic() + 10.0
                 while time.monotonic() < deadline:
                     if is_lock_held(root / SUPERVISOR_LOCK_NAME) and is_lock_held(root / "writer.lock"):
                         break
@@ -2716,6 +3232,20 @@ def _cmd_start(args) -> int:
         )
         return 2
 
+    cur_state = _read_json_safe(root / SUPERVISOR_STATE_NAME, {})
+    if (
+        isinstance(cur_state, dict)
+        and cur_state.get("status") == STATE_BLOCKED
+        and cur_state.get("blocker_kind") not in STORAGE_RECOVERABLE_BLOCKERS
+        and cur_state.get("blocker_recoverable") is False
+    ):
+        print(
+            f"Supervisor is BLOCKED ({cur_state.get('blocker_kind')}: {cur_state.get('blocker_reason')}). "
+            "Resolve the issue and run 'resume'.",
+            file=sys.stderr,
+        )
+        return 2
+
     if is_lock_held(root / SUPERVISOR_LOCK_NAME):
         st = collect_live_status(
             root=root,
@@ -2740,7 +3270,7 @@ def _cmd_start(args) -> int:
         if not ok:
             print(f"Failed to start scheduled task {args.task_name}: {msg}", file=sys.stderr)
             return 1
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if is_lock_held(root / SUPERVISOR_LOCK_NAME) and is_lock_held(root / "writer.lock"):
                 break
@@ -2832,7 +3362,7 @@ def _cmd_verify(args) -> int:
     ok = (
         report["config_valid"]
         and report["storage_ready"]
-        and (report["checkpoint_consistent"] or is_complete)
+        and (report["checkpoint_consistent"] or is_complete or (bool(getattr(args, "allow_recheck", False)) and fatal_msg is None))
         and (not is_complete or report.get("completed_archive_verified", False))
     )
     return 0 if ok else 1
@@ -2886,11 +3416,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--task-name", type=str, default=DEFAULT_TASK_NAME)
     parser.add_argument("--poll-seconds", type=float, default=30.0)
     parser.add_argument("--stall-seconds", type=float, default=600.0)
-    parser.add_argument("--stop-timeout", type=float, default=45.0)
+    parser.add_argument("--stop-timeout", type=float, default=60.0)
     parser.add_argument("--downloader-retries", type=int, default=2)
     parser.add_argument("--batch-pieces", type=int, default=32)
     parser.add_argument("--min-free-margin-bytes", type=int, default=256 * 1024 * 1024)
     parser.add_argument("--recheck", action="store_true")
+    parser.add_argument("--allow-recheck", action="store_true")
     parser.add_argument("--skip-post-download", action="store_true")
     parser.add_argument("--no-scheduler", action="store_true")
     parser.add_argument("--no-launch", action="store_true")
@@ -2956,9 +3487,23 @@ def main(argv: list[str] | None = None) -> int:
         sup.root.mkdir(parents=True, exist_ok=True)
         sup.logs_dir.mkdir(parents=True, exist_ok=True)
         sup.logger = setup_logger(sup.log_path)
-        torrent, _entry, _urls = sup._validate_config_and_torrent()
-        ok = sup.run_post_download_pipeline(torrent)
-        return 0 if ok else 2
+        lock_handle = None
+        try:
+            lock_handle = _acquire_nonblocking_lock(sup.supervisor_lock_path)
+            if lock_handle is None:
+                sup._log("info", "Another supervisor owns supervisor.lock; skipping duplicate post-check")
+                return 0
+            torrent, _entry, _urls = sup._validate_config_and_torrent()
+            if sup._check_user_stop_intent(torrent):
+                return 0
+            ok = sup.run_post_download_pipeline(torrent)
+            if sup._check_user_stop_intent(torrent) or sup._shutdown_requested:
+                return 0
+            return 0 if ok else 2
+        finally:
+            _release_lock(lock_handle)
+            close_logger(sup.logger)
+            sup.logger = None
     return sup.run_forever()
 
 

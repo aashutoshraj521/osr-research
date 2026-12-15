@@ -56,7 +56,9 @@ The supervisor wraps the existing `scripts/download_torrent.py` workflow (`confi
 
 - Polls every `30s` (`--poll-seconds`).
 - Triggers stall recovery after `600s` (`--stall-seconds`) without verified piece progress **only** while actively downloading (`DOWNLOADING` / `RETRYING` / checking), explicitly exempting `VERIFYING`, `RECHECKING`, `WAITING_FOR_NETWORK`, `USER_PAUSED`, `BLOCKED`, and `COMPLETE`.
-- Attempts cooperative `STOP` sentinel shutdown first (`--stop-timeout 45s`). Terminates **only** the verified owned downloader process (`pid` + Windows `GetProcessTimes` creation timestamp + command-line match) if cooperative shutdown times out. Never kills unrelated Python processes and never deletes an actively held `writer.lock`.
+- Attempts cooperative `STOP` sentinel shutdown first (`--stop-timeout 60s`). Terminates **only** the verified owned downloader process (`pid` + Windows `GetProcessTimes` creation timestamp + resolved `--root` + command-line script match) if cooperative shutdown times out. Never kills unrelated Python processes and never deletes an actively held `writer.lock`.
+- **Automatic permanent-block safety**: Permanent blockers (`BLOCKED` with `blocker_recoverable: false`, including `401`/`403`/`416`, changed remote identity, info-hash/persistent checksum mismatch, invalid config, or post-download audit/inventory gate failures) disable `OSR-ImageNet-Download-Supervisor` and block relaunches (`start` exits `2`) until resolved and explicitly cleared with `resume`.
+- **Post-promotion crash & stop-preemption safety**: If `download_torrent.py` crashed after promoting `completed/ILSVRC2012_img_train.tar` before flushing `download_manifest.json`, `start`/`recheck` validate the completed archive and finish promotion without redownloading; active `SUPERVISOR_STOP` / `STOP` preempts post-download `verify` / `audit_imagenet.py` / `inventory_inputs.py --finalize` cleanly into `USER_PAUSED` without writing `COMPLETE`.
 
 ---
 

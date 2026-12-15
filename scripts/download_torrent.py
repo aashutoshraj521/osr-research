@@ -1437,8 +1437,9 @@ def execute(args):
         if args.action == "recheck":
             if (
                 final.exists()
+                and final.stat().st_size == length
                 and name in states
-                and states[name].get("status") == "complete"
+                and states[name].get("status") in ("complete", "verifying")
                 and states[name].get("expected_bytes") == length
                 and not tpart.exists()
             ):
@@ -1450,7 +1451,8 @@ def execute(args):
                 tstate["current_bytes"] = verified_bytes_from_bitmask(
                     tstate["bitmask"], torrent["piece_length"], length
                 )
-                tstate["status"] = "complete"
+                target_status = "complete" if states[name].get("status") == "complete" else "verifying"
+                tstate["status"] = target_status
                 tstate["last_error"] = None
                 tstate["updated"] = download_imagenet.now()
                 download_imagenet.save(tstate_path, tstate)
@@ -1458,7 +1460,7 @@ def execute(args):
                     json.dumps(
                         {
                             "filename": name,
-                            "status": "complete",
+                            "status": target_status,
                             "verified_pieces": tstate["verified_pieces"],
                             "total_pieces": torrent["total_pieces"],
                             "current_bytes": tstate["current_bytes"],
@@ -1561,10 +1563,28 @@ def execute(args):
 
         if (
             final.exists()
+            and final.stat().st_size == length
             and name in states
-            and states[name].get("status") == "complete"
             and states[name].get("expected_bytes") == length
+            and (
+                states[name].get("status") == "complete"
+                or (
+                    not tpart.exists()
+                    and states[name].get("status") == "verifying"
+                    and tstate_path.is_file()
+                    and load_or_init_tstate(tstate_path, torrent, hosts, rejected_count).get("verified_pieces") == torrent["total_pieces"]
+                )
+            )
         ):
+            tstate_final = load_or_init_tstate(tstate_path, torrent, hosts, rejected_count)
+            now_ts = download_imagenet.now()
+            if states[name].get("status") != "complete":
+                tstate_final["status"] = "verifying"
+                tstate_final["updated"] = now_ts
+                download_imagenet.save(tstate_path, tstate_final)
+                states[name]["status"] = "verifying"
+                states[name]["updated"] = now_ts
+                download_imagenet.save(manifest, states)
             actual_sha256 = download_imagenet.validate(
                 final,
                 states[name],
@@ -1573,8 +1593,21 @@ def execute(args):
             )
             flags = verify_file_pieces(final, torrent)
             require("0" not in flags, "Completed file failed torrent piece verification")
-            states[name]["verified_sha256"] = actual_sha256
-            states[name]["updated"] = download_imagenet.now()
+            done_ts = download_imagenet.now()
+            tstate_final["bitmask"] = "".join(flags)
+            tstate_final["verified_pieces"] = torrent["total_pieces"]
+            tstate_final["current_bytes"] = length
+            tstate_final["status"] = "complete"
+            tstate_final["verified_sha256"] = actual_sha256
+            tstate_final["last_error"] = None
+            tstate_final["updated"] = done_ts
+            download_imagenet.save(tstate_path, tstate_final)
+            _sync_manifest_entry(
+                "complete",
+                tstate_final,
+                error=None,
+                verified_sha256=actual_sha256,
+            )
             download_imagenet.save(manifest, states)
             print(name, "verified", actual_sha256)
             return

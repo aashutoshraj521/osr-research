@@ -177,6 +177,7 @@ switch ($Action) {
             --audit-output $AuditOutput `
             --validation-xml $ValidationXml `
             --external-config $ExternalConfig `
+            --allow-recheck `
             --no-scheduler
         if ($LASTEXITCODE -ne 0) {
             throw "Supervisor pre-flight verification failed (exit $LASTEXITCODE)."
@@ -197,7 +198,8 @@ switch ($Action) {
             '--external-config', "`"$ExternalConfig`"",
             '--task-name', "`"$TaskName`"",
             '--poll-seconds', "$PollSeconds",
-            '--stall-seconds', "$StallSeconds"
+            '--stall-seconds', "$StallSeconds",
+            '--stop-timeout', '60'
         ) -join ' '
 
         $userId = "$env:USERDOMAIN\$env:USERNAME"
