@@ -1,5 +1,21 @@
 # Project status
 
+## ImageNet-1K dataset audit opened (2026-12-15)
+
+- **Last updated** 2026-12-15 IST.
+- **Current research phase** Dataset acquisition verification and readiness audit.
+- **Approved tasks** Verify the existing CLS-LOC inputs, archive contents, annotation joins, comparative controls and storage. Preserve downloads and keep production execution outside this audit.
+- **Completed implementation** Initial repository, download-state and runtime inspection.
+- **Files changed** `PROJECT_STATUS.md` and `CHANGELOG.md`.
+- **Commands executed** Git identity, status, history and fetch, Windows process and drive inspection, and read-only manifest, torrent-state and log inspection.
+- **Measured results** Training has 48,250 of 70,524 saved verified torrent pieces, all in one prefix, and 101,187,584 of 147,897,477,120 bytes (68.42%). The completed training tar is absent. The replacement validation, devkit and training XML archives are present. Initial free space on `D:` was 878,587,772,928 bytes.
+- **Software verification** Content verification is pending at this checkpoint.
+- **Known limitations** The training manifest still says `downloading` with no downloader detected and a readable writer lock. The external phase-one config references the historical damaged validation image tar. The configured validation XML archive is outside the audit's allowed project.
+- **Pending implementation** Verify completed inputs and the available training prefix, then publish the per-class evidence and readiness report.
+- **Decisions requiring approval** Any change to the matched-cohort, class split or background comparison protocol falls outside the audit.
+- **Supporting paths** [Acquisition runbook](DOWNLOADS.md), `D:/OSR-Datasets/downloads/download_manifest.json` and its `partial` and `logs` directories.
+- **Git provenance** Startup `main` and fetched `origin/main` matched at `d610cce`.
+
 ## OSR implementation handoff (2026-12-11)
 
 - **Current research phase and approved tasks** Complete the frozen-classifier S01–S08 software and static verification. Prepare the real-data workflow.

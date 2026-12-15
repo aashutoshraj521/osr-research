@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-15 — Opened the ImageNet-1K dataset integrity audit and captured the initial stalled training transfer state.
+
 - 2026-12-11 — Documented the approved frozen-classifier S01–S08 protocol and real-feature verification workflow. Production remains gated.
 
 - 2026-12-11 — Added the guarded OSR lifecycle, paired reporting and deferred numerical verification commands.
