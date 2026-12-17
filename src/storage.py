@@ -1,4 +1,5 @@
 """Source inventory, annotation validation, atomic files, compact masks, and schema loading."""
+import copy
 import csv
 import errno
 import hashlib
@@ -89,7 +90,11 @@ def parse(data, sid, wnid, size, orientation):
     return boxes, issues
 
 
-def load_schema(schema_path: Path | str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+def load_schema(
+    schema_path: Path | str | None = None,
+    *,
+    schema_version: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Load configs/METADATA_SCHEMA.json and build PyArrow schemas for all tables."""
     import pyarrow as pa
 
@@ -108,12 +113,32 @@ def load_schema(schema_path: Path | str | None = None) -> tuple[dict[str, Any], 
 
     path = Path(schema_path) if schema_path is not None else DEFAULT_SCHEMA_PATH
     raw = json.loads(path.read_text(encoding="utf8"))
-    if raw.get("schema_version") != "1.2.0":
-        raise ValueError(f"Unexpected schema_version: {raw.get('schema_version')!r}")
+    file_version = raw.get("schema_version")
+    if file_version not in ("1.2.0", "1.3.0"):
+        raise ValueError(f"Unexpected schema_version: {file_version!r}")
     if raw.get("preprocessing_version") != "1.2":
         raise ValueError(f"Unexpected preprocessing_version: {raw.get('preprocessing_version')!r}")
     if raw.get("parquet_compression") != "zstd":
         raise ValueError(f"Unexpected parquet_compression: {raw.get('parquet_compression')!r}")
+
+    if schema_version is not None:
+        req_version = str(schema_version)
+        if req_version not in ("1.2.0", "1.3.0"):
+            raise ValueError(f"Unexpected schema_version: {req_version!r}")
+        if req_version == "1.3.0" and file_version != "1.3.0":
+            raise ValueError(f"Requested schema_version '1.3.0' but {path} has {file_version!r}")
+        if req_version == "1.2.0" and file_version == "1.3.0":
+            raw = copy.deepcopy(raw)
+            raw["schema_version"] = "1.2.0"
+            meta_spec = raw.get("tables", {}).get("metadata")
+            if not isinstance(meta_spec, dict) or not isinstance(meta_spec.get("fields"), list):
+                raise ValueError(f"Missing 'tables.metadata.fields' in {path}")
+            meta_spec["fields"] = [
+                field_def
+                for field_def in meta_spec["fields"]
+                if field_def.get("name") not in ("storage_layout", "stored_height", "stored_width")
+            ]
+            meta_spec["field_count"] = len(meta_spec["fields"])
 
     tables = raw.get("tables")
     if not isinstance(tables, dict):
@@ -220,10 +245,10 @@ def reconstruct_expanded_mask(
     orig_height: int,
     orig_width: int,
     crop_bbox_xyxy: list[int] | tuple[int, int, int, int],
-    pad_top: int,
-    pad_left: int,
+    pad_top: int | None = 0,
+    pad_left: int | None = 0,
 ) -> np.ndarray:
-    """Reconstruct native-resolution (orig_height, orig_width) expanded mask from centred mask."""
+    """Reconstruct native-resolution (orig_height, orig_width) expanded mask from stored mask."""
     cm = np.asarray(centred_mask)
     if cm.ndim != 2 or cm.size == 0:
         raise ValueError(f"centred_mask must be a non-empty 2D array, got shape {cm.shape}")
@@ -241,23 +266,35 @@ def reconstruct_expanded_mask(
         raise ValueError(f"Invalid crop_bbox_xyxy {crop_bbox_xyxy} for ({orig_height}, {orig_width})")
     cw = cx2 - cx1
     ch = cy2 - cy1
-    pt, pl = int(pad_top), int(pad_left)
-    if pt < 0 or pl < 0:
-        raise ValueError(f"Padding must be non-negative, got pad_top={pt}, pad_left={pl}")
-    if pt + ch > cm_bool.shape[0] or pl + cw > cm_bool.shape[1]:
-        raise ValueError("Crop region + padding exceeds centred_mask dimensions")
 
-    crop_mask = cm_bool[pt : pt + ch, pl : pl + cw]
-    if int(crop_mask.sum()) != int(cm_bool.sum()):
-        raise ValueError("Centred mask contains foreground pixels in padding border")
+    if pad_top is None or pad_left is None:
+        if (pad_top is not None and (isinstance(pad_top, bool) or int(pad_top) != 0)) or (
+            pad_left is not None and (isinstance(pad_left, bool) or int(pad_left) != 0)
+        ):
+            raise ValueError(f"Mixed None and non-zero padding offsets: pad_top={pad_top!r}, pad_left={pad_left!r}")
+        if cm_bool.shape != (ch, cw):
+            raise ValueError(f"Native tight mask shape {cm_bool.shape} != crop shape ({ch}, {cw})")
+        crop_mask = cm_bool
+    else:
+        if isinstance(pad_top, bool) or isinstance(pad_left, bool):
+            raise ValueError(f"Padding must be integers, got pad_top={pad_top!r}, pad_left={pad_left!r}")
+        pt, pl = int(pad_top), int(pad_left)
+        if pt < 0 or pl < 0:
+            raise ValueError(f"Padding must be non-negative, got pad_top={pt}, pad_left={pl}")
+        if pt + ch > cm_bool.shape[0] or pl + cw > cm_bool.shape[1]:
+            raise ValueError("Crop region + padding exceeds centred_mask dimensions")
+
+        crop_mask = cm_bool[pt : pt + ch, pl : pl + cw]
+        if int(crop_mask.sum()) != int(cm_bool.sum()):
+            raise ValueError("Centred mask contains foreground pixels in padding border")
 
     expanded = np.zeros((int(orig_height), int(orig_width)), dtype=bool)
     expanded[cy1:cy2, cx1:cx2] = crop_mask
     return expanded
 
 
-def reconstruct_native_mask(mask, height, width, y, x, h, w, top, left):
-    return reconstruct_expanded_mask(mask, height, width, [x,y,x+w,y+h], top, left)
+def reconstruct_native_mask(mask, height, width, y, x, h, w, top=0, left=0):
+    return reconstruct_expanded_mask(mask, height, width, [x, y, x + w, y + h], top, left)
 
 
 def load_instance_rgb_and_mask(root, record, *, verify_hashes=True):
@@ -322,9 +359,33 @@ def load_final_sample(
         expected_fg_count=int(rec["foreground_pixel_count"]),
     )
 
-    canvas_size = int(rec["canvas_size"])
-    if rgb.shape != (canvas_size, canvas_size, 3) or mask.shape != rgb.shape[:2]:
-        raise ValueError(f"Shape mismatch: rgb={rgb.shape}, mask={mask.shape}, canvas_size={canvas_size}")
+    storage_layout = rec.get("storage_layout")
+    is_native_rect = (storage_layout == "native_tight_rect_v1") or (rec.get("canvas_size") is None)
+    if is_native_rect:
+        if storage_layout not in (None, "native_tight_rect_v1"):
+            raise ValueError(f"Unsupported storage_layout: {storage_layout!r}")
+        for sq_key in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy"):
+            if rec.get(sq_key) is not None:
+                raise ValueError(f"Native tight rectangular record must have {sq_key}=None, got {rec.get(sq_key)!r}")
+        if rec.get("crop_h") is None or rec.get("crop_w") is None:
+            raise ValueError("Native tight rectangular record missing crop_h/crop_w")
+        ch, cw = int(rec["crop_h"]), int(rec["crop_w"])
+        if ch < 1 or cw < 1:
+            raise ValueError(f"Invalid crop dimensions: ({ch}, {cw})")
+        if rec.get("stored_height") is not None and int(rec["stored_height"]) != ch:
+            raise ValueError(f"stored_height {rec['stored_height']} != crop_h {ch}")
+        if rec.get("stored_width") is not None and int(rec["stored_width"]) != cw:
+            raise ValueError(f"stored_width {rec['stored_width']} != crop_w {cw}")
+        if rgb.shape != (ch, cw, 3) or mask.shape != (ch, cw):
+            raise ValueError(f"Shape mismatch: rgb={rgb.shape}, mask={mask.shape}, crop=({ch}, {cw})")
+        if not (mask[0, :].any() and mask[-1, :].any() and mask[:, 0].any() and mask[:, -1].any()):
+            raise ValueError(f"Mask does not satisfy tight rectangular bounds for {rec.get('instance_id', img_path)}")
+    else:
+        if storage_layout not in (None, "centered_square_v1"):
+            raise ValueError(f"Unsupported storage_layout: {storage_layout!r}")
+        canvas_size = int(rec["canvas_size"])
+        if rgb.shape != (canvas_size, canvas_size, 3) or mask.shape != rgb.shape[:2]:
+            raise ValueError(f"Shape mismatch: rgb={rgb.shape}, mask={mask.shape}, canvas_size={canvas_size}")
     if rgb[~mask].any():
         raise ValueError(f"Non-zero background RGB pixel detected for {rec.get('instance_id', img_path)}")
 

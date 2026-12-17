@@ -33,6 +33,47 @@ class Cohort:
     archives: dict | None = None
 
 
+SCHEMA_1_2_SHA256 = "bfd26e0d6127c16be932d0970bf96f0081f866e4a8ab1a17085b6a7acabbb8c9"
+
+
+def _validate_v13_metadata_invariants(manifest):
+    columns = [
+        "instance_id", "storage_layout", "active_membership", "crop_x0", "crop_y0", "crop_w", "crop_h",
+        "crop_bbox_xyxy", "stored_height", "stored_width", "mask_height", "mask_width",
+        "canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy",
+        "foreground_pixel_count", "background_pixel_count",
+    ]
+    null_square_fields = ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy")
+    null_empty_fields = ("crop_bbox_xyxy", "crop_x0", "crop_y0", "crop_w", "crop_h",
+                         "stored_height", "stored_width", "mask_height", "mask_width")
+    with ParquetFile(manifest) as parquet:
+        for batch in parquet.iter_batches(columns=columns, batch_size=8192):
+            for row in batch.to_pylist():
+                iid = row["instance_id"]
+                if row["storage_layout"] != "native_tight_rect_v1":
+                    raise ValueError(f"Unexpected storage_layout for {iid}: {row['storage_layout']!r}")
+                if any(row[key] is not None for key in null_square_fields):
+                    raise ValueError(f"Unexpected non-null square padding fields for v1.3.0 row {iid}")
+                fg = row["foreground_pixel_count"]
+                bg = row["background_pixel_count"]
+                if fg > 0:
+                    ch, cw = row["crop_h"], row["crop_w"]
+                    if (ch is None or cw is None or ch < 1 or cw < 1
+                            or (row["stored_height"], row["stored_width"]) != (ch, cw)
+                            or (row["mask_height"], row["mask_width"]) != (ch, cw)
+                            or fg > ch * cw or bg != ch * cw - fg):
+                        raise ValueError(f"Invalid tight rectangular foreground invariants for {iid}")
+                    if (row["crop_bbox_xyxy"] is None or row["crop_x0"] is None or row["crop_y0"] is None
+                            or row["crop_bbox_xyxy"] != [row["crop_x0"], row["crop_y0"],
+                                                         row["crop_x0"] + cw, row["crop_y0"] + ch]):
+                        raise ValueError(f"Invalid crop_bbox_xyxy for {iid}")
+                elif fg == 0:
+                    if row["active_membership"] or bg != 0 or any(row[key] is not None for key in null_empty_fields):
+                        raise ValueError(f"Invalid empty/rejected v1.3.0 invariants for {iid}")
+                else:
+                    raise ValueError(f"Negative foreground_pixel_count for {iid}")
+
+
 def load_cohort(path, *, paired_options=False):
     path = Path(path)
     spec = read_json(path)
@@ -61,14 +102,25 @@ def load_cohort(path, *, paired_options=False):
         header = stream.readline().strip()
     if (header != "# Production — checks passed" or not isinstance(verified, dict)
             or not isinstance(verified.get("counts"), dict) or verified["smoke"] is not False
-            or verified["inventory_sha256"] != inventory or verified["schema_version"] != "1.2.0"
+            or verified["inventory_sha256"] != inventory
+            or verified.get("schema_version") not in ("1.2.0", "1.3.0")
             or verified["preprocessing_version"] != "1.2"
             or verified["counts"].get("failed", 0) != 0
             or min(verified["counts"].get(key, 0) for key in ("active_train", "active_validation")) < 1):
         raise ValueError("Complete audited production foreground data for the verified inventory is required")
     from storage import DEFAULT_SCHEMA_PATH, load_schema
 
-    schemas, _ = load_schema()
+    schema_version = verified["schema_version"]
+    expected_schema_sha256 = (
+        SCHEMA_1_2_SHA256 if schema_version == "1.2.0" else digest(DEFAULT_SCHEMA_PATH)
+    )
+    schemas, _ = load_schema(schema_version=schema_version)
+    expected_metadata_fields = 82 if schema_version == "1.2.0" else 85
+    if len(schemas["metadata"]) != expected_metadata_fields:
+        raise ValueError(
+            f"Metadata schema {schema_version} has {len(schemas['metadata'])} fields, "
+            f"expected {expected_metadata_fields}"
+        )
 
     counts = verified["counts"]
     active = active_membership(fg)
@@ -86,7 +138,7 @@ def load_cohort(path, *, paired_options=False):
     if (Path(verified["root"]).resolve() != root
             or paths["bbox_root"] != root / "ImageNet-BBox" or fg != root / "ImageNet-Instance-Foreground"
             or verified.get("config_sha256") != config_hash
-            or verified.get("schema_sha256") != digest(DEFAULT_SCHEMA_PATH)
+            or verified.get("schema_sha256") != expected_schema_sha256
             or not str(verified.get("run_id", "")).startswith("run_prod_")
             or counts["inventoried"] != counts["eligible"] + counts.get("excluded", 0)
             or counts["valid_boxes"] != counts["extracted"] + counts.get("empty", 0)
@@ -98,6 +150,8 @@ def load_cohort(path, *, paired_options=False):
         with ParquetFile(table) as parquet:
             if parquet.metadata.num_rows != count or not parquet.schema_arrow.equals(schema):
                 raise ValueError(f"Production audit table count or schema differs: {table}")
+    if schema_version == "1.3.0":
+        _validate_v13_metadata_invariants(manifest)
     identity = {
         "manifest": digest(manifest), "cohort": digest(paths["cohort"]),
         "class_split": digest(paths["class_split"]), "inventory": inventory,
@@ -350,7 +404,7 @@ def _load_inference_checkpoint(args, directory, registry):
         raise ValueError("Checkpoint contents differ from the registered best epoch")
     device = torch.device(args.device)
     settings = run["recipe"]
-    model = build_model(len(cohort.classes.classes), model_id=args.model_id)
+    model = build_model(len(run["class_mapping"]), model_id=args.model_id)
     model.load_state_dict(state["model"], strict=True)
     del state
     model.to(device).eval()

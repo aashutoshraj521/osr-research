@@ -1,4 +1,4 @@
-"""Streaming materialization, v1.2 verification, compact Parquet emission, and compaction."""
+"""Streaming materialization, v1.2/v1.3 verification, compact Parquet emission, and compaction."""
 from instance import DEFAULT_SCHEMA_PATH, TABLES, META, review, verify  # Imports vision/torch before pyarrow
 from vision import crop
 from storage import (
@@ -6,6 +6,7 @@ from storage import (
     decode,
     estimate_storage,
     load_instance_rgb_and_mask,
+    load_schema,
     np,
     png,
     reconstruct_native_mask,
@@ -106,43 +107,62 @@ def check_pixels(root, rgb, rec, mask_packed=None):
             raise ValueError(f"Missing mask_packed for non-empty instance {m['instance_id']}")
         return
 
-    im, centred_mask = load_instance_rgb_and_mask(root, {**m, "mask_packed": mask_packed}, verify_hashes=True)
+    im, stored_mask = load_instance_rgb_and_mask(root, {**m, "mask_packed": mask_packed}, verify_hashes=True)
     native_e = reconstruct_native_mask(
-        centred_mask,
+        stored_mask,
         int(m["orig_height"]),
         int(m["orig_width"]),
         int(m["crop_y0"]),
         int(m["crop_x0"]),
         int(m["crop_h"]),
         int(m["crop_w"]),
-        int(m["pad_top"]),
-        int(m["pad_left"]),
+        m.get("pad_top"),
+        m.get("pad_left"),
     )
-    if not np.array_equal(im[centred_mask], rgb[native_e]):
+    if not np.array_equal(im[stored_mask], rgb[native_e]):
         raise ValueError(f"Foreground RGB mismatch for {m['instance_id']}")
     if rgb.shape[:2] != native_e.shape or crop(rgb, native_e)[0] != m["crop_bbox_xyxy"]:
         raise ValueError("Native dimensions or tight bounds mismatch")
-    if im[~centred_mask].any():
+    if im[~stored_mask].any():
         raise ValueError(f"Non-zero background RGB pixels for {m['instance_id']}")
 
-    s = int(m["canvas_size"])
     cx0, cy0 = int(m["crop_x0"]), int(m["crop_y0"])
     cw, ch = int(m["crop_w"]), int(m["crop_h"])
-    t, bot, l, r = int(m["pad_top"]), int(m["pad_bottom"]), int(m["pad_left"]), int(m["pad_right"])
-    if (
-        im.shape != (s, s, 3)
-        or centred_mask.shape != (s, s)
-        or max(ch, cw) != s
-        or t + ch + bot != s
-        or l + cw + r != s
-        or not (0 <= bot - t <= 1)
-        or not (0 <= r - l <= 1)
-        or int(native_e.sum()) != int(m["expanded_mask_area_px"])
-        or list(m["crop_bbox_xyxy"]) != [cx0, cy0, cx0 + cw, cy0 + ch]
-        or int(m["dx"]) != l - cx0
-        or int(m["dy"]) != t - cy0
-    ):
-        raise ValueError(f"Invalid crop/padding geometry for {m['instance_id']}")
+    sv = str(m.get("schema_version", "1.2.0"))
+    is_native_rect = (sv == "1.3.0") or (m.get("storage_layout") == "native_tight_rect_v1") or (m.get("canvas_size") is None)
+    if is_native_rect:
+        if sv == "1.3.0" and m.get("storage_layout") != "native_tight_rect_v1":
+            raise ValueError(f"Invalid storage_layout for {m['instance_id']}: {m.get('storage_layout')!r}")
+        if any(m.get(k) is not None for k in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy")):
+            raise ValueError(f"Unexpected non-null square fields for {m['instance_id']}")
+        if (
+            im.shape != (ch, cw, 3)
+            or stored_mask.shape != (ch, cw)
+            or not (stored_mask[0, :].any() and stored_mask[-1, :].any() and stored_mask[:, 0].any() and stored_mask[:, -1].any())
+            or (m.get("stored_height") is not None and int(m["stored_height"]) != ch)
+            or (m.get("stored_width") is not None and int(m["stored_width"]) != cw)
+            or int(native_e.sum()) != int(m["expanded_mask_area_px"])
+            or int(m["background_pixel_count"]) != ch * cw - int(m["foreground_pixel_count"])
+            or list(m["crop_bbox_xyxy"]) != [cx0, cy0, cx0 + cw, cy0 + ch]
+        ):
+            raise ValueError(f"Invalid native rectangular geometry for {m['instance_id']}")
+    else:
+        s = int(m["canvas_size"])
+        t, bot, l, r = int(m["pad_top"]), int(m["pad_bottom"]), int(m["pad_left"]), int(m["pad_right"])
+        if (
+            im.shape != (s, s, 3)
+            or stored_mask.shape != (s, s)
+            or max(ch, cw) != s
+            or t + ch + bot != s
+            or l + cw + r != s
+            or not (0 <= bot - t <= 1)
+            or not (0 <= r - l <= 1)
+            or int(native_e.sum()) != int(m["expanded_mask_area_px"])
+            or list(m["crop_bbox_xyxy"]) != [cx0, cy0, cx0 + cw, cy0 + ch]
+            or int(m["dx"]) != l - cx0
+            or int(m["dy"]) != t - cy0
+        ):
+            raise ValueError(f"Invalid crop/padding geometry for {m['instance_id']}")
 
 
 def audit(a, b, db, classes, prov, start, total, cfg=None):
@@ -151,16 +171,21 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
     qc = b / "quality_control"
     ann = b / "annotations"
     compression = (cfg.get("parquet_compression") if cfg else None) or prov.get("parquet_compression", "zstd")
+    schema_version = str((cfg.get("schema_version") if cfg else None) or prov.get("schema_version", "1.3.0"))
+    if schema_version not in ("1.2.0", "1.3.0") or compression != "zstd":
+        raise ValueError("Schema or codec mismatch")
 
     schema_src = Path(cfg["schema_path"]) if (cfg and cfg.get("schema_path")) else DEFAULT_SCHEMA_PATH
     if not schema_src.is_absolute():
         schema_src = Path(__file__).resolve().parents[1] / schema_src
-
-    if sha(schema_src) != sha(DEFAULT_SCHEMA_PATH) or compression != "zstd":
+    if schema_version == "1.3.0" and sha(schema_src) != sha(DEFAULT_SCHEMA_PATH):
         raise ValueError("Schema or codec mismatch")
-    contracts = {ann / "metadata.parquet": META,
-                 a / "metadata/source_manifest.parquet": TABLES["bbox_source_manifest"],
-                 a / "metadata/bounding_box_manifest.parquet": TABLES["bbox_bounding_box_manifest"]}
+    tables_for_run, schema_spec = load_schema(schema_src, schema_version=schema_version)
+    meta_schema = tables_for_run["metadata"]
+
+    contracts = {ann / "metadata.parquet": meta_schema,
+                 a / "metadata/source_manifest.parquet": tables_for_run["bbox_source_manifest"],
+                 a / "metadata/bounding_box_manifest.parquet": tables_for_run["bbox_bounding_box_manifest"]}
     counts = Counter()
     dist = defaultdict(Counter)
     near, quarantine = set(), set()
@@ -201,7 +226,7 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                 data = pa.Table.from_pylist(buf, schema=schema)
                 if any(data.column(field.name).null_count for field in schema if not field.nullable):
                     raise ValueError(f"Null in required column of {path}")
-                if schema is META:
+                if schema is meta_schema:
                     data.validate(full=True)
                 if path not in writers:
                     comp = compression
@@ -240,6 +265,10 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                 "id split wnid radius width height canvas top bottom left right occupancy disposition",
             )
             centre_tbl = table(rep / "CENTRING_VERIFICATION.csv", "id size pixels exact_alignment")
+            rect_tbl = table(
+                rep / "RECTANGULAR_CROP_VERIFICATION.csv",
+                "id crop_w crop_h stored_width stored_height pixels tight_bounds_exact",
+            )
             source_stats = table(
                 rep / "SOURCE_DATASET_STATISTICS.csv",
                 "id split wnid valid_boxes invalid_or_mismatch exclusion",
@@ -311,7 +340,7 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                 for rec, mask_packed in rows:
                     m = rec["meta"]
                     iid = m["instance_id"]
-                    emit(ann / "metadata.parquet", {**m, "mask_packed": mask_packed}, META)
+                    emit(ann / "metadata.parquet", {**m, "mask_packed": mask_packed}, meta_schema)
                     changes([iid, *rec["before"], *rec["after"]])
                     for part in rec["parts"]:
                         components([iid, *part.values()])
@@ -328,24 +357,67 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                     counts["extracted"] += 1
                     counts[m["disposition"]] += 1
                     counts["radius_" + str(m["boundary_expansion_radius_px"])] += 1
-                    stats(
-                        [
-                            iid,
-                            split,
-                            w,
-                            m["boundary_expansion_radius_px"],
-                            m["crop_w"],
-                            m["crop_h"],
-                            m["canvas_size"],
-                            m["pad_top"],
-                            m["pad_bottom"],
-                            m["pad_left"],
-                            m["pad_right"],
-                            m["foreground_pixel_count"] / (m["canvas_size"] ** 2),
-                            m["disposition"],
-                        ]
-                    )
-                    centre_tbl([iid, m["canvas_size"], m["foreground_pixel_count"], True])
+                    if schema_version == "1.3.0" or m.get("storage_layout") == "native_tight_rect_v1":
+                        occupancy = m["foreground_pixel_count"] / (m["crop_h"] * m["crop_w"])
+                        stats(
+                            [
+                                iid,
+                                split,
+                                w,
+                                m["boundary_expansion_radius_px"],
+                                m["crop_w"],
+                                m["crop_h"],
+                                "",
+                                "",
+                                "",
+                                "",
+                                "",
+                                occupancy,
+                                m["disposition"],
+                            ]
+                        )
+                        centre_tbl([iid, f"{m['crop_h']}x{m['crop_w']}", m["foreground_pixel_count"], True])
+                        rect_tbl(
+                            [
+                                iid,
+                                m["crop_w"],
+                                m["crop_h"],
+                                m["stored_width"],
+                                m["stored_height"],
+                                m["foreground_pixel_count"],
+                                True,
+                            ]
+                        )
+                    else:
+                        stats(
+                            [
+                                iid,
+                                split,
+                                w,
+                                m["boundary_expansion_radius_px"],
+                                m["crop_w"],
+                                m["crop_h"],
+                                m["canvas_size"],
+                                m["pad_top"],
+                                m["pad_bottom"],
+                                m["pad_left"],
+                                m["pad_right"],
+                                m["foreground_pixel_count"] / (m["canvas_size"] ** 2),
+                                m["disposition"],
+                            ]
+                        )
+                        centre_tbl([iid, m["canvas_size"], m["foreground_pixel_count"], True])
+                        rect_tbl(
+                            [
+                                iid,
+                                m["crop_w"],
+                                m["crop_h"],
+                                m["canvas_size"],
+                                m["canvas_size"],
+                                m["foreground_pixel_count"],
+                                True,
+                            ]
+                        )
                     if m["disposition"] in ("PASS", "FLAGGED_FOR_REVIEW"):
                         splits[split]([iid, w, m["final_image_path"]])
                         counts["active_" + split] += 1
@@ -370,8 +442,8 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                             int(m["crop_x0"]),
                             int(m["crop_h"]),
                             int(m["crop_w"]),
-                            int(m["pad_top"]),
-                            int(m["pad_left"]),
+                            m.get("pad_top"),
+                            m.get("pad_left"),
                         )
                         mask_im = Image.fromarray(native_e.astype(np.uint8) * 255, mode="L")
                         _, fg_rgba = crop(rgb, native_e)
@@ -389,7 +461,7 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                     class_stats([w, split, *[c[k] for k in ("eligible", "valid", "extracted", "active")]])
             counts["represented_classes"] = sum(any(dist[w, s]["active"] for s in splits) for w in classes)
             for path in list(buffers):
-                emit(path, schema=META if path.name == "metadata.parquet" else None)
+                emit(path, schema=meta_schema if path.name == "metadata.parquet" else None)
             for k, v in counts.items():
                 summary([k, v])
 
@@ -397,7 +469,11 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
 
     if shown:
         png(rep / "contact.png", np.array(sheet.crop((0, 0, 800, shown * 160))))
-    write(ann / "metadata_schema.json", schema_src.read_bytes())
+    raw_schema_obj = json.loads(schema_src.read_text(encoding="utf8"))
+    if raw_schema_obj.get("schema_version") == schema_version:
+        write(ann / "metadata_schema.json", schema_src.read_bytes())
+    else:
+        write(ann / "metadata_schema.json", (json.dumps(schema_spec, indent=2) + "\n").encode("utf8"))
 
     for path, expected in [
         (ann / "metadata.parquet", counts["valid_boxes"] - counts["failed"]),
@@ -411,14 +487,14 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
                     raise ValueError(f"Row count mismatch in {path}: {pf_check.metadata.num_rows} != {expected}")
                 if not pf_check.schema_arrow.equals(contracts[path]):
                     raise ValueError(f"Schema mismatch in {path}")
-                if contracts[path] is META:
+                if contracts[path] is meta_schema:
                     for batch in pf_check.iter_batches(batch_size=512):
                         for row in batch.to_pylist():
                             item = db.execute("SELECT data FROM instances WHERE id=?", (row["instance_id"],)).fetchone()
                             original = json.loads(item[0])
                             payload = row.pop("mask_packed")
                             verify(b, original, payload)
-                            expected_row = pa.Table.from_pylist([original["meta"]], schema=META).to_pylist()[0]
+                            expected_row = pa.Table.from_pylist([original["meta"]], schema=meta_schema).to_pylist()[0]
                             expected_row.pop("mask_packed")
                             if row != expected_row:
                                 raise ValueError("Parquet round trip mismatch")
@@ -436,16 +512,26 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
         and not counts["failed"]
     )
     mode = "Smoke only" if prov["smoke"] else "Production"
+    fg_card_text = (
+        (
+            "Independent HQ-SAM 2 boxes, C2 and guarded dilation. Native tight rectangular uint8 RGB PNGs with "
+            "aligned compact bit-packed lossless final masks in metadata.parquet (schema v1.3.0, "
+            "storage_layout=native_tight_rect_v1). Use split CSVs for active samples. Flags need review. "
+            "No ground-truth mask guarantee."
+        )
+        if schema_version == "1.3.0"
+        else (
+            "Independent HQ-SAM 2 boxes, C2 and guarded dilation. Centred uint8 RGB PNGs with compact bit-packed "
+            "lossless final masks in metadata.parquet (schema v1.2.0). Use split CSVs for active samples. "
+            "Flags need review. No ground-truth mask guarantee."
+        )
+    )
     for folder in (a, b):
         card = f"# {folder.name} — {mode}\n\nILSVRC2012 CLS-LOC. Preserve official splits and original licensing. Local research only.\n\n"
         card += (
             "Physical copies of eligible JPEG and XML files. No links to source directories."
             if folder == a
-            else (
-                "Independent HQ-SAM 2 boxes, C2 and guarded dilation. Centred uint8 RGB PNGs with compact bit-packed "
-                "lossless final masks in metadata.parquet (schema v1.2.0). Use split CSVs for active samples. "
-                "Flags need review. No ground-truth mask guarantee."
-            )
+            else fg_card_text
         )
         write(folder / "DATASET_CARD.md", card.encode("utf8"))
         write(folder / "README.md", card.encode("utf8"))
@@ -485,7 +571,7 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
         "metadata_parquet_bytes": (ann / "metadata.parquet").stat().st_size if (ann / "metadata.parquet").is_file() else 0,
     }
     prov.update(
-        schema_version=prov.get("schema_version", "1.2.0"),
+        schema_version=schema_version,
         preprocessing_version=prov.get("preprocessing_version", "1.2"),
         parquet_compression=compression,
         seconds=time.monotonic() - start,

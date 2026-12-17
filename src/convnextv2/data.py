@@ -54,7 +54,8 @@ def oriented_size(path, condition):
 class PackedMaskIndex:
     """Index row locations, then read packed masks with worker-local Parquet handles."""
 
-    def __init__(self, manifest, rows, *, columns=MASK_COLUMNS, optional_columns=()):
+    def __init__(self, manifest, rows, *, columns=MASK_COLUMNS,
+                 optional_columns=("storage_layout", "stored_height", "stored_width", "canvas_size")):
         self.manifest = manifest
         selected = {row.instance_id for row in rows}
         self.locations = {}
@@ -129,7 +130,7 @@ class PackedMaskIndex:
             for group, positions in groups.items():
                 offset = 0
                 for batch in table.iter_batches(
-                    row_groups=[group], columns=list(MASK_COLUMNS), batch_size=MASK_BATCH_ROWS,
+                    row_groups=[group], columns=list(self.columns), batch_size=MASK_BATCH_ROWS,
                 ):
                     for local in range(batch.num_rows):
                         iid = positions.get(offset + local)
@@ -161,15 +162,46 @@ def unpack_record(record):
 
 
 def map_native_mask(record, mask, condition, size):
+    layout = record.get("storage_layout")
+    if layout == "native_tight_rect_v1":
+        if any(record.get(key) is not None for key in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right")):
+            raise ValueError("native_tight_rect_v1 record must have null square padding fields")
+        if "stored_height" in record and record["stored_height"] != record["crop_h"]:
+            raise ValueError("Stored tight rectangle height differs from crop_h")
+        if "stored_width" in record and record["stored_width"] != record["crop_w"]:
+            raise ValueError("Stored tight rectangle width differs from crop_w")
+    elif layout is not None:
+        raise ValueError(f"Unsupported storage_layout: {layout!r}")
+
+    pad_top = record.get("pad_top")
+    pad_left = record.get("pad_left")
+    if (pad_top is None) != (pad_left is None):
+        raise ValueError("Incomplete padding geometry")
+
     if condition == "original":
         if size != (record["orig_width"], record["orig_height"]):
             raise ValueError("Stored source dimensions differ from EXIF-transposed image dimensions")
+        if pad_top is None and pad_left is None:
+            orig_w, orig_h = size
+            x0, y0 = int(record["crop_x0"]), int(record["crop_y0"])
+            cw, ch = int(record["crop_w"]), int(record["crop_h"])
+            if cw < 1 or ch < 1 or x0 < 0 or y0 < 0 or x0 + cw > orig_w or y0 + ch > orig_h:
+                raise ValueError("Native crop bounds exceed source dimensions")
+            if mask.shape != (ch, cw):
+                raise ValueError("Stored native mask geometry does not match crop dimensions")
+            native = np.zeros((orig_h, orig_w), dtype=bool)
+            native[y0:y0 + ch, x0:x0 + cw] = mask
+            return native
         return reconstruct_native_mask(
             mask, size[1], size[0], record["crop_y0"], record["crop_x0"],
-            record["crop_h"], record["crop_w"], record["pad_top"], record["pad_left"],
+            record["crop_h"], record["crop_w"], pad_top, pad_left,
         )
     if mask.shape != size[::-1]:
         raise ValueError("Stored foreground mask geometry does not match foreground image")
+    if (layout == "native_tight_rect_v1" or (pad_top is None and pad_left is None)) and mask.shape != (
+        int(record["crop_h"]), int(record["crop_w"])
+    ):
+        raise ValueError("Stored foreground mask geometry does not match tight rectangle crop")
     return mask
 
 

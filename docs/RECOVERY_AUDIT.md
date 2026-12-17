@@ -1,5 +1,30 @@
 # OSR Research — Session Recovery & Phase 2 Audit
 
+## 2026-12-17 · v1.3 Readiness, Build Supervisor & Feature-Contract Recovery Audit
+
+- **Audit Date (UTC)**: `2026-12-17`
+- **Audited Baseline**: `HEAD == origin/main == 76dff1bc733c09f77fe26af124ea98e2930a8109`
+- **Recovered Uncommitted / Untracked Tree**: `33` modified tracked files and `9` untracked files (`scripts/build_supervisor.py`, `scripts/install_build_supervisor.ps1`, `docs/BUILD_SUPERVISOR.md`, `tests/test_build_supervisor.py`, `scripts/qc_sample_v13.py`, `scripts/benchmark_v13.py`, `scripts/verify_resnet50_smoke_v13.py`, `docs/storage/regression_v13.json`, `tests/test_v13_recovery.py`, plus M1 `semantic_analysis.py` feature-contract fixes and v1.3 schema `1.3.0` / `native_tight_rect_v1` pipeline updates).
+- **Policy**: Follows `docs/AGENT_WORKFLOW.md` §4 (defect-preservation rule). Zero fallback, synthetic, or partial metrics were introduced; frozen `src/*.py` preprocessing logic (`C2 + D_adapt`, `master_seed: 42`, `smoke-v1.3/passed.json` source hashes) and historical baselines (`D:/osr_phase1.yaml`, `D:/osr.yaml`, `D:/osr_v12.yaml`, `D:/OSR-Datasets/smoke*`, `D:/OSR-Datasets-v1.2/smoke-v1.2`, `D:/OSR-Datasets/downloads/completed/`) were preserved untouched.
+
+### Factual Defects Discovered and Resolved / Enforced
+
+1. **`scripts/verify_resnet50_smoke_v13.py` historical square-artifact parity gap (Resolved)**:
+   - *Observed defect*: `scripts/verify_resnet50_smoke_v13.py` initially checked only internal `smoke-v1.3` parity without comparing against historical square `D:/OSR-Datasets-v1.2/smoke-v1.2` (`schema_version = "1.2.0"`).
+   - *Resolution*: Added a read-only parity check against `D:/OSR-Datasets-v1.2/smoke-v1.2` verifying exact unpadded foreground RGB/mask equality (`im[pad_top:pad_top+crop_h, pad_left:pad_left+crop_w]`) and `DynamicDataset` `"E4"` / `"foreground"` tensor parity across schema `1.3.0` and `1.2.0` (failing closed if missing or mismatched). Re-verified on `smoke-v1.3` (`run_smoke_0e741ed4226c`): `legacy_square_parity_passed: true`, `all_e3_e4_e5_parity_passed: true`, `56` matched cases across 8 epochs, `exit 0`.
+2. **`tests/test_build_supervisor.py` and `tests/test_download_supervisor.py` `sys.path` package shadowing (Resolved)**:
+   - *Observed defect*: Both test modules inserted `scripts/` at `sys.path[0]`, causing `scripts/convnextv2.py` and `scripts/dinov3.py` to shadow `src/convnextv2/` and `src/dinov3/` during canonical `unittest discover -s tests -v`, producing `7` import/package-shadowing errors out of `172` discovered tests prior to repair.
+   - *Resolution*: Reordered `sys.path` in those two test files so `src/` precedes `scripts/` (leaving `src/` and `scripts/` untouched). Re-running canonical `unittest discover -s tests -v` (`PYTHONPATH='src;tests;.cache\siglip2-deps;.cache\siglip2-transitive'`) passed **`202/202`** tests across all `21` test modules in `321.271s` (`wall 331.891s`, `0` failures, `0` errors, `0` skips).
+3. **`scripts/benchmark_v13.py` GPU-hour budget gate failure (Enforced Hard Halt at R3.8)**:
+   - *Observed measurement*: Across `128` real sources (`116` train + `12` val) and `147` nonempty boxes on `NVIDIA RTX 4000 Ada Generation` (zero fallback/synthetic/partial metrics), `scripts/benchmark_v13.py` measured `dinov2_features_s = 171.5978s` (`filter_mask_total_s = 176.1387s`, `extract_total_s = 195.2096s`), projecting `1,023,233.2s` = **`284.23` GPU hours** for full production (`573,036` sources / `672,578` boxes) — exceeding the `125.0` GPU-hour launch gate (`gpu_hours_within_budget: false`, `gate_passed: false`, `exit 1`). Disk reserve passed (`159.91 GB` steady / `199.69 GB` peak, leaving `631,929,726,807` B [`~631.93 GB`] free reserve >= `100 GiB` [`107,374,182,400` B], `free_reserve_ok: true`).
+   - *Enforcement*: Production launch (`OSR-ImageNet-Build-v13-Supervisor`) was **HALTED** at the R3.8 gate (not registered or started; `0` active Python processes; `D:/OSR-Datasets/downloads/writer.lock` and `D:/OSR-Datasets-v1.3/smoke-v1.3/writer.lock` free).
+
+### Non-Blocking Operational Observation
+
+- In `scripts/build_supervisor.py`, a transient SQLite `> 1.0s` read lock on `state.sqlite` (`?mode=ro`, `timeout=1.0`, catching `sqlite3.OperationalError`) returns `0` progress counts for that single poll cycle (`30s` cadence); stall detection (`1800s` threshold) is unaffected.
+
+---
+
 - **Audit Date (UTC)**: `2026-12-09`
 - **Audited HEAD**: `c48bb8879f674ad4d568a5bb6d6ebe93d28fc064` (`c48bb88`, matching `origin/main` at audit start)
 - **Scope**: Read-only verification and recovery audit of Phase 2 / Phase 2C work (`1e7ca10`, `e28567b`, `c48bb88`), acquisition manifests, archive integrity, software tests, active processes, disk capacity, and baseline preservation.

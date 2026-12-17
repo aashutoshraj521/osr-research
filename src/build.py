@@ -2,21 +2,82 @@
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
 from vision import HASH, Models, initialize, sha, torch  # Import before pyarrow on Windows.
-from storage import source_sha, decode, estimate_storage, ingest, inventory, parse, write
+from storage import source_sha, decode, estimate_storage, ingest, inventory, load_schema, parse, write
 from instance import DEFAULT_SCHEMA_PATH, diagnose_instance, extract, review, verify
 from reports import MaskRehydrator, audit
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import platform
+import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import traceback
 from importlib import metadata
 from pathlib import Path
 import yaml
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+_LOCK_GUARD = threading.Lock()
+_ACTIVE_LOCKS: dict[str, list[object]] = {}
+STOP_EXIT_CODE = 75
+
+
+def _check_stop_requested(root: Path, db: sqlite3.Connection, sig_state: dict[str, bool], phase: str) -> None:
+    if sig_state["requested"] or (root / "STOP").exists() or (root / "SUPERVISOR_STOP").exists():
+        db.commit()
+        print(f"Cooperative stop requested during {phase}; pausing cleanly after checkpoint", flush=True)
+        raise SystemExit(STOP_EXIT_CODE)
+
+
+@contextmanager
+def _acquire_writer_lock(lock_path: Path):
+    """Acquire a reentrant (same-process) non-blocking OS exclusive lock on writer.lock."""
+    resolved = os.path.normcase(str(lock_path.resolve()))
+    with _LOCK_GUARD:
+        entry = _ACTIVE_LOCKS.get(resolved)
+        if entry is not None:
+            entry[0] = int(entry[0]) + 1
+        else:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            f = lock_path.open("a+b")
+            try:
+                if os.name == "nt":
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                f.close()
+                raise PermissionError(f"Another writer holds {lock_path}") from exc
+            _ACTIVE_LOCKS[resolved] = [1, f]
+    try:
+        yield
+    finally:
+        with _LOCK_GUARD:
+            entry = _ACTIVE_LOCKS.get(resolved)
+            if entry is not None:
+                entry[0] = int(entry[0]) - 1
+                if int(entry[0]) <= 0:
+                    _ACTIVE_LOCKS.pop(resolved, None)
+                    f = entry[1]
+                    try:
+                        if os.name == "nt":
+                            f.seek(0)
+                            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    finally:
+                        f.close()
 
 
 def git(folder, *args):
@@ -68,133 +129,171 @@ def duplicate_index(db):
 
 def run(cfg, smoke, root, a, b, db, provenance):
     start = time.monotonic()
-    _ensure_db_schema(db)
     root = Path(root)
     a, b = Path(a), Path(b)
+    with _acquire_writer_lock(root / "writer.lock"):
+        _ensure_db_schema(db)
 
-    if "run_id" not in provenance or not provenance["run_id"]:
-        sig_fallback = hashlib.sha256(
-            json.dumps({k: v for k, v in provenance.items() if k != "git"}, sort_keys=True).encode("utf8")
-        ).hexdigest()
-        provenance["run_id"] = f"run_{'smoke' if smoke else 'prod'}_{sig_fallback[:12]}"
-    provenance.setdefault("schema_version", str(cfg.get("schema_version", "1.2.0")))
-    provenance.setdefault("preprocessing_version", str(cfg.get("preprocessing_version", "1.2")))
-    provenance.setdefault("parquet_compression", str(cfg.get("parquet_compression", "zstd")))
-    run_id = provenance["run_id"]
+        if "run_id" not in provenance or not provenance["run_id"]:
+            sig_fallback = hashlib.sha256(
+                json.dumps({k: v for k, v in provenance.items() if k != "git"}, sort_keys=True).encode("utf8")
+            ).hexdigest()
+            provenance["run_id"] = f"run_{'smoke' if smoke else 'prod'}_{sig_fallback[:12]}"
+        schema_version = str(cfg.get("schema_version", provenance.get("schema_version", "1.3.0")))
+        provenance.setdefault("schema_version", schema_version)
+        provenance.setdefault("preprocessing_version", str(cfg.get("preprocessing_version", "1.2")))
+        provenance.setdefault("parquet_compression", str(cfg.get("parquet_compression", "zstd")))
+        run_id = provenance["run_id"]
+        source_link_mode = str(cfg.get("source_link_mode", "copy"))
 
-    classes, items = inventory(cfg, smoke)
-    print("Inventory", len(items), flush=True)
-    for folder in (a / "metadata", b / "annotations"):
-        write(folder / "class_mapping.json", json.dumps(classes, sort_keys=True).encode("utf8"))
-    for i, item in enumerate(items, 1):
-        sid = item[0]
-        old = db.execute("SELECT data FROM sources WHERE id=?", (sid,)).fetchone()
-        if old:
-            row = json.loads(old[0])
-            if not row["error"]:
-                for path, key, digest in [(item[3], "image", "sha"), (item[4], "xml", "xml_sha")]:
-                    if source_sha(path) != row[digest]:
-                        raise ValueError(f"Input changed {path}")
-                    if not (a / row[key]).exists() or sha(a / row[key]) != row[digest]:
-                        write(a / row[key], path.read_bytes())
-            continue
+        classes, items = inventory(cfg, smoke)
+        print("Inventory", len(items), flush=True)
+        sig_state = {"requested": False}
+        prev_handlers: dict[int, object] = {}
+
+        def _on_stop_signal(_signum, _frame):
+            sig_state["requested"] = True
+
+        if threading.current_thread() is threading.main_thread():
+            for sig_name in ("SIGINT", "SIGTERM"):
+                sig = getattr(signal, sig_name, None)
+                if sig is not None:
+                    prev_handlers[sig] = signal.signal(sig, _on_stop_signal)
         try:
-            row = ingest(item, classes, a)
-            db.execute("INSERT INTO sources VALUES(?,?)", (sid, json.dumps(row)))
-        except Exception:
-            db.execute("INSERT INTO errors VALUES(?,?)", (sid, traceback.format_exc()))
-            db.commit()
-            raise
-        if i % 1000 == 0:
-            db.commit()
-            print("Ingest", i, i / (time.monotonic() - start), "images/s", flush=True)
-    db.commit()
-    duplicate_index(db)
-
-    models = None
-    processed = reused = 0
-    with MaskRehydrator(b / "annotations" / "metadata.parquet", root / "rehydrate_masks.sqlite", ignore_corrupt=True) as rehydrator:
-        for i, (sid, blob) in enumerate(db.execute("SELECT id,data FROM sources ORDER BY id"), 1):
-            row = json.loads(blob)
-            if row["error"]:
-                continue
-            pending = []
-            for box in row["boxes"]:
-                iid = box["instance_id"]
-                old = db.execute("SELECT data, mask_packed FROM instances WHERE id=?", (iid,)).fetchone()
+            _check_stop_requested(root, db, sig_state, "inventory")
+            for folder in (a / "metadata", b / "annotations"):
+                write(folder / "class_mapping.json", json.dumps(classes, sort_keys=True).encode("utf8"))
+            for i, item in enumerate(items, 1):
+                _check_stop_requested(root, db, sig_state, "ingest")
+                sid = item[0]
+                old = db.execute("SELECT data FROM sources WHERE id=?", (sid,)).fetchone()
                 if old:
+                    row = json.loads(old[0])
+                    if not row["error"]:
+                        for path, key, digest in [(item[3], "image", "sha"), (item[4], "xml", "xml_sha")]:
+                            if source_sha(path) != row[digest]:
+                                raise ValueError(f"Input changed {path}")
+                            if not (a / row[key]).exists() or sha(a / row[key]) != row[digest]:
+                                write(a / row[key], path.read_bytes())
+                    if not smoke and i % 10000 == 0:
+                        print("IngestVerify", i, flush=True)
+                    continue
+                try:
+                    row = ingest(item, classes, a, source_link_mode=source_link_mode)
+                    db.execute("INSERT INTO sources VALUES(?,?)", (sid, json.dumps(row)))
+                except Exception:
+                    db.execute("INSERT INTO errors VALUES(?,?)", (sid, traceback.format_exc()))
+                    db.commit()
+                    raise
+                if i % 1000 == 0:
+                    db.commit()
+                    print("Ingest", i, i / (time.monotonic() - start), "images/s", flush=True)
+            db.commit()
+            duplicate_index(db)
+            _check_stop_requested(root, db, sig_state, "duplicate_index")
+
+            models = None
+            processed = reused = 0
+            with MaskRehydrator(b / "annotations" / "metadata.parquet", root / "rehydrate_masks.sqlite", ignore_corrupt=True) as rehydrator:
+                for i, (sid, blob) in enumerate(db.execute("SELECT id,data FROM sources ORDER BY id"), 1):
+                    _check_stop_requested(root, db, sig_state, "extract")
+                    row = json.loads(blob)
+                    if row["error"]:
+                        continue
+                    pending = []
+                    for box in row["boxes"]:
+                        iid = box["instance_id"]
+                        old = db.execute("SELECT data, mask_packed FROM instances WHERE id=?", (iid,)).fetchone()
+                        if old:
+                            try:
+                                rec = json.loads(old[0])
+                                mask_packed = bytes(old[1]) if old[1] is not None else None
+                                if mask_packed is None and int(rec["meta"]["expanded_mask_area_px"]) > 0:
+                                    mask_packed = rehydrator.get(iid)
+                                verify(b, rec, mask_packed)
+                                reused += 1
+                                continue
+                            except (OSError, ValueError, KeyError, json.JSONDecodeError):
+                                db.execute("DELETE FROM instances WHERE id=?", (iid,))
+                        pending.append(box)
+                    if not pending:
+                        if not smoke and i % 10000 == 0:
+                            print("ExtractVerify", i, "reused", reused, flush=True)
+                        continue
+                    if models is None:
+                        models = Models(Path(cfg["repo"]).resolve(), Path(cfg["weights"]))
                     try:
-                        rec = json.loads(old[0])
-                        mask_packed = bytes(old[1]) if old[1] is not None else None
+                        rgb = decode((a / row["image"]).read_bytes())[0]
+                        models.encode(rgb)
+                    except Exception:
+                        db.execute("INSERT INTO errors VALUES(?,?)", (sid, traceback.format_exc()))
+                        db.commit()
+                        continue
+                    for box in pending:
+                        iid = box["instance_id"]
+                        try:
+                            rec, mask_packed = extract(
+                                models,
+                                b,
+                                rgb,
+                                row,
+                                box,
+                                classes,
+                                run_id=run_id,
+                                schema_version=schema_version,
+                            )
+                            blob_val = sqlite3.Binary(mask_packed) if mask_packed is not None else None
+                            db.execute(
+                                "INSERT INTO instances(id, sid, data, mask_packed) VALUES(?,?,?,?)",
+                                (iid, sid, json.dumps(rec, allow_nan=False), blob_val),
+                            )
+                            processed += 1
+                        except Exception:
+                            traceback.print_exc()
+                            db.execute("INSERT INTO errors VALUES(?,?)", (iid, traceback.format_exc()))
+                        db.commit()
+                    if smoke or i % 100 == 0:
+                        print(i, sid, processed, "new", reused, "reused", processed / (time.monotonic() - start), "objects/s", flush=True)
+                    _check_stop_requested(root, db, sig_state, "extract")
+
+                _check_stop_requested(root, db, sig_state, "review")
+                near, quarantine = set(), set()
+                for x, y, _d, _exact, cross in db.execute("SELECT a,b,d,exact,crossing FROM pairs"):
+                    near.update((x, y))
+                    if cross:
+                        quarantine.update((x, y))
+                for sid, blob in db.execute("SELECT id,data FROM sources ORDER BY id"):
+                    row = json.loads(blob)
+                    if row["error"]:
+                        continue
+                    source_rows = []
+                    for box in row["boxes"]:
+                        iid = box["instance_id"]
+                        res = db.execute("SELECT data, mask_packed FROM instances WHERE id=?", (iid,)).fetchone()
+                        if res is None:
+                            continue
+                        rec = json.loads(res[0])
+                        mask_packed = bytes(res[1]) if res[1] is not None else None
                         if mask_packed is None and int(rec["meta"]["expanded_mask_area_px"]) > 0:
                             mask_packed = rehydrator.get(iid)
-                        verify(b, rec, mask_packed)
-                        reused += 1
-                        continue
-                    except (OSError, ValueError, KeyError, json.JSONDecodeError):
-                        db.execute("DELETE FROM instances WHERE id=?", (iid,))
-                pending.append(box)
-            if not pending:
-                continue
-            if models is None:
-                models = Models(Path(cfg["repo"]).resolve(), Path(cfg["weights"]))
-            try:
-                rgb = decode((a / row["image"]).read_bytes())[0]
-                models.encode(rgb)
-            except Exception:
-                db.execute("INSERT INTO errors VALUES(?,?)", (sid, traceback.format_exc()))
+                        if int(rec["meta"]["expanded_mask_area_px"]) > 0 and mask_packed is None:
+                            continue
+                        source_rows.append((rec, mask_packed))
+                    if source_rows:
+                        review(source_rows, sid in near, sid in quarantine)
+                        for rec, _ in source_rows:
+                            db.execute(
+                                "UPDATE instances SET data=? WHERE id=?",
+                                (json.dumps(rec, allow_nan=False), rec["meta"]["instance_id"]),
+                            )
                 db.commit()
-                continue
-            for box in pending:
-                iid = box["instance_id"]
-                try:
-                    rec, mask_packed = extract(models, b, rgb, row, box, classes, run_id=run_id)
-                    blob_val = sqlite3.Binary(mask_packed) if mask_packed is not None else None
-                    db.execute(
-                        "INSERT INTO instances(id, sid, data, mask_packed) VALUES(?,?,?,?)",
-                        (iid, sid, json.dumps(rec, allow_nan=False), blob_val),
-                    )
-                    processed += 1
-                except Exception:
-                    traceback.print_exc()
-                    db.execute("INSERT INTO errors VALUES(?,?)", (iid, traceback.format_exc()))
-                db.commit()
-            if smoke or i % 100 == 0:
-                print(i, sid, processed, "new", reused, "reused", processed / (time.monotonic() - start), "objects/s", flush=True)
 
-        near, quarantine = set(), set()
-        for x, y, _d, _exact, cross in db.execute("SELECT a,b,d,exact,crossing FROM pairs"):
-            near.update((x, y))
-            if cross:
-                quarantine.update((x, y))
-        for sid, blob in db.execute("SELECT id,data FROM sources ORDER BY id"):
-            row = json.loads(blob)
-            if row["error"]:
-                continue
-            source_rows = []
-            for box in row["boxes"]:
-                iid = box["instance_id"]
-                res = db.execute("SELECT data, mask_packed FROM instances WHERE id=?", (iid,)).fetchone()
-                if res is None:
-                    continue
-                rec = json.loads(res[0])
-                mask_packed = bytes(res[1]) if res[1] is not None else None
-                if mask_packed is None and int(rec["meta"]["expanded_mask_area_px"]) > 0:
-                    mask_packed = rehydrator.get(iid)
-                if int(rec["meta"]["expanded_mask_area_px"]) > 0 and mask_packed is None:
-                    continue
-                source_rows.append((rec, mask_packed))
-            if source_rows:
-                review(source_rows, sid in near, sid in quarantine)
-                for rec, _ in source_rows:
-                    db.execute(
-                        "UPDATE instances SET data=? WHERE id=?",
-                        (json.dumps(rec, allow_nan=False), rec["meta"]["instance_id"]),
-                    )
-        db.commit()
-
-    print("Inferred", processed, "reused", reused, flush=True)
-    audit(a, b, db, classes, provenance, start, len(items), cfg=cfg)
+            _check_stop_requested(root, db, sig_state, "audit")
+            print("Inferred", processed, "reused", reused, flush=True)
+            audit(a, b, db, classes, provenance, start, len(items), cfg=cfg)
+        finally:
+            for sig, prev in prev_handlers.items():
+                signal.signal(sig, prev)
 
 
 def _run_diagnose_instance(cfg, args) -> None:
@@ -213,7 +312,7 @@ def _run_diagnose_instance(cfg, args) -> None:
     if args.dataset_root is not None:
         ds_root = args.dataset_root.resolve()
     elif args.smoke:
-        ds_root = (Path(cfg["destination"]).resolve() / "smoke-v1.2").resolve()
+        ds_root = (Path(cfg["destination"]).resolve() / str(cfg.get("smoke_dir", "smoke-v1.3"))).resolve()
     else:
         raise ValueError("--diagnose-instance requires --dataset-root <DIR> or --smoke")
 
@@ -306,7 +405,16 @@ def _run_diagnose_instance(cfg, args) -> None:
 
     models = Models(repo, Path(cfg["weights"]))
     models.encode(rgb)
-    inst_dir = diagnose_instance(models, rgb, source_row, box, classes, out_dir, run_id="diagnostic")
+    inst_dir = diagnose_instance(
+        models,
+        rgb,
+        source_row,
+        box,
+        classes,
+        out_dir,
+        run_id="diagnostic",
+        schema_version=str(cfg.get("schema_version", "1.3.0")),
+    )
     print(inst_dir)
 
 
@@ -324,11 +432,23 @@ def main():
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf8"))
 
-    if (cfg["schema_version"], cfg["preprocessing_version"], cfg["parquet_compression"],
-        cfg["smoke_dir"], cfg["source_link_mode"]) != ("1.2.0", "1.2", "zstd", "smoke-v1.2", "copy"):
+    schema_version = str(cfg["schema_version"])
+    preprocessing_version = str(cfg["preprocessing_version"])
+    parquet_compression = str(cfg["parquet_compression"])
+    smoke_dir_name = str(cfg["smoke_dir"])
+    source_link_mode = str(cfg["source_link_mode"])
+    if (schema_version, preprocessing_version, parquet_compression, smoke_dir_name, source_link_mode) not in {
+        ("1.3.0", "1.2", "zstd", "smoke-v1.3", "copy"),
+        ("1.2.0", "1.2", "zstd", "smoke-v1.2", "copy"),
+    }:
         raise ValueError("Unsupported storage configuration")
-    if sha(cfg["schema_path"]) != sha(DEFAULT_SCHEMA_PATH):
+    schema_path = Path(cfg["schema_path"])
+    if not schema_path.is_absolute():
+        schema_path = Path(__file__).resolve().parents[1] / schema_path
+    if schema_version == "1.3.0" and sha(schema_path) != sha(DEFAULT_SCHEMA_PATH):
         raise ValueError("Invalid schema path")
+    load_schema(schema_path, schema_version=schema_version)
+
     if args.estimate_storage:
         inv_path = args.inventory
         if inv_path is None:
@@ -358,7 +478,7 @@ def main():
         for k in ("train_images", "validation_images", "train_xml", "validation_xml", "weights", "repo")
     ):
         raise ValueError("Unsafe destination")
-    smoke_root = base / "smoke-v1.2"
+    smoke_root = base / smoke_dir_name
     root = smoke_root if args.smoke else base
     a, b = root / "ImageNet-BBox", root / "ImageNet-Instance-Foreground"
     repo = Path(cfg["repo"]).resolve()
@@ -369,16 +489,13 @@ def main():
         if sha(Path(cfg["weights"]) / name) != digest:
             raise ValueError(name)
 
-    schema_version = str(cfg.get("schema_version", "1.2.0"))
-    preprocessing_version = str(cfg.get("preprocessing_version", "1.2"))
-    parquet_compression = str(cfg.get("parquet_compression", "zstd"))
     provenance = dict(
         smoke=args.smoke,
         schema_version=schema_version,
         preprocessing_version=preprocessing_version,
         parquet_compression=parquet_compression,
         inventory_sha256=sha(cfg["verified_inventory"]) if cfg.get("verified_inventory") else None,
-        schema_sha256=sha(DEFAULT_SCHEMA_PATH),
+        schema_sha256=sha(schema_path),
         config_sha256=sha(args.config),
         git=git(".", "rev-parse", "HEAD"),
         source={str(p): sha(p) for p in sorted(Path("src").glob("*.py"))},
@@ -403,43 +520,47 @@ def main():
     provenance["run_id"] = f"run_{'smoke' if args.smoke else 'prod'}_{signature[:12]}"
 
     root.mkdir(parents=True, exist_ok=True)
-    if not args.smoke:
-        proof_path = smoke_root / "passed.json"
-        if not proof_path.is_file():
-            raise FileNotFoundError(f"Smoke verification required before production: missing {proof_path}")
-        proof = json.loads(proof_path.read_text(encoding="utf8"))
-        if any(proof.get(k) != provenance.get(k) for k in ("source", "schema_sha256", "config_sha256", "weights", "packages", "hq_revision")):
-            raise ValueError("Repeat smoke with current configuration")
-        regression = json.loads((smoke_root / "regression.json").read_text())
-        if regression["matched"] != 7 or regression["run_id"] != proof["run_id"]:
-            raise ValueError("Smoke regression required")
-        for key in ("train_archive","validation_archive","train_xml","validation_xml"):
-            if sha(cfg[key]) != verified["sha256"][key]:
-                raise ValueError(f"Input mismatch: {key}")
-        for name in ("meta.mat","ILSVRC2012_validation_ground_truth.txt"):
-            if sha(Path(cfg["devkit"])/name) != verified["sha256"][name]:
-                raise ValueError("Devkit mismatch")
-        est = estimate_storage(cfg, smoke=False, destination=root, annotation_counts=verified)
-        print(json.dumps(est, indent=2))
-        if not (root / "state.sqlite").exists() and not est["fits_on_destination"]:
-            raise OSError(
-                f"Insufficient projected space at {root}: "
-                f"peak_simultaneous_disk_bytes={est['peak_simultaneous_disk_bytes']} > "
-                f"available_disk_bytes={est['available_disk_bytes']}"
-            )
-    if not (root / "state.sqlite").exists() and (a.exists() or b.exists()):
-        raise FileExistsError("Unmanaged dataset at destination")
-    db = sqlite3.connect(root / "state.sqlite")
-    _ensure_db_schema(db)
-    if not db.execute("SELECT * FROM signature").fetchone():
-        db.execute("INSERT INTO signature VALUES(?)", (signature,))
-        db.commit()
-    if db.execute("SELECT value FROM signature").fetchone()[0] != signature:
-        raise ValueError("Run signature changed; use a fresh destination")
-    if args.smoke:
-        (root / "passed.json").unlink(missing_ok=True)
-    write(b / "config.yaml", args.config.read_bytes())
-    run(cfg, args.smoke, root, a, b, db, provenance)
+    with _acquire_writer_lock(root / "writer.lock"):
+        if not args.smoke:
+            proof_path = smoke_root / "passed.json"
+            if not proof_path.is_file():
+                raise FileNotFoundError(f"Smoke verification required before production: missing {proof_path}")
+            proof = json.loads(proof_path.read_text(encoding="utf8"))
+            if any(proof.get(k) != provenance.get(k) for k in ("source", "schema_sha256", "config_sha256", "weights", "packages", "hq_revision")):
+                raise ValueError("Repeat smoke with current configuration")
+            regression = json.loads((smoke_root / "regression.json").read_text())
+            if regression["matched"] != 7 or regression["run_id"] != proof["run_id"]:
+                raise ValueError("Smoke regression required")
+            for key in ("train_archive","validation_archive","train_xml","validation_xml"):
+                if sha(cfg[key]) != verified["sha256"][key]:
+                    raise ValueError(f"Input mismatch: {key}")
+            for name in ("meta.mat","ILSVRC2012_validation_ground_truth.txt"):
+                if sha(Path(cfg["devkit"])/name) != verified["sha256"][name]:
+                    raise ValueError("Devkit mismatch")
+            est = estimate_storage(cfg, smoke=False, destination=root, annotation_counts=verified)
+            print(json.dumps(est, indent=2))
+            if not (root / "state.sqlite").exists() and not est["fits_on_destination"]:
+                raise OSError(
+                    f"Insufficient projected space at {root}: "
+                    f"peak_simultaneous_disk_bytes={est['peak_simultaneous_disk_bytes']} > "
+                    f"available_disk_bytes={est['available_disk_bytes']}"
+                )
+        if not (root / "state.sqlite").exists() and (a.exists() or b.exists()):
+            raise FileExistsError("Unmanaged dataset at destination")
+        db = sqlite3.connect(root / "state.sqlite")
+        try:
+            _ensure_db_schema(db)
+            if not db.execute("SELECT * FROM signature").fetchone():
+                db.execute("INSERT INTO signature VALUES(?)", (signature,))
+                db.commit()
+            if db.execute("SELECT value FROM signature").fetchone()[0] != signature:
+                raise ValueError("Run signature changed; use a fresh destination")
+            if args.smoke:
+                (root / "passed.json").unlink(missing_ok=True)
+            write(b / "config.yaml", args.config.read_bytes())
+            run(cfg, args.smoke, root, a, b, db, provenance)
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":

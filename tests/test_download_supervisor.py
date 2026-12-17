@@ -17,8 +17,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+SRC_DIR = REPO_ROOT / "src"
+_src_norm = os.path.normcase(str(SRC_DIR.resolve()))
+_scripts_norm = os.path.normcase(str(SCRIPTS_DIR.resolve()))
+if not any(os.path.normcase(os.path.abspath(p)) == _src_norm for p in sys.path):
+    sys.path.insert(0, str(SRC_DIR))
+_src_idx = next(i for i, p in enumerate(sys.path) if os.path.normcase(os.path.abspath(p)) == _src_norm)
+if any(i < _src_idx and os.path.normcase(os.path.abspath(p)) == _scripts_norm for i, p in enumerate(sys.path)):
+    sys.path[:] = [p for p in sys.path if os.path.normcase(os.path.abspath(p)) != _scripts_norm]
+if not any(os.path.normcase(os.path.abspath(p)) == _scripts_norm for p in sys.path):
+    sys.path.append(str(SCRIPTS_DIR))
 
 import download_imagenet  # noqa: E402
 import download_supervisor  # noqa: E402

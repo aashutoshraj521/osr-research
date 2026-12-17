@@ -331,6 +331,90 @@ class DinoTests(unittest.TestCase):
             self.assertIn("hard", measured["evaluations"]["original"]["unknown_nearest_centroid_cosine"]["by_difficulty"])
             self.assertEqual(measured["representation_stability"]["count"], 3)
 
+    def test_schema_v13_tight_rect_training_geometry_and_masks(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            root.joinpath("annotations").mkdir()
+            root.joinpath("splits").mkdir()
+            labels = ["n00000001", "n00000002", "n00000003"]
+            classes = {
+                "known_train": labels[:2],
+                "known_validation": labels[:2],
+                "known_test": labels[:2],
+                "unknown_test": labels[2:],
+                "unknown_difficulty": {labels[2]: "hard"},
+            }
+            root.joinpath("classes.json").write_text(json.dumps(classes))
+            rows, assignments, membership = [], [], {"train": [], "validation": []}
+            # Non-square tight crop (12x24) inside 36x40 source image, with genuine black pixel
+            orig_h, orig_w = 36, 40
+            ch, cw = 12, 24
+            y0, x0 = 6, 8
+            for idx, (part, wnid) in enumerate(
+                [("known_train", labels[0]), ("known_train", labels[1]),
+                 ("known_validation", labels[0]), ("known_validation", labels[1]),
+                 ("known_test", labels[0]), ("known_test", labels[1]),
+                 ("unknown_test", labels[2])]
+            ):
+                src_id = f"v13-src-{idx}"
+                img = np.random.default_rng(100 + idx).integers(1, 255, (orig_h, orig_w, 3), dtype=np.uint8)
+                img[y0 + 3, x0 + 5] = 0
+                crop_mask = np.zeros((ch, cw), dtype=bool)
+                crop_mask[0, 0] = crop_mask[-1, -1] = True
+                crop_mask[2:10, 4:20] = True
+                crop_rgb = np.where(crop_mask[..., None], img[y0:y0 + ch, x0:x0 + cw], np.uint8(0))
+                original, foreground, xml = (root / f"{src_id}{suf}" for suf in (".jpg", ".png", ".xml"))
+                Image.fromarray(img).save(original)
+                Image.fromarray(crop_rgb).save(foreground)
+                xml.write_text(f"<annotation><object><name>{wnid}</name></object></annotation>")
+                split = "train" if part == "known_train" else "validation"
+                iid = f"{src_id}__box_00"
+                rows.append({
+                    **pack_mask(crop_mask),
+                    "instance_id": iid, "source_image_id": src_id, "source_split": split,
+                    "box_idx": 0, "wnid": wnid, "disposition": "PASS", "active_membership": True,
+                    "bbox_image_path": original.name, "final_image_path": foreground.name,
+                    "bbox_annotation_path": xml.name,
+                    "storage_layout": "native_tight_rect_v1",
+                    "crop_x0": x0, "crop_y0": y0, "crop_w": cw, "crop_h": ch,
+                    "stored_height": ch, "stored_width": cw,
+                    "canvas_size": None, "pad_top": None, "pad_bottom": None,
+                    "pad_left": None, "pad_right": None, "dx": None, "dy": None,
+                    "orig_height": orig_h, "orig_width": orig_w,
+                    "source_image_sha256": hashlib.sha256(original.read_bytes()).hexdigest(),
+                    "final_image_sha256": hashlib.sha256(foreground.read_bytes()).hexdigest(),
+                    "source_xml_sha256": hashlib.sha256(xml.read_bytes()).hexdigest(),
+                })
+                assignments.append((iid, part))
+                membership[split].append((iid, wnid, foreground.name))
+            table = pa.Table.from_pylist(rows)
+            pq.write_table(table, root / "annotations" / "metadata.parquet")
+            with (root / "cohort.csv").open("w", newline="") as stream:
+                csv.writer(stream).writerows([("instance_id", "partition"), *assignments])
+            for split, srows in membership.items():
+                with (root / "splits" / f"{split}.csv").open("w", newline="") as stream:
+                    csv.writer(stream).writerows([("instance_id", "wnid", "image"), *srows])
+            spec = root / "dataset.json"
+            spec.write_text(json.dumps({
+                "bbox_root": ".", "foreground_root": ".", "class_split": "classes.json", "cohort": "cohort.csv",
+                "sampling": "matched_instance_exposures", "selection_condition": "original",
+            }))
+            samples, _, manifest, _, exposure = read_study(spec, include_training_geometry=True)
+            fg_frac = exposure["training_geometry"]["median_mask_fraction_foreground"]
+            orig_frac = exposure["training_geometry"]["median_mask_fraction_original"]
+            expected_fg_count = int(crop_mask.sum())
+            self.assertAlmostEqual(fg_frac, expected_fg_count / (ch * cw), places=6)
+            self.assertAlmostEqual(orig_frac, expected_fg_count / (orig_h * orig_w), places=6)
+            cfg = small_config()
+            ds = SSLDataset(samples, "foreground", MultiCrop(cfg["crops"]), run_seed=cfg["seed"],
+                            masks=diagnostic_masks(manifest, samples, 2))
+            self.assertEqual(ds[0]["foreground_diagnostic"][0].item(), 1)
+            # Fake non-null canvas_size alongside native_tight_rect_v1 must be rejected
+            bad_rows = [dict(r, canvas_size=24) for r in rows]
+            pq.write_table(pa.Table.from_pylist(bad_rows), manifest)
+            with self.assertRaisesRegex(ValueError, "native_tight_rect_v1"):
+                read_study(spec, include_training_geometry=True)
+
 
 if __name__ == "__main__":
     unittest.main()

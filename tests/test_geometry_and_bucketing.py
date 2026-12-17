@@ -225,6 +225,96 @@ class GeometryTests(unittest.TestCase):
         self.assertGreater(stats["overall"]["foreground_occupancy_tight_rect"]["mean"],
                            stats["overall"]["foreground_occupancy_square_canvas"]["mean"])
 
+    def test_foreground_parquet_v13_native_tight_rect_and_tamper(self):
+        with TemporaryDirectory() as tmp:
+            parquet_path = Path(tmp) / "metadata_v13.parquet"
+            # Case 1: tight rect 10x20 (stored directly as 10x20, null square fields)
+            m1 = np.zeros((10, 20), dtype=bool)
+            m1[0, 0] = m1[9, 19] = True
+            m1[2:8, 3:17] = True
+            fg1 = int(m1.sum())
+            p1 = pack_mask(m1)
+
+            # Case 2: tight rect 30x12 (stored directly as 30x12, null square fields)
+            m2 = np.zeros((30, 12), dtype=bool)
+            m2[0, 1] = m2[29, 10] = True
+            m2[2:28, 0] = True
+            m2[10, 11] = True
+            fg2 = int(m2.sum())
+            p2 = pack_mask(m2)
+
+            rows = [
+                {
+                    "instance_id": "v13_1__box_00", "source_image_id": "v13_1", "source_split": "train",
+                    "wnid": "n00000001", "class_name": "class_one", "box_idx": 0,
+                    "orig_width": 40, "orig_height": 30,
+                    "corrected_bbox_xyxy": [5, 5, 30, 20], "crop_bbox_xyxy": [6, 6, 26, 16],
+                    "crop_w": 20, "crop_h": 10, "stored_width": 20, "stored_height": 10,
+                    "storage_layout": "native_tight_rect_v1",
+                    "canvas_size": None, "pad_top": None, "pad_bottom": None, "pad_left": None, "pad_right": None,
+                    "background_pixel_count": 200 - fg1, "disposition": "PASS", "active_membership": True,
+                    **p1,
+                },
+                {
+                    "instance_id": "v13_2__box_00", "source_image_id": "v13_2", "source_split": "train",
+                    "wnid": "n00000002", "class_name": "class_two", "box_idx": 0,
+                    "orig_width": 40, "orig_height": 40,
+                    "corrected_bbox_xyxy": [10, 0, 26, 35], "crop_bbox_xyxy": [12, 2, 24, 32],
+                    "crop_w": 12, "crop_h": 30, "stored_width": 12, "stored_height": 30,
+                    "storage_layout": "native_tight_rect_v1",
+                    "canvas_size": None, "pad_top": None, "pad_bottom": None, "pad_left": None, "pad_right": None,
+                    "background_pixel_count": 360 - fg2, "disposition": "FLAGGED_FOR_REVIEW", "active_membership": True,
+                    **p2,
+                },
+                {
+                    "instance_id": "v13_3__box_00", "source_image_id": "v13_3", "source_split": "train",
+                    "wnid": "n00000002", "class_name": "class_two", "box_idx": 0,
+                    "orig_width": 20, "orig_height": 20,
+                    "corrected_bbox_xyxy": [0, 0, 10, 10], "crop_bbox_xyxy": None,
+                    "crop_w": None, "crop_h": None, "stored_width": None, "stored_height": None,
+                    "storage_layout": "native_tight_rect_v1",
+                    "canvas_size": None, "pad_top": None, "pad_bottom": None, "pad_left": None, "pad_right": None,
+                    "background_pixel_count": 0, "disposition": "REJECTED", "active_membership": False,
+                    "mask_packed": None, "mask_height": None, "mask_width": None,
+                    "mask_encoding_version": "packbits_v1", "mask_bit_order": "big",
+                    "foreground_pixel_count": 0, "mask_packed_sha256": None,
+                },
+            ]
+            pq.write_table(pa.Table.from_pylist(rows), parquet_path)
+            tbl, summary = load_foreground_parquet_geometry(parquet_path, verify_masks=True)
+            self.assertEqual(summary["retained_foreground_rows"], 2)
+            self.assertEqual(summary["masks_verified"], 2)
+            recs = tbl.to_pylist()
+            self.assertEqual((recs[0]["height"], recs[0]["width"]), (10, 20))
+            self.assertEqual(recs[0]["tight_rect_area"], 200)
+            self.assertEqual(recs[0]["square_canvas_area"], 400)
+            self.assertEqual(recs[0]["external_square_padding_px"], 200)
+            self.assertAlmostEqual(recs[0]["foreground_occupancy_tight_rect"], fg1 / 200)
+
+            # Tamper tight bounds (drop bottom edge) -> verify_masks must catch it
+            m_nontight = m1.copy()
+            m_nontight[9, :] = False
+            p_nt = pack_mask(m_nontight)
+            bad_rows = [dict(rows[0], **p_nt, background_pixel_count=200 - int(m_nontight.sum())), *rows[1:]]
+            pq.write_table(pa.Table.from_pylist(bad_rows), parquet_path)
+            with self.assertRaises(ValueError):
+                load_foreground_parquet_geometry(parquet_path, verify_masks=True)
+
+            # Fake non-null canvas_size under native_tight_rect_v1 must fail
+            bad_sq = [dict(rows[0], canvas_size=20), *rows[1:]]
+            pq.write_table(pa.Table.from_pylist(bad_sq), parquet_path)
+            with self.assertRaises(ValueError):
+                load_foreground_parquet_geometry(parquet_path, verify_masks=True)
+
+        smoke_v13 = Path("D:/OSR-Datasets-v1.3/smoke-v1.3/ImageNet-Instance-Foreground/annotations/metadata.parquet")
+        if smoke_v13.is_file():
+            tbl13, sum13 = load_foreground_parquet_geometry(smoke_v13, verify_masks=True)
+            self.assertEqual(sum13["retained_foreground_rows"], 7)
+            self.assertEqual(sum13["masks_verified"], 7)
+            stats13 = compute_geometry_statistics(tbl13)
+            self.assertEqual(stats13["num_classes"], 4)
+
+
     def test_classwise_mean_dimension_dispersion_and_leakage_policy(self):
         # Class A: uniform aspect ~1:2 (160x320), Class B: bimodal extreme (112x448 & 448x112)
         heights = [160, 162, 158, 160, 112, 112, 448, 448]

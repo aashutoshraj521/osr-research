@@ -278,3 +278,110 @@ class DynamicPreprocessingTests(unittest.TestCase):
                                     for name, value in left["model"].items()))
         finally:
             torch.set_num_threads(previous_threads)
+
+    def test_schema_v13_tight_rect_and_v12_backward_compat(self):
+        h, w = self.mask.shape
+        # 1) Explicit schema 1.3.0 metadata.parquet (stored_height == crop_h, stored_width == crop_w, null square fields)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original, foreground, manifest = (root / n for n in ("source.png", "foreground.png", "metadata.parquet"))
+            Image.fromarray(self.rgb).save(original)
+            Image.fromarray(self.foreground).save(foreground)
+            iid = "v13__box_00"
+            packed = pack_mask(self.mask)
+            v13_row = {
+                **self.record, **packed, "instance_id": iid,
+                "storage_layout": "native_tight_rect_v1",
+                "stored_height": h, "stored_width": w,
+                "canvas_size": None, "pad_top": None, "pad_bottom": None,
+                "pad_left": None, "pad_right": None, "dx": None, "dy": None,
+            }
+            schema = pa.schema([
+                pa.field("orig_height", pa.int32()),
+                pa.field("orig_width", pa.int32()),
+                pa.field("crop_x0", pa.int32()),
+                pa.field("crop_y0", pa.int32()),
+                pa.field("crop_h", pa.int32()),
+                pa.field("crop_w", pa.int32()),
+                pa.field("stored_height", pa.int32()),
+                pa.field("stored_width", pa.int32()),
+                pa.field("storage_layout", pa.string()),
+                pa.field("canvas_size", pa.int32()),
+                pa.field("pad_top", pa.int32()),
+                pa.field("pad_bottom", pa.int32()),
+                pa.field("pad_left", pa.int32()),
+                pa.field("pad_right", pa.int32()),
+                pa.field("dx", pa.int32()),
+                pa.field("dy", pa.int32()),
+                pa.field("instance_id", pa.string()),
+                pa.field("mask_packed", pa.binary()),
+                pa.field("mask_height", pa.int32()),
+                pa.field("mask_width", pa.int32()),
+                pa.field("mask_encoding_version", pa.string()),
+                pa.field("mask_bit_order", pa.string()),
+                pa.field("mask_packed_sha256", pa.string()),
+                pa.field("foreground_pixel_count", pa.int64()),
+            ])
+            pq.write_table(pa.Table.from_pylist([v13_row], schema=schema), manifest)
+            row = SimpleNamespace(instance_id=iid, source_id="source", source_split="train", box_idx=0,
+                                  wnid=KNOWN[0], label=0, original=original, foreground=foreground,
+                                  partition="known_train", difficulty="")
+            geometry = read_geometry(manifest, [row])
+            self.assertEqual(geometry[iid]["storage_layout"], "native_tight_rect_v1")
+            self.assertEqual((geometry[iid]["stored_height"], geometry[iid]["stored_width"]), (h, w))
+            self.assertNotIn("canvas_size", geometry[iid])
+            self.assertIsNone(pq.read_table(manifest).to_pylist()[0]["canvas_size"])
+            datasets = [DynamicDataset([row], {"known_train"}, cond, manifest, geometry, SHAPES,
+                                       training=True, seed_run="v13", atlas=self.noise, known=KNOWN)
+                        for cond in ("E1", "E2", "E3", "E4", "E5")]
+            try:
+                r3, r4, r5 = (datasets[2].render(0), datasets[3].render(0), datasets[4].render(0))
+                self.assertTrue(np.array_equal(r3.mask, r4.mask))
+                self.assertTrue(np.array_equal(r4.mask, r5.mask))
+                self.assertTrue(np.array_equal(r3.rgb_uint8[r4.mask], r4.rgb_uint8[r4.mask]))
+                self.assertTrue(np.array_equal(r4.rgb_uint8[r4.mask], r5.rgb_uint8[r4.mask]))
+                i3, i4, i5 = (datasets[2][0]["image"], datasets[3][0]["image"], datasets[4][0]["image"])
+                self.assertTrue(torch.equal(i3[:, r4.mask], i4[:, r4.mask]))
+                self.assertTrue(torch.equal(i4[:, r4.mask], i5[:, r4.mask]))
+            finally:
+                for d in datasets:
+                    if d.masks:
+                        d.masks.close()
+
+            # Reject fake non-null square padding under native_tight_rect_v1
+            with self.assertRaises(ValueError):
+                recover_tight_rectangle(self.foreground, self.mask,
+                                        {**self.record, "storage_layout": "native_tight_rect_v1", "canvas_size": w})
+
+        # 2) Legacy schema 1.2.0 centered square metadata.parquet still works seamlessly
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            s = max(h, w)
+            top = (s - h) // 2
+            canvas = np.zeros((s, s, 3), dtype=np.uint8)
+            sq_mask = np.zeros((s, s), dtype=bool)
+            canvas[top:top + h] = self.foreground
+            sq_mask[top:top + h] = self.mask
+            original, foreground, manifest = (root / n for n in ("source.png", "foreground.png", "metadata.parquet"))
+            Image.fromarray(self.rgb).save(original)
+            Image.fromarray(canvas).save(foreground)
+            iid = "v12__box_00"
+            v12_row = {
+                **self.record, **pack_mask(sq_mask), "instance_id": iid,
+                "canvas_size": s, "pad_top": top, "pad_bottom": s - h - top, "pad_left": 0, "pad_right": 0,
+            }
+            pq.write_table(pa.Table.from_pylist([v12_row]), manifest)
+            row = SimpleNamespace(instance_id=iid, source_id="source", source_split="train", box_idx=0,
+                                  wnid=KNOWN[0], label=0, original=original, foreground=foreground,
+                                  partition="known_train", difficulty="")
+            geometry = read_geometry(manifest, [row])
+            ds = DynamicDataset([row], {"known_train"}, "E4", manifest, geometry, SHAPES,
+                                training=True, seed_run="v12", atlas=self.noise, known=KNOWN)
+            try:
+                rendered = ds.render(0)
+                self.assertEqual(rendered.mask.dtype, bool)
+                self.assertGreater(int(rendered.mask.sum()), 0)
+                self.assertEqual(ds[0]["image"].ndim, 3)
+            finally:
+                if ds.masks:
+                    ds.masks.close()

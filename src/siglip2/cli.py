@@ -12,6 +12,7 @@ from convnextv2.cli import bind_pair, report, test_images
 from convnextv2.data import BucketDataset
 from dinov3.data import read_study
 from dinov3.trainer import select_device
+from osr.export import bind_export
 from standard_vit.config import read_json
 from standard_vit.data import ClassSplit, InputTransform, PARTITIONS
 from standard_vit.features import feature_contract
@@ -213,8 +214,6 @@ def main(argv=None):
             normalization="unit_l2" if representation == "alignment" else "native_attention_pool",
         )
         if args.action == "features":
-            from osr.export import bind_export
-
             bind_export({**provenance, "feature_representation": representation}, model, args.classifier_parameters)
             data = dataset({args.partition}, args.condition)
             export_features(model, data, base, device, args.output,
@@ -225,6 +224,7 @@ def main(argv=None):
             provenance.update(evaluation_condition=args.condition, calibration_condition=condition,
                               calibration_partition="known_validation", feature_representation="pooled",
                               evaluation_partitions=sorted(partitions))
+            bind_export(provenance, model)
             images = None
             if args.test_images:
                 rows = [row for row in cohort.samples if row.partition in partitions]

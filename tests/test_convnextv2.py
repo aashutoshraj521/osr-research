@@ -469,6 +469,15 @@ class ConvNeXtTests(unittest.TestCase):
             measured = analyze(gallery, {name: root / f"CNX-E01-{name}.parquet"
                                          for name in ("original", "foreground")})
             self.assertEqual(measured["representation_stability"]["count"], 3)
+            gallery_contract = json.loads(pq.read_schema(gallery).metadata[b"osr"])["feature_contract"]
+            for name in ("original", "foreground"):
+                eval_contract = json.loads(
+                    pq.read_schema(root / f"CNX-E01-{name}.parquet").metadata[b"osr"]
+                )["feature_contract"]
+                for key in ("code_revision", "clean_checkout", "software", "feature_transform_sha256"):
+                    self.assertIn(key, eval_contract)
+                    self.assertIsNotNone(eval_contract[key])
+                    self.assertEqual(eval_contract[key], gallery_contract[key])
             diagnostic = root / "test-images.csv"
             probes = [f"{row.instance_id},study/{row.original.name}" for row in samples
                       if row.partition in {"known_test", "unknown_test"}]

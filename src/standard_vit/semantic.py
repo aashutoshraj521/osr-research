@@ -253,12 +253,17 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
     requested = set(ids) | set(swaps.values())
     samples = {s.instance_id: s for s in cohort.samples if s.instance_id in requested}
     records = {}
-    columns = ["instance_id", "mask_packed", "mask_height", "mask_width", "mask_encoding_version",
-               "mask_bit_order", "mask_packed_sha256", "foreground_pixel_count", "canvas_size",
-               "final_image_path", "final_image_sha256", "orig_height", "orig_width", "crop_x0",
-               "crop_y0", "crop_w", "crop_h", "pad_top", "pad_left"]
+    required_columns = ["instance_id", "mask_packed", "mask_height", "mask_width", "mask_encoding_version",
+                        "mask_bit_order", "mask_packed_sha256", "foreground_pixel_count",
+                        "final_image_path", "final_image_sha256", "orig_height", "orig_width", "crop_x0",
+                        "crop_y0", "crop_w", "crop_h"]
+    optional_columns = ["storage_layout", "stored_height", "stored_width", "canvas_size", "pad_top", "pad_left",
+                        "pad_bottom", "pad_right", "dx", "dy"]
     with cohort.manifest.open("rb") as stream:
-        for batch in pq.ParquetFile(stream).iter_batches(columns=columns, batch_size=128):
+        parquet = pq.ParquetFile(stream)
+        available = set(parquet.schema_arrow.names)
+        columns = [*required_columns, *(name for name in optional_columns if name in available)]
+        for batch in parquet.iter_batches(columns=columns, batch_size=128):
             for row in batch.to_pylist():
                 if row["instance_id"] in requested:
                     records[row["instance_id"]] = row
@@ -271,10 +276,14 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
 
     def original(instance):
         row = records[instance]
+        if row.get("storage_layout") == "native_tight_rect_v1" and any(
+            row.get(key) is not None for key in ("canvas_size", "pad_top", "pad_left", "pad_bottom", "pad_right", "dx", "dy")
+        ):
+            raise ValueError(f"Unexpected non-null square padding fields for {instance}")
         foreground, mask, _ = load_final_sample(cohort.foreground_root, record=row)
         native = reconstruct_native_mask(mask, row["orig_height"], row["orig_width"], row["crop_y0"],
-                                         row["crop_x0"], row["crop_h"], row["crop_w"], row["pad_top"],
-                                         row["pad_left"])
+                                         row["crop_x0"], row["crop_h"], row["crop_w"], row.get("pad_top"),
+                                         row.get("pad_left"))
         content = samples[instance].original.read_bytes()
         if sha256(content).hexdigest() != samples[instance].source_digest:
             raise ValueError("Diagnostic source bytes differ from the validated cohort")

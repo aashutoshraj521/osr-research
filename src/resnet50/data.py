@@ -19,6 +19,7 @@ from experiments.sampler import BucketBatchSampler
 
 GEOMETRY = ("instance_id", "orig_height", "orig_width", "crop_h", "crop_w", "crop_y0", "crop_x0",
             "foreground_pixel_count")
+OPTIONAL_GEOMETRY = ("storage_layout", "stored_height", "stored_width", "mask_height", "mask_width")
 NATIVE_MASK_COLUMNS = tuple(k for k in MASK_COLUMNS if not k.startswith("pad_"))
 LEGACY = ("canvas_size", "pad_left", "pad_right", "pad_top", "pad_bottom")
 EVAL = {"original": "E2", "foreground": "E4"}
@@ -28,15 +29,29 @@ def read_geometry(manifest, rows):
     ids = {row.instance_id for row in rows}
     result = {}
     with ParquetFile(manifest) as source:
-        for batch in source.iter_batches(columns=list(GEOMETRY)):
+        available = set(source.schema_arrow.names)
+        columns = [*GEOMETRY, *(k for k in OPTIONAL_GEOMETRY if k in available)]
+        for batch in source.iter_batches(columns=columns):
             for row in batch.to_pylist():
                 iid = row["instance_id"]
                 if iid not in ids:
                     continue
-                h, w, ch, cw, y, x, area = (row[k] for k in GEOMETRY[1:])
+                vals = tuple(row[k] for k in GEOMETRY[1:])
+                if any(v is None for v in vals):
+                    raise ValueError(f"Invalid canonical crop geometry for {iid}")
+                h, w, ch, cw, y, x, area = vals
                 if (iid in result or min(h, w, ch, cw, area) <= 0 or min(y, x) < 0
                         or y + ch > h or x + cw > w or area > ch * cw):
                     raise ValueError(f"Invalid canonical crop geometry for {iid}")
+                if row.get("storage_layout") == "native_tight_rect_v1":
+                    if "stored_height" in row and "stored_width" in row and (
+                        row["stored_height"], row["stored_width"]
+                    ) != (ch, cw):
+                        raise ValueError(f"Invalid stored tight rectangle dimensions for {iid}")
+                    if "mask_height" in row and "mask_width" in row and (
+                        row["mask_height"], row["mask_width"]
+                    ) != (ch, cw):
+                        raise ValueError(f"Invalid native mask dimensions for {iid}")
                 result[iid] = row
     if result.keys() != ids:
         raise ValueError("Missing canonical crop geometry for selected instances")
@@ -86,8 +101,12 @@ class DynamicDataset(Dataset):
             raise ValueError("E5 class noise requires an approved training atlas")
         self.masks = None
         if self.operation in {"E3", "E4", "E5"}:
-            self.masks = PackedMaskIndex(Path(manifest), self.rows, columns=NATIVE_MASK_COLUMNS,
-                                         optional_columns=LEGACY)
+            self.masks = PackedMaskIndex(
+                Path(manifest),
+                self.rows,
+                columns=NATIVE_MASK_COLUMNS,
+                optional_columns=("storage_layout", "stored_height", "stored_width", *LEGACY),
+            )
             if self.masks.missing_columns or len(self.masks.locations) != len(self.rows):
                 raise ValueError("Canonical foreground manifest lacks selected packed masks")
         self.shapes = [(224, 224)] * len(self.rows)

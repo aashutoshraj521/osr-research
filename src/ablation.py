@@ -23,9 +23,17 @@ def letterbox(rgb, target, *, resample):
 
 def rectangle(canvas, record):
     w, h = record["crop_w"], record["crop_h"]
+    if min(w, h) < 1:
+        raise ValueError("Invalid native geometry")
+    t, l = record.get("pad_top"), record.get("pad_left")
+    if record.get("storage_layout") == "native_tight_rect_v1" or t is None or l is None:
+        if t is not None or l is not None or record.get("canvas_size") is not None:
+            raise ValueError("Invalid native geometry")
+        if canvas.shape[:2] != (h, w):
+            raise ValueError("Invalid native geometry")
+        return canvas.copy()
     s = max(w, h)
-    t, l = record["pad_top"], record["pad_left"]
-    if min(w, h) < 1 or canvas.shape[:2] != (s, s) or (t, l) != ((s-h)//2, (s-w)//2):
+    if canvas.shape[:2] != (s, s) or (t, l) != ((s - h) // 2, (s - w) // 2):
         raise ValueError("Invalid native geometry")
     return canvas[t:t+h, l:l+w].copy()
 
@@ -42,12 +50,17 @@ def matched(source, record, foreground, mask):
     """Source is EXIF-normalized RGB from storage.decode."""
     x, y = record["crop_x0"], record["crop_y0"]
     w, h = record["crop_w"], record["crop_h"]
-    t, l = record["pad_top"], record["pad_left"]
+    t, l = record.get("pad_top"), record.get("pad_left")
     if min(x, y) < 0 or x+w > source.shape[1] or y+h > source.shape[0]:
         raise ValueError("Crop outside source")
     rectangle(foreground, record)
-    natural = np.zeros_like(foreground)
-    natural[t:t+h, l:l+w] = source[y:y+h, x:x+w]
+    if t is None or l is None:
+        if mask.shape != (h, w):
+            raise ValueError("Invalid native geometry")
+        natural = source[y:y+h, x:x+w].copy()
+    else:
+        natural = np.zeros_like(foreground)
+        natural[t:t+h, l:l+w] = source[y:y+h, x:x+w]
     if not np.array_equal(composite(natural, mask, np.zeros_like(natural)), foreground):
         raise ValueError("Foreground or background mismatch")
     return natural

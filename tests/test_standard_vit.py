@@ -253,14 +253,15 @@ class PairedDataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disjoint"):
             ClassSplit.from_json(self.classes_path)
 
-    def production_fixture(self):
+    def production_fixture(self, *, schema_version="1.3.0"):
         import hashlib
         import pyarrow as pa
         import pyarrow.parquet as pq
-        from storage import DEFAULT_SCHEMA_PATH, load_schema
+        from storage import DEFAULT_SCHEMA_PATH, load_schema, pack_mask
         from standard_vit.repro import write_json
+        from standard_vit.study import SCHEMA_1_2_SHA256
 
-        schemas, _ = load_schema()
+        schemas, _ = load_schema(schema_version=schema_version)
 
         def write_table(path, rows, schema):
             values = {
@@ -280,7 +281,38 @@ class PairedDataTests(unittest.TestCase):
         for path in (bbox / "metadata", fg / "annotations", fg / "reports"):
             path.mkdir()
         manifest = fg / "annotations/metadata.parquet"
-        write_table(manifest, self.rows, schemas["metadata"])
+        full_mask = pack_mask(np.ones((16, 16), dtype=bool))
+        manifest_rows = []
+        for row in self.rows:
+            if schema_version == "1.3.0":
+                manifest_rows.append({
+                    **row,
+                    **full_mask,
+                    "schema_version": "1.3.0",
+                    "preprocessing_version": "1.2",
+                    "storage_layout": "native_tight_rect_v1",
+                    "orig_width": 24, "orig_height": 16,
+                    "crop_bbox_xyxy": [0, 0, 16, 16],
+                    "crop_x0": 0, "crop_y0": 0, "crop_w": 16, "crop_h": 16,
+                    "stored_height": 16, "stored_width": 16,
+                    "canvas_size": None, "pad_top": None, "pad_bottom": None,
+                    "pad_left": None, "pad_right": None, "dx": None, "dy": None,
+                    "background_pixel_count": 0,
+                })
+            else:
+                manifest_rows.append({
+                    **row,
+                    **full_mask,
+                    "schema_version": "1.2.0",
+                    "preprocessing_version": "1.2",
+                    "orig_width": 24, "orig_height": 16,
+                    "crop_bbox_xyxy": [0, 0, 16, 16],
+                    "crop_x0": 0, "crop_y0": 0, "crop_w": 16, "crop_h": 16,
+                    "canvas_size": 16, "pad_top": 0, "pad_bottom": 0,
+                    "pad_left": 0, "pad_right": 0, "dx": 0, "dy": 0,
+                    "background_pixel_count": 0,
+                })
+        write_table(manifest, manifest_rows, schemas["metadata"])
         canonical = {label: label for label in (*self.known, self.unknown)}
         write_json(bbox / "metadata/class_mapping.json", canonical)
         write_json(fg / "annotations/class_mapping.json", canonical)
@@ -313,10 +345,11 @@ class PairedDataTests(unittest.TestCase):
                             "verified_inventory": str(inventory), **archives})
         report = fg / "reports"
         (report / "DATASET_INTEGRITY_REPORT.md").write_text("# Production — checks passed\n", encoding="utf-8")
+        expected_schema_sha = digest(DEFAULT_SCHEMA_PATH) if schema_version == "1.3.0" else SCHEMA_1_2_SHA256
         write_json(report / "REPRODUCIBILITY_MANIFEST.json",
-                   {"smoke": False, "inventory_sha256": digest(inventory), "schema_version": "1.2.0",
+                   {"smoke": False, "inventory_sha256": digest(inventory), "schema_version": schema_version,
                     "preprocessing_version": "1.2", "config_sha256": digest(config), "run_id": "run_prod_fixture",
-                    "schema_sha256": digest(DEFAULT_SCHEMA_PATH), "root": str(destination),
+                    "schema_sha256": expected_schema_sha, "root": str(destination),
                     "counts": {"inventoried": sources, "eligible": sources, "valid_boxes": count, "extracted": count,
                                "active_train": sum(row["source_split"] == "train" for row in self.rows),
                                "active_validation": sum(row["source_split"] == "validation" for row in self.rows)}})
@@ -324,6 +357,31 @@ class PairedDataTests(unittest.TestCase):
         write_json(spec, {"bbox_root": str(bbox), "foreground_root": str(fg),
                           "class_split": str(self.classes_path), "cohort": "cohort.csv", "production_config": str(config)})
         return spec, verified, references, archives
+
+    def test_load_cohort_v12_compat_and_v13_tamper_rejection(self):
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from standard_vit.study import load_cohort
+
+        # 1) Legacy schema 1.2.0 cohort passes load_cohort()
+        spec12, inv12, acq12, _ = self.production_fixture(schema_version="1.2.0")
+        with (patch("standard_vit.study.preflight", return_value=inv12),
+              patch("standard_vit.evidence.ACQUISITION", acq12)):
+            cohort12 = load_cohort(spec12)
+            self.assertEqual(len(cohort12.samples), len(self.rows))
+
+        # 2) Tampered v1.3.0 non-null canvas_size is rejected fail-closed by load_cohort()
+        self.setUp()
+        spec13, inv13, acq13, _ = self.production_fixture(schema_version="1.3.0")
+        manifest13 = Path(json.loads(spec13.read_text())["foreground_root"]) / "annotations/metadata.parquet"
+        tbl = pq.read_table(manifest13)
+        rows = tbl.to_pylist()
+        rows[0]["canvas_size"] = 16
+        pq.write_table(pa.Table.from_pylist(rows, schema=tbl.schema), manifest13)
+        with (patch("standard_vit.study.preflight", return_value=inv13),
+              patch("standard_vit.evidence.ACQUISITION", acq13)):
+            with self.assertRaisesRegex(ValueError, "square padding"):
+                load_cohort(spec13)
 
     def test_guarded_paired_cli_and_four_evaluation_cells_with_synthetic_inputs(self):
         self.check_guarded_paired_study("vit_base_patch16_224", "VIT-E01", "VIT-E02")
@@ -545,6 +603,28 @@ class PairedDataTests(unittest.TestCase):
         training = next(sample.instance_id for sample in samples if sample.partition == "known_train")
         with self.assertRaisesRegex(ValueError, "known test"):
             select_donors(samples, {"instance_ids": [a], "swap_donors": {a: training}})
+
+        # Verify v1.3.0 native tight rectangular diagnostic probe reconstruction (pad_top=None, pad_left=None)
+        rect_mask = np.zeros((6, 10), dtype=bool)
+        rect_mask[0, 2] = rect_mask[-1, 7] = rect_mask[2, 0] = rect_mask[3, -1] = True
+        rect_mask[1:5, 2:8] = True
+        rect_geom = {"storage_layout": "native_tight_rect_v1", "canvas_size": None,
+                     "orig_height": 12, "orig_width": 24,
+                     "crop_x0": 4, "crop_y0": 3, "crop_w": 10, "crop_h": 6,
+                     "pad_top": None, "pad_left": None}
+        rect_rows = []
+        for sample in selected:
+            rgb, _, _, _ = decode(sample.original.read_bytes())
+            native_crop = rgb[3:9, 4:14]
+            Image.fromarray(np.where(rect_mask[..., None], native_crop, np.uint8(0))).save(sample.foreground)
+            rect_rows.append({"instance_id": sample.instance_id, "final_image_path": sample.foreground.name,
+                              "final_image_sha256": digest(sample.foreground), **rect_geom, **pack_mask(rect_mask)})
+        rect_manifest = self.foreground / "diagnostics_v13.parquet"
+        pq.write_table(pa.Table.from_pylist(rect_rows), rect_manifest)
+        rect_cohort = Cohort(self.classes, samples, {}, rect_manifest, self.foreground)
+        rect_result = diagnostic_report(SmallModel(2), rect_cohort, recipe(), torch.device("cpu"),
+                                          {"instance_ids": [a], "swap_donors": {a: b}}, attribution=True)
+        self.assertEqual(set(rect_result["rows"][0]["views"]), {"background", "foreground", "natural_crop", "swapped"})
 
 
 class SemanticAndCliTests(unittest.TestCase):

@@ -1,8 +1,8 @@
 {
   "$id": "https://github.com/aashutoshraj521/osr-research/configs/METADATA_SCHEMA.json",
-  "title": "OSR Research Minimal-Storage Dataset Metadata Schema",
-  "description": "Arrow table contract. All coordinates are half-open. packbits_v1 uses C order, big bit order and zero padding.",
-  "schema_version": "1.2.0",
+  "title": "OSR Research Native Rectangular Dataset Metadata Schema",
+  "description": "Arrow table contract. All coordinates are half-open. Native tight rectangular storage uses packbits_v1 (C order, big bit order, zero trailing padding bits).",
+  "schema_version": "1.3.0",
   "preprocessing_version": "1.2",
   "parquet_compression": "zstd",
   "removed_v1_1_fields": [
@@ -22,8 +22,8 @@
       "path": "annotations/metadata.parquet",
       "primary_key": "instance_id",
       "parquet_compression": "zstd",
-      "field_count": 82,
-      "description": "One row per completed prompt including rejected empty masks. Binary mask_packed occurs only here. Paths to originals resolve under ImageNet-BBox.",
+      "field_count": 85,
+      "description": "One row per completed prompt including rejected empty masks. Binary mask_packed occurs only here using native tight rectangular storage (packbits_v1, C order, big bit order, zero trailing padding bits). Paths to originals resolve under ImageNet-BBox.",
       "fields": [
         {
           "name": "instance_id",
@@ -433,6 +433,21 @@
         {
           "name": "extraction_failure_reason",
           "parquet_type": "string",
+          "nullable": true
+        },
+        {
+          "name": "storage_layout",
+          "parquet_type": "string",
+          "nullable": false
+        },
+        {
+          "name": "stored_height",
+          "parquet_type": "int32",
+          "nullable": true
+        },
+        {
+          "name": "stored_width",
+          "parquet_type": "int32",
           "nullable": true
         }
       ]

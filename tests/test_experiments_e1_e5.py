@@ -298,6 +298,65 @@ class ResamplingTests(unittest.TestCase):
         self.assertEqual(up_res.rgb.shape, (64, 96, 3))
         self.assertTrue(up_res.mask.any())
 
+    def test_native_tight_rect_v13_recovery_and_e1_to_e5_parity(self):
+        src = np.full((80, 120, 3), 90, dtype=np.uint8)
+        m = np.zeros((80, 120), dtype=bool)
+        m[10:70, 20:50] = True
+        src[15:20, 25:30] = 0  # genuine black foreground pixels
+        rect_mask = m[10:70, 20:50].copy()
+        rect_rgb = np.where(rect_mask[..., None], src[10:70, 20:50], np.uint8(0))
+        v13_rec = {
+            "instance_id": "img_v13__box_00",
+            "source_image_id": "img_v13",
+            "source_split": "train",
+            "wnid": "n01440764",
+            "storage_layout": "native_tight_rect_v1",
+            "crop_bbox_xyxy": [20, 10, 50, 70],
+            "crop_x0": 20,
+            "crop_y0": 10,
+            "crop_w": 30,
+            "crop_h": 60,
+            "stored_height": 60,
+            "stored_width": 30,
+            "canvas_size": None,
+            "pad_top": None,
+            "pad_bottom": None,
+            "pad_left": None,
+            "pad_right": None,
+            "dx": None,
+            "dy": None,
+            "corrected_bbox_xyxy": [20, 10, 50, 70],
+        }
+        got_rgb, got_mask = resampling.recover_tight_rectangle(rect_rgb, rect_mask, v13_rec, require_black_outside=True)
+        np.testing.assert_array_equal(got_rgb, rect_rgb)
+        np.testing.assert_array_equal(got_mask, rect_mask)
+        # Reject fake non-null square padding fields under native_tight_rect_v1
+        with self.assertRaises(ValueError):
+            resampling.recover_tight_rectangle(rect_rgb, rect_mask, {**v13_rec, "canvas_size": 60})
+        with self.assertRaises(ValueError):
+            resampling.recover_tight_rectangle(rect_rgb, rect_mask, {**v13_rec, "pad_top": 0})
+
+        # Exact E1-E5 parity between v1.3.0 native tight rect and v1.2.0 centered square
+        sq_rgb, sq_mask, sq_rec = _make_centred_square_record(src, m)
+        wnids = _synthetic_wnids(10)
+        gen = noise.ClassNoiseGenerator(wnids, active_known_wnids=wnids[:5], expected_canonical_count=10)
+        v13_rec["wnid"] = sq_rec["wnid"] = wnids[0]
+        v13_views = conditions.build_matched_e1_to_e5(
+            src, rect_rgb, rect_mask, v13_rec,
+            noise_generator=gen, e5_mode=diagnostics.PreprocessMode.TRAIN_CLASS_CONDITIONED,
+            split_role="train", target_hw=(192, 256), flip=True,
+        )
+        v12_views = conditions.build_matched_e1_to_e5(
+            src, sq_rgb, sq_mask, sq_rec,
+            noise_generator=gen, e5_mode=diagnostics.PreprocessMode.TRAIN_CLASS_CONDITIONED,
+            split_role="train", target_hw=(192, 256), flip=True,
+        )
+        for cond in ("E1", "E2", "E3", "E4", "E5"):
+            np.testing.assert_array_equal(v13_views[cond].rgb_uint8, v12_views[cond].rgb_uint8)
+            if v12_views[cond].mask is not None:
+                np.testing.assert_array_equal(v13_views[cond].mask, v12_views[cond].mask)
+
+
 
 class ConditionsAndDiagnosticsTests(unittest.TestCase):
     def setUp(self):
@@ -941,6 +1000,26 @@ class EdgeCasesAndErrorPathsTests(unittest.TestCase):
                     views["E4"].rgb_uint8[views["E4"].mask],
                     views["E5"].rgb_uint8[views["E5"].mask],
                 )
+
+        smoke_v13 = Path("D:/OSR-Datasets-v1.3/smoke-v1.3")
+        if (smoke_v13 / "ImageNet-Instance-Foreground/annotations/metadata.parquet").is_file():
+            rows13 = pq.read_table(smoke_v13 / "ImageNet-Instance-Foreground/annotations/metadata.parquet").to_pylist()
+            for r in rows13:
+                self.assertEqual(r["storage_layout"], "native_tight_rect_v1")
+                self.assertIsNone(r["canvas_size"])
+                src_rgb = decode((smoke_v13 / "ImageNet-BBox" / r["bbox_image_path"]).read_bytes())[0]
+                c_rgb, c_mask = load_instance_rgb_and_mask(smoke_v13 / "ImageNet-Instance-Foreground", r, verify_hashes=True)
+                views = conditions.build_matched_e1_to_e5(
+                    src_rgb, c_rgb, c_mask, r,
+                    noise_generator=gen,
+                    e5_mode=diagnostics.PreprocessMode.TRAIN_CLASS_CONDITIONED,
+                    split_role="train", target_hw=(224, 224),
+                )
+                np.testing.assert_array_equal(
+                    views["E4"].rgb_uint8[views["E4"].mask],
+                    views["E5"].rgb_uint8[views["E5"].mask],
+                )
+
 
 
 if __name__ == "__main__":

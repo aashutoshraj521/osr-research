@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.10  \|  17 December 2026  \|  Preprocessing specification v1.2 and recognition/scoring methods
+Version 1.11  \|  17 December 2026  \|  Preprocessing specification v1.2, native schema 1.3.0, and recognition/scoring methods
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -307,9 +307,9 @@ Seed derivation v1 uses the first four SHA-256 bytes (unsigned big-endian, 0 thr
 
 ## 07 / Metadata schema and acquisition
 
-[METADATA_SCHEMA.json](../configs/METADATA_SCHEMA.json) version 1.2.0 defines field order, types and nullability. Use the 13-field source and 10-field box manifests under ImageNet-BBox/metadata. ImageNet-Instance-Foreground/annotations/metadata.parquet has 82 fields keyed by instance_id. It joins source identity, split and WNID, boxes, extraction measurements, flags, disposition, geometry, provenance and final output. Resolve original paths under ImageNet-BBox and final paths under ImageNet-Instance-Foreground. Only active split CSVs define membership.
+[METADATA_SCHEMA.json](../configs/METADATA_SCHEMA.json) active version 1.3.0 defines field order, types and nullability (`preprocessing_version = "1.2"`, `parquet_compression = "zstd"`). Use the 13-field source and 10-field box manifests under `ImageNet-BBox/metadata`. `ImageNet-Instance-Foreground/annotations/metadata.parquet` has 85 fields keyed by `instance_id`. It joins source identity, split and WNID, boxes, extraction measurements, flags, disposition, geometry, provenance, `storage_layout`, `stored_height`, `stored_width` and final output. Under schema 1.3.0 (`storage_layout = "native_tight_rect_v1"`), `stored_height == crop_h` and `stored_width == crop_w`, while the seven nullable square-padding fields (`canvas_size`, `pad_top`, `pad_bottom`, `pad_left`, `pad_right`, `dx`, `dy`) are `null`. Historical schema 1.2.0 (82 fields, centered square with four padding widths and translation offsets) remains supported for reading legacy artifacts. Resolve original paths under `ImageNet-BBox` and final paths under `ImageNet-Instance-Foreground`. Only active split CSVs define membership.
 
-Store mask_packed as nullable Arrow binary. Use mask_height, mask_width, mask_encoding_version, mask_bit_order and mask_packed_sha256. Record final_image_path and final_image_sha256 separately. Preserve source dimensions and crop bounds. Four padding widths describe legacy square records.
+Store `mask_packed` as nullable Arrow binary. Use `mask_height`, `mask_width`, `mask_encoding_version`, `mask_bit_order` and `mask_packed_sha256`. Record `final_image_path` and `final_image_sha256` separately. Preserve source dimensions and crop bounds.
 
 ### Acquisition and persistence
 
@@ -346,6 +346,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.11 / 2026-12-17 | Updated Section 07 to active schema 1.3.0 (85 fields, `native_tight_rect_v1`, `stored_height == crop_h`, `stored_width == crop_w`, nullable square-padding fields `null`) while keeping preprocessing rules frozen at v1.2 and retaining read support for historical schema 1.2.0 (82 fields). |
 | 1.10 / 2026-12-17 | Approved the native rectangular serialization contract and five-condition dynamic ResNet-50 preprocessing. |
 | 1.9 / 2026-12-11 | Added the researcher-approved post-training S01–S08 scoring protocol in §14. Preprocessing v1.2 and schema 1.2.0 continue to govern the dataset pipeline. |
 | 1.8 / 2026-12-11 | Added approved SigLIP 2 Base/16 downstream recognition and reproducibility rules in §13. Preprocessing stays at v1.2 and the metadata schema at 1.2.0. |

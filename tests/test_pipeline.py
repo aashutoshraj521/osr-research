@@ -30,6 +30,7 @@ import build  # noqa: E402
 from build import duplicate_index  # noqa: E402
 from instance import (  # noqa: E402
     META,
+    META_V12,
     diagnose_instance,
     extract,
     load_schema,
@@ -268,7 +269,7 @@ class Tests(unittest.TestCase):
         self.assertNotEqual(seed("op", epoch=1), seed("op", epoch=2))
 
     def test_integrity_and_duplicates(self):
-        self.assertEqual(len(META), 82)
+        self.assertEqual(len(META), 85)
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             boxes = [
@@ -424,13 +425,17 @@ class Tests(unittest.TestCase):
             )
             self.assertIsNotNone(mask_packed)
             m = rec["meta"]
+            self.assertEqual(m["schema_version"], "1.3.0")
+            self.assertEqual(m["storage_layout"], "native_tight_rect_v1")
             self.assertEqual(m["foreground_pixel_count"], 21)
             self.assertEqual(m["expanded_mask_area_px"], 21)
+            self.assertEqual((m["stored_height"], m["stored_width"]), (m["crop_h"], m["crop_w"]))
+            self.assertIsNone(m["canvas_size"])
 
             record_for_loader = {**m, "mask_packed": mask_packed}
             loaded_rgb, loaded_mask = load_instance_rgb_and_mask(root, record_for_loader, verify_hashes=True)
-            self.assertEqual(loaded_rgb.shape, (m["canvas_size"], m["canvas_size"], 3))
-            self.assertEqual(loaded_mask.shape, (m["canvas_size"], m["canvas_size"]))
+            self.assertEqual(loaded_rgb.shape, (m["crop_h"], m["crop_w"], 3))
+            self.assertEqual(loaded_mask.shape, (m["crop_h"], m["crop_w"]))
             self.assertEqual(int(loaded_mask.sum()), 21)
             # Background outside mask is strictly zero
             self.assertFalse(loaded_rgb[~loaded_mask].any())
@@ -603,16 +608,30 @@ class Tests(unittest.TestCase):
             self.assertEqual(m["boundary_expansion_radius_px"], 0)
             self.assertEqual(m["crop_w"], 6)
             self.assertEqual(m["crop_h"], 8)
-            self.assertEqual(m["canvas_size"], 8)
-            self.assertEqual(m["pad_top"], 0)
-            self.assertEqual(m["pad_bottom"], 0)
-            self.assertEqual(m["pad_left"], 1)
-            self.assertEqual(m["pad_right"], 1)
-            self.assertEqual(m["dx"], m["pad_left"] - m["crop_x0"])
-            self.assertEqual(m["dy"], m["pad_top"] - m["crop_y0"])
+            self.assertEqual(m["schema_version"], "1.3.0")
+            self.assertEqual(m["storage_layout"], "native_tight_rect_v1")
+            self.assertEqual(m["stored_height"], 8)
+            self.assertEqual(m["stored_width"], 6)
+            self.assertEqual(m["mask_height"], 8)
+            self.assertEqual(m["mask_width"], 6)
+            for sq_key in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy"):
+                self.assertIsNone(m[sq_key])
             self.assertEqual(m["foreground_pixel_count"], 48)
-            self.assertEqual(m["background_pixel_count"], 64 - 48)
+            self.assertEqual(m["background_pixel_count"], 0)
             self.assertIsNotNone(mask_packed)
+            verify(root, rec, mask_packed)
+
+            # Explicit schema_version="1.2.0" legacy compatibility in extract & verify
+            rec12, mask12 = extract(
+                FixtureMulti(), root / "v12", rgb, src, box, {"n01440764": [0, "tench"]},
+                run_id="run_mul12", schema_version="1.2.0",
+            )
+            m12 = rec12["meta"]
+            self.assertEqual(m12["schema_version"], "1.2.0")
+            self.assertEqual(m12["canvas_size"], 8)
+            self.assertEqual((m12["pad_top"], m12["pad_left"]), (0, 1))
+            self.assertEqual(m12["background_pixel_count"], 64 - 48)
+            verify(root / "v12", rec12, mask12)
             # No forbidden intermediate files created
             for forbidden in ("masks", "foregrounds", "components"):
                 self.assertFalse((root / forbidden).exists())
@@ -664,21 +683,33 @@ class Tests(unittest.TestCase):
             self.assertEqual(r3_solo[0]["meta"]["qc_status"], "REJECTED")
             self.assertEqual(r3_solo[0]["meta"]["disposition"], "REJECTED")
 
-    def test_metadata_schema_v1_2(self):
+    def test_metadata_schema_v1_3_and_v1_2(self):
         schema_path = REPO_ROOT / "configs" / "METADATA_SCHEMA.json"
         self.assertTrue(schema_path.is_file(), f"Missing {schema_path}")
         raw = json.loads(schema_path.read_text(encoding="utf8"))
+        self.assertEqual(raw["schema_version"], "1.3.0")
+        self.assertEqual(raw["tables"]["metadata"]["field_count"], 85)
         tables, loaded = load_schema()
-        self.assertEqual(loaded,raw)
-        self.assertEqual(set(tables), {"metadata","bbox_source_manifest","bbox_bounding_box_manifest"})
-        for name,schema in tables.items():
+        self.assertEqual(loaded, raw)
+        self.assertEqual(set(tables), {"metadata", "bbox_source_manifest", "bbox_bounding_box_manifest"})
+        for name, schema in tables.items():
             self.assertEqual(len(schema), raw["tables"][name]["field_count"])
-            self.assertEqual(len(schema.names),len(set(schema.names)))
-        self.assertEqual(META.field("mask_packed").type,pa.binary())
+            self.assertEqual(len(schema.names), len(set(schema.names)))
+        self.assertEqual(META.field("storage_layout").type, pa.string())
+        self.assertFalse(META.field("storage_layout").nullable)
+        self.assertTrue(META.field("stored_height").nullable)
+        self.assertTrue(META.field("stored_width").nullable)
+        self.assertTrue(META.field("canvas_size").nullable)
+        self.assertEqual(META.field("mask_packed").type, pa.binary())
         self.assertTrue(META.field("mask_packed").nullable)
         self.assertFalse(META.field("active_membership").nullable)
         for key in OBSOLETE_V11_FIELDS:
-            self.assertNotIn(key,META.names)
+            self.assertNotIn(key, META.names)
+        # Backward-compatible schema 1.2.0 retains 82 fields
+        tables_12, spec_12 = load_schema(schema_version="1.2.0")
+        self.assertEqual(spec_12["schema_version"], "1.2.0")
+        self.assertEqual(len(tables_12["metadata"]), 82)
+        self.assertNotIn("storage_layout", tables_12["metadata"].names)
 
     def test_audit_compaction_and_resume(self):
         with tempfile.TemporaryDirectory() as d:
@@ -740,9 +771,148 @@ class Tests(unittest.TestCase):
 
             smoke_root.mkdir(parents=True, exist_ok=True)
             db = _init_state_db(smoke_root / "state.sqlite")
-            prov = _make_prov(smoke_root, run_id="run_smoke_deadbeef1234", smoke=True)
+            try:
+                prov = _make_prov(smoke_root, run_id="run_smoke_deadbeef1234", smoke=True)
 
-            # 1) Run full pipeline with MockModels
+                # 1) Run full pipeline with MockModels
+                mock_instances = []
+
+                def make_mock(*args, **kwargs):
+                    m = MockModels(*args, **kwargs)
+                    mock_instances.append(m)
+                    return m
+
+                with patch.object(build, "Models", side_effect=make_mock):
+                    build.run(cfg, True, smoke_root, a, b, db, dict(prov))
+
+                # Verify JSON serializability, no forbidden files, ZSTD metadata.parquet, schema & splits
+                ann = b / "annotations"
+                pq_path = ann / "metadata.parquet"
+                self.assertTrue(pq_path.is_file())
+                self.assertFalse((ann / "final_image_manifest.parquet").exists())
+                self.assertTrue((ann / "metadata_schema.json").is_file())
+                self.assertTrue((b / "reports/contact.png").is_file())
+                self.assertTrue((b / "reports/STORAGE_ESTIMATE.json").is_file())
+                with Image.open(b / "reports/contact.png") as cimg:
+                    self.assertEqual(cimg.format, "PNG")
+                    self.assertEqual(cimg.size[0], 800)
+
+                with pq.ParquetFile(pq_path) as pf:
+                    self.assertEqual(pf.metadata.num_rows, 2)
+                    self.assertEqual(len(pf.schema_arrow), 82)
+                    self.assertEqual(pf.metadata.row_group(0).column(0).compression, "ZSTD")
+                    table = pf.read()
+                del pf
+                self.assertEqual(table.schema.names, META_V12.names)
+                for row_dict in table.to_pylist():
+                    self.assertEqual(row_dict["run_id"], "run_smoke_deadbeef1234")
+                    self.assertEqual(row_dict["schema_version"], "1.2.0")
+                    self.assertEqual(row_dict["preprocessing_version"], "1.2")
+                    self.assertIsNotNone(row_dict["mask_packed"])
+                    loaded_rgb, loaded_mask = load_instance_rgb_and_mask(b, row_dict, verify_hashes=True)
+                    self.assertEqual(int(loaded_mask.sum()), row_dict["foreground_pixel_count"])
+                    self.assertFalse(loaded_rgb[~loaded_mask].any())
+
+                # Splits drop mask column
+                with (b / "splits/validation.csv").open(newline="", encoding="utf8") as f:
+                    header = next(csv.reader(f))
+                self.assertEqual(header, ["instance_id", "wnid", "image"])
+
+                # Forbidden permanent artifacts absent everywhere
+                for forbidden in ("masks", "foregrounds", "components/embeddings"):
+                    self.assertFalse((b / forbidden).exists())
+                self.assertFalse((smoke_root / "rehydrate_masks.sqlite").exists())
+                self.assertEqual(list(smoke_root.rglob("*.part")), [])
+
+                # Post-audit SQLite compaction cleared mask_packed BLOBs
+                null_blobs = db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0]
+                self.assertEqual(null_blobs, 0)
+
+                # 2) Post-compaction resume MUST re-hydrate from metadata.parquet with ZERO model inference
+                mock_instances.clear()
+                with patch.object(build, "Models", side_effect=make_mock):
+                    build.run(cfg, True, smoke_root, a, b, db, dict(prov))
+                self.assertEqual(len(mock_instances), 0, "Resume after compaction should reuse all instances without instantiating Models")
+                self.assertFalse((smoke_root / "rehydrate_masks.sqlite").exists())
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0], 0)
+
+                # 3) Interrupted / missing instance recovery: delete one instance row and verify clean re-extraction + compaction
+                db.execute("DELETE FROM instances WHERE id = ?", (f"{sids[1]}__box_00",))
+                db.commit()
+                with patch.object(build, "Models", side_effect=make_mock):
+                    build.run(cfg, True, smoke_root, a, b, db, dict(prov))
+                self.assertEqual(len(mock_instances), 1)
+                self.assertEqual(mock_instances[0].calls, 1)
+                with pq.ParquetFile(pq_path) as pf2:
+                    self.assertEqual(pf2.metadata.num_rows, 2)
+                del pf2
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0], 0)
+            finally:
+                db.close()
+
+    def test_audit_compaction_and_resume_v13(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            src_img_dir = tmp / "src_imgs"
+            src_xml_dir = tmp / "src_xml"
+            smoke_labels = tmp / "labels.csv"
+            dest = tmp / "out"
+            smoke_root = dest / "smoke-v1.3"
+            a = smoke_root / "ImageNet-BBox"
+            b = smoke_root / "ImageNet-Instance-Foreground"
+
+            wnid = "n01440764"
+            sids = ["ILSVRC2012_val_00000001", "ILSVRC2012_val_00000002"]
+            rgb1 = np.full((16, 16, 3), 150, np.uint8)
+            rgb1[5:9, 5:9] = 0
+            rgb2 = np.full((16, 16, 3), 200, np.uint8)
+            _write_test_jpeg_and_xml(src_img_dir / f"{sids[0]}.JPEG", src_xml_dir / f"{sids[0]}.xml", sids[0], wnid, rgb1, [(4, 4, 10, 12)])
+            _write_test_jpeg_and_xml(src_img_dir / f"{sids[1]}.JPEG", src_xml_dir / f"{sids[1]}.xml", sids[1], wnid, rgb2, [(4, 4, 10, 12)])
+            with smoke_labels.open("w", newline="", encoding="utf8") as f:
+                w = csv.writer(f)
+                w.writerow(["image_id", "wnid"])
+                for sid in sids:
+                    w.writerow([sid, wnid])
+
+            cfg = {
+                "destination": str(dest),
+                "train_images": str(tmp / "unused_tr_img"),
+                "train_xml": str(tmp / "unused_tr_xml"),
+                "validation_images": str(tmp / "unused_val_img"),
+                "validation_xml": str(src_xml_dir),
+                "devkit": str(tmp / "unused_devkit"),
+                "weights": str(tmp / "unused_weights"),
+                "repo": str(tmp / "unused_repo"),
+                "smoke_images": str(src_img_dir),
+                "smoke_labels": str(smoke_labels),
+                "smoke_ids": sids,
+                "smoke_dir": "smoke-v1.3",
+                "schema_version": "1.3.0",
+                "preprocessing_version": "1.2",
+                "schema_path": str(REPO_ROOT / "configs" / "METADATA_SCHEMA.json"),
+                "parquet_compression": "zstd",
+                "diagnostic_mode": False,
+                "reproducibility": {"master_seed": 42},
+            }
+
+            class MockModels:
+                def __init__(self, *args, **kwargs):
+                    self.calls = 0
+
+                def encode(self, rgb):
+                    pass
+
+                def predict(self, box):
+                    self.calls += 1
+                    return FixtureMulti().predict(box)
+
+                def features(self, rgb, lab, order):
+                    return FixtureMulti().features(rgb, lab, order)
+
+            smoke_root.mkdir(parents=True, exist_ok=True)
+            db = _init_state_db(smoke_root / "state.sqlite")
+            prov = {**_make_prov(smoke_root, run_id="run_smoke_v13deadbeef0", smoke=True), "schema_version": "1.3.0"}
+
             mock_instances = []
 
             def make_mock(*args, **kwargs):
@@ -753,68 +923,32 @@ class Tests(unittest.TestCase):
             with patch.object(build, "Models", side_effect=make_mock):
                 build.run(cfg, True, smoke_root, a, b, db, dict(prov))
 
-            # Verify JSON serializability, no forbidden files, ZSTD metadata.parquet, schema & splits
-            ann = b / "annotations"
-            pq_path = ann / "metadata.parquet"
-            self.assertTrue(pq_path.is_file())
-            self.assertFalse((ann / "final_image_manifest.parquet").exists())
-            self.assertTrue((ann / "metadata_schema.json").is_file())
-            self.assertTrue((b / "reports/contact.png").is_file())
-            self.assertTrue((b / "reports/STORAGE_ESTIMATE.json").is_file())
-            with Image.open(b / "reports/contact.png") as cimg:
-                self.assertEqual(cimg.format, "PNG")
-                self.assertEqual(cimg.size[0], 800)
-
+            pq_path = b / "annotations" / "metadata.parquet"
+            self.assertTrue((b / "reports" / "RECTANGULAR_CROP_VERIFICATION.csv").is_file())
             with pq.ParquetFile(pq_path) as pf:
                 self.assertEqual(pf.metadata.num_rows, 2)
-                self.assertEqual(len(pf.schema_arrow), 82)
-                self.assertEqual(pf.metadata.row_group(0).column(0).compression, "ZSTD")
+                self.assertEqual(len(pf.schema_arrow), 85)
                 table = pf.read()
             del pf
             self.assertEqual(table.schema.names, META.names)
             for row_dict in table.to_pylist():
-                self.assertEqual(row_dict["run_id"], "run_smoke_deadbeef1234")
-                self.assertEqual(row_dict["schema_version"], "1.2.0")
-                self.assertEqual(row_dict["preprocessing_version"], "1.2")
-                self.assertIsNotNone(row_dict["mask_packed"])
+                self.assertEqual(row_dict["schema_version"], "1.3.0")
+                self.assertEqual(row_dict["storage_layout"], "native_tight_rect_v1")
+                self.assertEqual((row_dict["stored_height"], row_dict["stored_width"]), (8, 6))
+                for sq_key in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy"):
+                    self.assertIsNone(row_dict[sq_key])
                 loaded_rgb, loaded_mask = load_instance_rgb_and_mask(b, row_dict, verify_hashes=True)
-                self.assertEqual(int(loaded_mask.sum()), row_dict["foreground_pixel_count"])
+                self.assertEqual(loaded_rgb.shape, (8, 6, 3))
+                self.assertEqual(loaded_mask.shape, (8, 6))
                 self.assertFalse(loaded_rgb[~loaded_mask].any())
+                src_rgb = decode((a / row_dict["bbox_image_path"]).read_bytes())[0]
+                payload = row_dict.pop("mask_packed")
+                check_pixels(b, src_rgb, {"meta": row_dict}, payload)
 
-            # Splits drop mask column
-            with (b / "splits/validation.csv").open(newline="", encoding="utf8") as f:
-                header = next(csv.reader(f))
-            self.assertEqual(header, ["instance_id", "wnid", "image"])
-
-            # Forbidden permanent artifacts absent everywhere
-            for forbidden in ("masks", "foregrounds", "components/embeddings"):
-                self.assertFalse((b / forbidden).exists())
-            self.assertFalse((smoke_root / "rehydrate_masks.sqlite").exists())
-            self.assertEqual(list(smoke_root.rglob("*.part")), [])
-
-            # Post-audit SQLite compaction cleared mask_packed BLOBs
-            null_blobs = db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0]
-            self.assertEqual(null_blobs, 0)
-
-            # 2) Post-compaction resume MUST re-hydrate from metadata.parquet with ZERO model inference
             mock_instances.clear()
             with patch.object(build, "Models", side_effect=make_mock):
                 build.run(cfg, True, smoke_root, a, b, db, dict(prov))
-            self.assertEqual(len(mock_instances), 0, "Resume after compaction should reuse all instances without instantiating Models")
-            self.assertFalse((smoke_root / "rehydrate_masks.sqlite").exists())
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0], 0)
-
-            # 3) Interrupted / missing instance recovery: delete one instance row and verify clean re-extraction + compaction
-            db.execute("DELETE FROM instances WHERE id = ?", (f"{sids[1]}__box_00",))
-            db.commit()
-            with patch.object(build, "Models", side_effect=make_mock):
-                build.run(cfg, True, smoke_root, a, b, db, dict(prov))
-            self.assertEqual(len(mock_instances), 1)
-            self.assertEqual(mock_instances[0].calls, 1)
-            with pq.ParquetFile(pq_path) as pf2:
-                self.assertEqual(pf2.metadata.num_rows, 2)
-            del pf2
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0], 0)
+            self.assertEqual(len(mock_instances), 0)
             db.close()
 
     def test_diagnose_instance_and_estimate_storage(self):
@@ -825,7 +959,7 @@ class Tests(unittest.TestCase):
             src = dict(source_image_id="diag", split="validation", wnid="n01440764", boxes=[box], sha="9" * 64, dhash="a" * 16, warning=False, corrected=False)
             classes = {"n01440764": [0, "tench"]}
 
-            # Non-empty diagnostic output
+            # Non-empty diagnostic output (default schema 1.3.0 tight rect)
             out_dir = tmp / "diag_out"
             inst_dir = diagnose_instance(FixtureMulti(), rgb, src, box, classes, out_dir)
             self.assertEqual(inst_dir, out_dir / "diag__box_00")
@@ -833,7 +967,7 @@ class Tests(unittest.TestCase):
                 "masks/raw.png",
                 "masks/component_filtered.png",
                 "masks/boundary_expanded.png",
-                "masks/centred.png",
+                "masks/final_mask.png",
                 "foregrounds/raw.png",
                 "foregrounds/component_filtered.png",
                 "foregrounds/boundary_expanded.png",
@@ -845,6 +979,11 @@ class Tests(unittest.TestCase):
                 self.assertTrue((inst_dir / rel).is_file(), f"Missing diagnostic file {rel}")
             summary = json.loads((inst_dir / "diagnostic_summary.json").read_text(encoding="utf8"))
             self.assertFalse(summary["empty_mask"])
+            self.assertEqual(summary["schema_version"], "1.3.0")
+            self.assertEqual(summary["storage_layout"], "native_tight_rect_v1")
+            self.assertEqual((summary["stored_height"], summary["stored_width"]), (8, 6))
+            with Image.open(inst_dir / "final_rgb.png") as diag_im:
+                self.assertEqual(diag_im.size, (6, 8))
 
             # Empty-mask diagnostic must succeed cleanly without Empty foreground crash
             rgb_empty = np.full((12, 12, 3), 100, np.uint8)
@@ -864,7 +1003,8 @@ class Tests(unittest.TestCase):
             # Production config defaults
             prod_cfg = yaml.safe_load((REPO_ROOT / "configs" / "production.yaml").read_text(encoding="utf8"))
             self.assertFalse(prod_cfg["diagnostic_mode"])
-            self.assertEqual(prod_cfg["schema_version"], "1.2.0")
+            self.assertEqual(prod_cfg["schema_version"], "1.3.0")
+            self.assertEqual(prod_cfg["smoke_dir"], "smoke-v1.3")
             self.assertEqual(prod_cfg["preprocessing_version"], "1.2")
             self.assertEqual(prod_cfg["parquet_compression"], "zstd")
 

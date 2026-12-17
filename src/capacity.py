@@ -39,7 +39,7 @@ def _same_volume(path_a: Path, path_b: Path) -> bool:
         return False
 
 
-def _measure_smoke_v12(smoke_root: Path) -> dict[str, Any] | None:
+def _measure_smoke(smoke_root: Path) -> dict[str, Any] | None:
     bbox_dir = smoke_root / "ImageNet-BBox"
     fg_dir = smoke_root / "ImageNet-Instance-Foreground"
     meta_pq = fg_dir / "annotations" / "metadata.parquet"
@@ -77,6 +77,7 @@ def _measure_smoke_v12(smoke_root: Path) -> dict[str, Any] | None:
         fg_dir / "reports" / "CLASS_DISTRIBUTION.csv",
         fg_dir / "reports" / "REPRODUCIBILITY_MANIFEST.json",
         fg_dir / "annotations" / "class_mapping.json",
+        fg_dir / "annotations" / "metadata_schema.json",
         fg_dir / "METADATA_SCHEMA.json",
         bbox_dir / "metadata" / "class_mapping.json",
     ]
@@ -101,6 +102,10 @@ def _measure_smoke_v12(smoke_root: Path) -> dict[str, Any] | None:
         "linear_qc_per_instance": (other_var_bytes * 0.55) / n_instances,
         "smoke_total_bytes": total_smoke_bytes,
     }
+
+
+_measure_smoke_v13 = _measure_smoke
+_measure_smoke_v12 = _measure_smoke
 
 
 def _measure_smoke_v11(smoke_root: Path) -> dict[str, Any] | None:
@@ -249,11 +254,37 @@ def estimate_storage(
         missing_downloads["ILSVRC2012_bbox_val_v3.tgz"] = 2_221_290
     required_downloads_prod_bytes = 0 if smoke else sum(missing_downloads.values())
 
-    smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.2"))
-    smoke_v12_dir = dest_root if dest_root.name == smoke_dir_name else (dest_root / smoke_dir_name)
-    smoke_v11_dir = (dest_root.parent / "smoke-v1.1") if dest_root.name in (smoke_dir_name, "smoke-v1.2", "smoke-v1.1") else (dest_root / "smoke-v1.1")
+    schema_version = str(cfg.get("schema_version", "1.3.0"))
+    default_smoke_dir = "smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2"
+    smoke_dir_name = str(cfg.get("smoke_dir", default_smoke_dir))
+    smoke_active_dir = dest_root if dest_root.name == smoke_dir_name else (dest_root / smoke_dir_name)
+    smoke_v13_dir = (
+        smoke_active_dir
+        if smoke_dir_name == "smoke-v1.3"
+        else (
+            (dest_root.parent / "smoke-v1.3")
+            if dest_root.name in (smoke_dir_name, "smoke-v1.3", "smoke-v1.2", "smoke-v1.1")
+            else (dest_root / "smoke-v1.3")
+        )
+    )
+    smoke_v12_dir = (
+        smoke_active_dir
+        if smoke_dir_name == "smoke-v1.2"
+        else (
+            (dest_root.parent / "smoke-v1.2")
+            if dest_root.name in (smoke_dir_name, "smoke-v1.3", "smoke-v1.2", "smoke-v1.1")
+            else (dest_root / "smoke-v1.2")
+        )
+    )
+    smoke_v11_dir = (
+        (dest_root.parent / "smoke-v1.1")
+        if dest_root.name in (smoke_dir_name, "smoke-v1.3", "smoke-v1.2", "smoke-v1.1")
+        else (dest_root / "smoke-v1.1")
+    )
 
-    measured_v12 = _measure_smoke_v12(smoke_v12_dir)
+    measured_active = _measure_smoke(smoke_active_dir)
+    measured_v13 = measured_active if smoke_dir_name == "smoke-v1.3" else _measure_smoke(smoke_v13_dir)
+    measured_v12 = measured_active if smoke_dir_name == "smoke-v1.2" else _measure_smoke(smoke_v12_dir)
     measured_v11 = _measure_smoke_v11(smoke_v11_dir)
 
     profile = Path(cfg.get("capacity_profile", "docs/storage/sample.json"))
@@ -275,19 +306,19 @@ def estimate_storage(
             sample_rates.get("bytes_per_final_mask_row", sample_rates.get("bytes_per_parquet_row_with_packbits", 1_650.0))
         )
         bytes_per_mask_blob = float(sample_rates.get("bytes_per_mask_blob", 900.0))
-        fixed_per_run_bytes = int(sample_rates.get("fixed_per_run_bytes", measured_v12["fixed_per_run_bytes"] if measured_v12 else 880_000))
+        fixed_per_run_bytes = int(sample_rates.get("fixed_per_run_bytes", measured_active["fixed_per_run_bytes"] if measured_active else 880_000))
         linear_qc_per_source = float(sample_rates.get("linear_qc_per_source", 650.0))
         linear_qc_per_instance = float(sample_rates.get("linear_qc_per_instance", 1_200.0))
-    elif measured_v12 is not None and smoke:
-        measurement_source = "measured_smoke_v1.2"
-        bytes_per_jpeg = measured_v12["bytes_per_jpeg"]
-        bytes_per_xml = measured_v12["bytes_per_xml"]
-        bytes_per_final_rgb_png = measured_v12["bytes_per_final_rgb_png"]
-        bytes_per_final_mask_row = measured_v12["bytes_per_final_mask_row"]
-        bytes_per_mask_blob = measured_v12["bytes_per_mask_blob"]
-        fixed_per_run_bytes = int(measured_v12["fixed_per_run_bytes"])
-        linear_qc_per_source = measured_v12["linear_qc_per_source"]
-        linear_qc_per_instance = measured_v12["linear_qc_per_instance"]
+    elif measured_active is not None and smoke:
+        measurement_source = f"measured_{smoke_dir_name.replace('-', '_')}"
+        bytes_per_jpeg = measured_active["bytes_per_jpeg"]
+        bytes_per_xml = measured_active["bytes_per_xml"]
+        bytes_per_final_rgb_png = measured_active["bytes_per_final_rgb_png"]
+        bytes_per_final_mask_row = measured_active["bytes_per_final_mask_row"]
+        bytes_per_mask_blob = measured_active["bytes_per_mask_blob"]
+        fixed_per_run_bytes = int(measured_active["fixed_per_run_bytes"])
+        linear_qc_per_source = measured_active["linear_qc_per_source"]
+        linear_qc_per_instance = measured_active["linear_qc_per_instance"]
     elif measured_v11 is not None and smoke:
         measurement_source = "measured_smoke_v1.1_plus_baseline"
         bytes_per_jpeg = measured_v11["bytes_per_jpeg"]
@@ -454,8 +485,8 @@ def estimate_storage(
         },
     }
     if smoke:
-        smoke_n_src = measured_v12["n_sources"] if measured_v12 else 5
-        smoke_n_inst = measured_v12["n_instances"] if measured_v12 else 7
+        smoke_n_src = measured_active["n_sources"] if measured_active else 5
+        smoke_n_inst = measured_active["n_instances"] if measured_active else 7
         scenarios["smoke"] = _build_scenario(smoke_n_src, smoke_n_inst, 100_000_000, 0)
 
     primary = scenarios["smoke"] if smoke else low_streaming
@@ -471,18 +502,21 @@ def estimate_storage(
     high_steady = high_streaming["steady_state_permanent_bytes"]
 
     smoke_cmp = None
-    if measured_v12 is not None and measured_v11 is not None:
+    if measured_active is not None and measured_v11 is not None:
         v11_b = measured_v11["smoke_total_bytes"]
-        v12_b = measured_v12["smoke_total_bytes"]
+        act_b = measured_active["smoke_total_bytes"]
         smoke_cmp = {
             "smoke_v1_1_bytes": v11_b,
-            "smoke_v1_2_bytes": v12_b,
-            "bytes_saved": v11_b - v12_b,
-            "reduction_pct": round((v11_b - v12_b) / v11_b * 100.0, 2) if v11_b else 0.0,
+            "smoke_v1_2_bytes": measured_v12["smoke_total_bytes"] if measured_v12 is not None else act_b,
+            "smoke_active_bytes": act_b,
+            "bytes_saved": v11_b - act_b,
+            "reduction_pct": round((v11_b - act_b) / v11_b * 100.0, 2) if v11_b else 0.0,
         }
+        if measured_v13 is not None:
+            smoke_cmp["smoke_v1_3_bytes"] = measured_v13["smoke_total_bytes"]
 
     return {
-        "schema_version": "1.2.0",
+        "schema_version": schema_version,
         "measurement_source": measurement_source,
         "smoke": bool(smoke),
         "primary_scenario": "smoke" if smoke else "low_localized.streaming_classwise",
@@ -553,6 +587,7 @@ def estimate_storage(
             "missing_selective_downloads": missing_downloads,
             "smoke_v1_1_detected": measured_v11 is not None,
             "smoke_v1_2_detected": measured_v12 is not None,
+            "smoke_v1_3_detected": measured_v13 is not None,
         },
         "rates": {
             "bytes_per_jpeg": bytes_per_jpeg,

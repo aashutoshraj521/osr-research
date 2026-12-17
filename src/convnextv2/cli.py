@@ -9,6 +9,7 @@ import time
 
 from dinov3.data import read_study, training_geometry
 from dinov3.trainer import select_device
+from osr.export import bind_export
 from standard_vit.data import PARTITIONS, rooted
 from standard_vit.features import feature_contract
 from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
@@ -189,6 +190,7 @@ def main(argv=None):
                 rows = [row for row in samples if row.partition in partitions]
                 images, provenance["diagnostic_images_sha256"] = test_images(args.test_images, rows)
             test = BucketDataset(samples, partitions, chosen, settings, images=images)
+            bind_export(provenance, model)
             metadata = {"osr": json.dumps(provenance)}
             probes = {}
             if args.probes:
@@ -197,8 +199,6 @@ def main(argv=None):
             metrics = evaluate(model, validation, test, base, device, args.artifacts, metadata)
             write_json(args.output, {**provenance, "calibration_condition": condition, **metrics, **probes})
         elif action == "features":
-            from osr.export import bind_export
-
             bind_export(provenance, model, args.classifier_parameters)
             dataset = BucketDataset(samples, {args.partition}, chosen, settings)
             metadata = {"osr": json.dumps(provenance)}

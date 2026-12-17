@@ -36,3 +36,32 @@ class Geometry(unittest.TestCase):
         with self.assertRaises(ValueError):
             composite(fg,m.astype(int),natural)
         self.assertEqual(exposure([r,dict(r,instance_id="2")])[("train","a")],["1","2"])
+
+    def test_native_tight_rect_v13(self):
+        from ablation import matched, composite
+        src = np.full((6, 8, 3), 23, np.uint8)
+        src[2, 3] = 0  # genuine black foreground pixel
+        m = np.zeros((3, 4), dtype=bool)
+        m[0, 1] = m[2, 3] = True
+        m[1, 1:3] = True
+        fg = np.where(m[..., None], src[1:4, 2:6], np.uint8(0))
+        rec = dict(
+            crop_x0=2, crop_y0=1, crop_w=4, crop_h=3,
+            storage_layout="native_tight_rect_v1",
+            canvas_size=None, pad_top=None, pad_left=None,
+            source_split="train", source_image_id="s1", instance_id="s1__box_00",
+        )
+        np.testing.assert_equal(rectangle(fg, rec), fg)
+        natural = matched(src, rec, fg, m)
+        self.assertEqual(natural.shape, (3, 4, 3))
+        np.testing.assert_equal(natural, src[1:4, 2:6])
+        np.testing.assert_equal(composite(fg, m, natural), natural)
+        self.assertTrue(m[1, 1])
+        self.assertFalse(fg[1, 1].any())
+        # Reject fake non-null square fields under native_tight_rect_v1
+        with self.assertRaises(ValueError):
+            rectangle(fg, {**rec, "canvas_size": 4})
+        with self.assertRaises(ValueError):
+            rectangle(fg, {**rec, "pad_top": 0})
+        with self.assertRaises(ValueError):
+            matched(src, rec, fg, np.zeros((4, 4), dtype=bool))

@@ -77,15 +77,32 @@ def training_geometry(manifest, samples):
     """Summarize native mask scale before any model-specific crops."""
     ids = {row.instance_id for row in samples if row.partition == "known_train"}
     fractions = []
-    columns = ["instance_id", "orig_height", "orig_width", "canvas_size", "foreground_pixel_count"]
+    base_columns = ["instance_id", "orig_height", "orig_width", "foreground_pixel_count"]
+    optional_columns = ["canvas_size", "crop_h", "crop_w", "storage_layout"]
     with pq.ParquetFile(manifest) as parquet:
+        available = set(parquet.schema_arrow.names)
+        columns = [*base_columns, *(name for name in optional_columns if name in available)]
         selected_ids = pa.array(sorted(ids), type=parquet.schema_arrow.field("instance_id").type)
         for batch in parquet.iter_batches(columns=columns):
             selected = batch.filter(pc.is_in(batch.column("instance_id"), value_set=selected_ids))
             for row in selected.to_pylist():
                 count = row["foreground_pixel_count"]
-                fractions.append((count / (row["orig_height"] * row["orig_width"]),
-                                  count / row["canvas_size"] ** 2))
+                orig_area = row["orig_height"] * row["orig_width"]
+                if orig_area <= 0:
+                    raise ValueError(f"Invalid source dimensions in training geometry for {row['instance_id']}")
+                canvas_size = row.get("canvas_size")
+                if canvas_size is not None:
+                    if row.get("storage_layout") == "native_tight_rect_v1":
+                        raise ValueError(f"Unexpected canvas_size for native_tight_rect_v1 row {row['instance_id']}")
+                    if canvas_size <= 0:
+                        raise ValueError(f"Invalid canvas_size in training geometry for {row['instance_id']}")
+                    fg_area = canvas_size ** 2
+                else:
+                    crop_h, crop_w = row.get("crop_h"), row.get("crop_w")
+                    if crop_h is None or crop_w is None or crop_h <= 0 or crop_w <= 0:
+                        raise ValueError(f"Missing crop_h/crop_w in training geometry for {row['instance_id']}")
+                    fg_area = crop_h * crop_w
+                fractions.append((count / orig_area, count / fg_area))
     if len(fractions) != len(ids):
         raise ValueError("Missing training geometry in canonical metadata")
     original, foreground = np.median(fractions, axis=0).tolist()

@@ -113,9 +113,28 @@ def recover_tight_rectangle(
     if crop_h < 1 or crop_w < 1:
         raise ValueError(f"crop_h and crop_w must be >= 1, got ({crop_h}, {crop_w})")
 
+    layout = record.get("storage_layout")
+    if layout == "native_tight_rect_v1":
+        if any(
+            record.get(key) is not None
+            for key in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy")
+        ):
+            raise ValueError("native_tight_rect_v1 record must have null square padding fields")
+        if "stored_height" in record and record["stored_height"] != crop_h:
+            raise ValueError(f"stored_height {record['stored_height']} != crop_h {crop_h}")
+        if "stored_width" in record and record["stored_width"] != crop_w:
+            raise ValueError(f"stored_width {record['stored_width']} != crop_w {crop_w}")
+        if rgb_arr.shape[:2] != (crop_h, crop_w):
+            raise ValueError(f"Expected tight rectangle ({crop_h}, {crop_w}), got {rgb_arr.shape[:2]}")
+        if require_black_outside and bool(rgb_arr[~mask_bool].any()):
+            raise ValueError("Non-zero RGB pixel detected outside foreground mask")
+        return rgb_arr, mask_bool
+    if layout is not None:
+        raise ValueError(f"Unsupported storage_layout: {layout!r}")
+
     if (rgb_arr.shape[:2] == (crop_h, crop_w)
-            and record.get("canvas_size") is None
-            and not any(record.get(key) for key in ("pad_top", "pad_bottom", "pad_left", "pad_right"))):
+            and all(record.get(key) is None
+                    for key in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right"))):
         if require_black_outside and bool(rgb_arr[~mask_bool].any()):
             raise ValueError("Non-zero RGB pixel detected outside foreground mask")
         return rgb_arr, mask_bool
@@ -123,8 +142,11 @@ def recover_tight_rectangle(
     s = max(crop_h, crop_w)
     if rgb_arr.shape[:2] != (s, s):
         raise ValueError(f"Expected square canvas ({s}, {s}), got {rgb_arr.shape[:2]}")
-    if record.get("canvas_size") is not None and int(record["canvas_size"]) != s:
-        raise ValueError(f"record canvas_size {record['canvas_size']} != max(crop_h, crop_w)={s}")
+    if record.get("canvas_size") is not None:
+        if int(record["canvas_size"]) != s:
+            raise ValueError(f"record canvas_size {record['canvas_size']} != max(crop_h, crop_w)={s}")
+        if record.get("pad_top") is None or record.get("pad_left") is None:
+            raise ValueError("Square canvas record missing pad_top or pad_left")
 
     expected_top = (s - crop_h) // 2
     expected_left = (s - crop_w) // 2

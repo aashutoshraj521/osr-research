@@ -29,11 +29,14 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+from PIL import Image
 
 from storage import DEFAULT_SCHEMA_PATH, load_schema
 
 TABLES, SCHEMA_SPEC = load_schema()
 META = TABLES["metadata"]
+TABLES_V12, SCHEMA_SPEC_V12 = load_schema(schema_version="1.2.0")
+META_V12 = TABLES_V12["metadata"]
 
 _FINAL_NONEMPTY_FIELDS = (
     "crop_bbox_xyxy",
@@ -55,10 +58,40 @@ _FINAL_NONEMPTY_FIELDS = (
     "mask_packed_sha256",
 )
 
+_FINAL_NONEMPTY_FIELDS_V13 = (
+    "crop_bbox_xyxy",
+    "crop_x0",
+    "crop_y0",
+    "crop_w",
+    "crop_h",
+    "stored_height",
+    "stored_width",
+    "final_image_path",
+    "final_image_sha256",
+    "mask_height",
+    "mask_width",
+    "mask_packed_sha256",
+)
 
-def schema() -> pa.Schema:
-    """Return the canonical v1.2 PyArrow metadata schema."""
-    return META
+_SQUARE_ONLY_FIELDS = (
+    "canvas_size",
+    "pad_top",
+    "pad_bottom",
+    "pad_left",
+    "pad_right",
+    "dx",
+    "dy",
+)
+
+
+def schema(schema_version: str = "1.3.0") -> pa.Schema:
+    """Return the canonical PyArrow metadata schema for the requested version."""
+    sv = str(schema_version)
+    if sv == "1.3.0":
+        return META
+    if sv == "1.2.0":
+        return META_V12
+    raise ValueError(f"Unsupported schema_version: {schema_version!r}")
 
 
 def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = None) -> None:
@@ -69,6 +102,11 @@ def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = No
             raise IOError(rel_path)
 
     m = rec["meta"]
+    sv = str(m.get("schema_version", "1.2.0"))
+    if sv not in ("1.2.0", "1.3.0"):
+        raise ValueError(f"Unsupported schema_version: {sv!r}")
+    target_schema = META if sv == "1.3.0" else META_V12
+
     nonempty = int(m["expanded_mask_area_px"]) > 0
     if (mask_packed is not None) != nonempty:
         raise ValueError(
@@ -76,60 +114,132 @@ def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = No
             f"expanded_mask_area_px ({m['expanded_mask_area_px']})"
         )
 
-    for key in _FINAL_NONEMPTY_FIELDS:
-        val = m.get(key)
-        if nonempty and val is None:
-            raise ValueError(f"Missing required non-empty field {key!r}")
-        if not nonempty and val is not None:
-            raise ValueError(f"Field {key!r} must be None for empty mask")
+    if sv == "1.3.0":
+        if m.get("storage_layout") != "native_tight_rect_v1":
+            raise ValueError(f"v1.3.0 requires storage_layout='native_tight_rect_v1', got {m.get('storage_layout')!r}")
+        for sq_key in _SQUARE_ONLY_FIELDS:
+            if m.get(sq_key) is not None:
+                raise ValueError(f"v1.3.0 field {sq_key!r} must be None, got {m.get(sq_key)!r}")
+        for key in _FINAL_NONEMPTY_FIELDS_V13:
+            val = m.get(key)
+            if nonempty and val is None:
+                raise ValueError(f"Missing required non-empty field {key!r}")
+            if not nonempty and val is not None:
+                raise ValueError(f"Field {key!r} must be None for empty mask")
 
-    if nonempty:
-        s = int(m["canvas_size"])
-        if s < 1 or int(m["mask_height"]) != s or int(m["mask_width"]) != s:
-            raise ValueError("mask_height, mask_width, and canvas_size must match and be >= 1")
-        if int(m["foreground_pixel_count"]) != int(m["expanded_mask_area_px"]):
-            raise ValueError("foreground_pixel_count != expanded_mask_area_px")
-        if int(m["background_pixel_count"]) != s * s - int(m["foreground_pixel_count"]):
-            raise ValueError("background_pixel_count mismatch")
-        if int(m["crop_w"]) < 1 or int(m["crop_h"]) < 1:
-            raise ValueError("crop_w and crop_h must be >= 1")
-        expected_bbox = [
-            int(m["crop_x0"]),
-            int(m["crop_y0"]),
-            int(m["crop_x0"]) + int(m["crop_w"]),
-            int(m["crop_y0"]) + int(m["crop_h"]),
-        ]
-        if list(m["crop_bbox_xyxy"]) != expected_bbox:
-            raise ValueError("crop_bbox_xyxy inconsistent with crop_x0/y0/w/h")
-        if int(m["dx"]) != int(m["pad_left"]) - int(m["crop_x0"]) or int(m["dy"]) != int(m["pad_top"]) - int(m["crop_y0"]):
-            raise ValueError("dx/dy translation mismatch")
-        img_rel = m["final_image_path"]
-        if img_rel not in rec["files"] or rec["files"][img_rel] != m["final_image_sha256"]:
-            raise ValueError("final_image_path / final_image_sha256 missing or inconsistent with files")
-        unpack_mask(
-            mask_packed,
-            int(m["mask_height"]),
-            int(m["mask_width"]),
-            expected_sha256=m["mask_packed_sha256"],
-            expected_fg_count=int(m["foreground_pixel_count"]),
-            bit_order=m["mask_bit_order"],
-            encoding_version=m["mask_encoding_version"],
-        )
+        if nonempty:
+            ch, cw = int(m["crop_h"]), int(m["crop_w"])
+            if ch < 1 or cw < 1:
+                raise ValueError("crop_w and crop_h must be >= 1")
+            if (
+                int(m["stored_height"]) != ch
+                or int(m["stored_width"]) != cw
+                or int(m["mask_height"]) != ch
+                or int(m["mask_width"]) != cw
+            ):
+                raise ValueError("stored_height/stored_width/mask_height/mask_width must match crop_h/crop_w")
+            if int(m["foreground_pixel_count"]) != int(m["expanded_mask_area_px"]):
+                raise ValueError("foreground_pixel_count != expanded_mask_area_px")
+            if int(m["background_pixel_count"]) != ch * cw - int(m["foreground_pixel_count"]):
+                raise ValueError("background_pixel_count mismatch")
+            expected_bbox = [
+                int(m["crop_x0"]),
+                int(m["crop_y0"]),
+                int(m["crop_x0"]) + cw,
+                int(m["crop_y0"]) + ch,
+            ]
+            if list(m["crop_bbox_xyxy"]) != expected_bbox:
+                raise ValueError("crop_bbox_xyxy inconsistent with crop_x0/y0/w/h")
+            img_rel = m["final_image_path"]
+            if img_rel not in rec["files"] or rec["files"][img_rel] != m["final_image_sha256"]:
+                raise ValueError("final_image_path / final_image_sha256 missing or inconsistent with files")
+            unpacked = unpack_mask(
+                mask_packed,
+                ch,
+                cw,
+                expected_sha256=m["mask_packed_sha256"],
+                expected_fg_count=int(m["foreground_pixel_count"]),
+                bit_order=m["mask_bit_order"],
+                encoding_version=m["mask_encoding_version"],
+            )
+            if not (unpacked[0, :].any() and unpacked[-1, :].any() and unpacked[:, 0].any() and unpacked[:, -1].any()):
+                raise ValueError("Unpacked mask does not satisfy tight rectangular bounds")
+            with Image.open(root_path / img_rel) as im:
+                if im.format != "PNG" or im.mode != "RGB" or im.size != (cw, ch):
+                    raise ValueError(
+                        f"Stored PNG geometry mismatch for {img_rel}: format={im.format}, mode={im.mode}, size={im.size}, expected=({cw}, {ch})"
+                    )
+                if np.asarray(im, dtype=np.uint8)[~unpacked].any():
+                    raise ValueError(f"Non-zero background RGB pixel in {img_rel}")
+        else:
+            if rec["files"]:
+                raise ValueError("Empty mask record must have no retained files")
+            if int(m["foreground_pixel_count"]) != 0 or int(m["background_pixel_count"]) != 0:
+                raise ValueError("Empty mask must have zero foreground and background pixel counts")
+            if (
+                m.get("qc_status") != "REJECTED"
+                or m.get("disposition") != "REJECTED"
+                or m.get("active_membership") is not False
+                or m.get("extraction_failure_reason") != "EMPTY_MASK"
+                or m.get("mask_encoding_version") != "packbits_v1"
+                or m.get("mask_bit_order") != "big"
+            ):
+                raise ValueError("Empty mask metadata invariant mismatch")
     else:
-        if rec["files"]:
-            raise ValueError("Empty mask record must have no retained files")
-        if int(m["foreground_pixel_count"]) != 0 or int(m["background_pixel_count"]) != 0:
-            raise ValueError("Empty mask must have zero foreground and background pixel counts")
-        if m.get("qc_status") != "REJECTED" or m.get("disposition") != "REJECTED":
-            raise ValueError("Empty mask must have qc_status == REJECTED and disposition == REJECTED")
+        for key in _FINAL_NONEMPTY_FIELDS:
+            val = m.get(key)
+            if nonempty and val is None:
+                raise ValueError(f"Missing required non-empty field {key!r}")
+            if not nonempty and val is not None:
+                raise ValueError(f"Field {key!r} must be None for empty mask")
+
+        if nonempty:
+            s = int(m["canvas_size"])
+            if s < 1 or int(m["mask_height"]) != s or int(m["mask_width"]) != s:
+                raise ValueError("mask_height, mask_width, and canvas_size must match and be >= 1")
+            if int(m["foreground_pixel_count"]) != int(m["expanded_mask_area_px"]):
+                raise ValueError("foreground_pixel_count != expanded_mask_area_px")
+            if int(m["background_pixel_count"]) != s * s - int(m["foreground_pixel_count"]):
+                raise ValueError("background_pixel_count mismatch")
+            if int(m["crop_w"]) < 1 or int(m["crop_h"]) < 1:
+                raise ValueError("crop_w and crop_h must be >= 1")
+            expected_bbox = [
+                int(m["crop_x0"]),
+                int(m["crop_y0"]),
+                int(m["crop_x0"]) + int(m["crop_w"]),
+                int(m["crop_y0"]) + int(m["crop_h"]),
+            ]
+            if list(m["crop_bbox_xyxy"]) != expected_bbox:
+                raise ValueError("crop_bbox_xyxy inconsistent with crop_x0/y0/w/h")
+            if int(m["dx"]) != int(m["pad_left"]) - int(m["crop_x0"]) or int(m["dy"]) != int(m["pad_top"]) - int(m["crop_y0"]):
+                raise ValueError("dx/dy translation mismatch")
+            img_rel = m["final_image_path"]
+            if img_rel not in rec["files"] or rec["files"][img_rel] != m["final_image_sha256"]:
+                raise ValueError("final_image_path / final_image_sha256 missing or inconsistent with files")
+            unpack_mask(
+                mask_packed,
+                int(m["mask_height"]),
+                int(m["mask_width"]),
+                expected_sha256=m["mask_packed_sha256"],
+                expected_fg_count=int(m["foreground_pixel_count"]),
+                bit_order=m["mask_bit_order"],
+                encoding_version=m["mask_encoding_version"],
+            )
+        else:
+            if rec["files"]:
+                raise ValueError("Empty mask record must have no retained files")
+            if int(m["foreground_pixel_count"]) != 0 or int(m["background_pixel_count"]) != 0:
+                raise ValueError("Empty mask must have zero foreground and background pixel counts")
+            if m.get("qc_status") != "REJECTED" or m.get("disposition") != "REJECTED":
+                raise ValueError("Empty mask must have qc_status == REJECTED and disposition == REJECTED")
 
     row = {**m, "mask_packed": mask_packed}
-    if set(row) != set(META.names):
+    if set(row) != set(target_schema.names):
         raise ValueError("Metadata field mismatch")
-    if any(row.get(f.name) is None and not f.nullable for f in META):
-        missing = [f.name for f in META if row.get(f.name) is None and not f.nullable]
+    if any(row.get(f.name) is None and not f.nullable for f in target_schema):
+        missing = [f.name for f in target_schema if row.get(f.name) is None and not f.nullable]
         raise ValueError(f"Missing required field(s): {missing}")
-    pa.Table.from_pylist([row], schema=META).validate(full=True)
+    pa.Table.from_pylist([row], schema=target_schema).validate(full=True)
 
 
 def extract(
@@ -141,8 +251,13 @@ def extract(
     classes: dict[str, list[Any]],
     *,
     run_id: str = "",
+    schema_version: str = "1.3.0",
 ) -> tuple[dict[str, Any], bytes | None]:
-    """Run HQ-SAM 2, C2 filtering, and D_adapt in memory, persist only final centred RGB PNG, and return (rec, mask_packed)."""
+    """Run HQ-SAM 2, C2 filtering, and D_adapt in memory, persist only final RGB PNG, and return (rec, mask_packed)."""
+    sv = str(schema_version)
+    if sv not in ("1.3.0", "1.2.0"):
+        raise ValueError(f"Unsupported schema_version: {schema_version!r}")
+
     root_path = Path(root)
     sid, split, w = source["source_image_id"], source["split"], source["wnid"]
     iid, box = b["instance_id"], [int(v) for v in b["xy"]]
@@ -172,67 +287,128 @@ def extract(
 
     files: dict[str, str] = {}
     if e.any():
-        coords, rgba = crop(rgb, e)
-        im, centred_mask, (t, bot, l, right) = centre(rgba)
-        centred_mask = np.asarray(centred_mask, dtype=bool)
-        s = int(centred_mask.shape[0])
-        ch, cw = int(rgba.shape[0]), int(rgba.shape[1])
-        cx0, cy0, cx1, cy1 = [int(v) for v in coords]
+        if sv == "1.3.0":
+            ys, xs = np.where(e)
+            cy0, cy1 = int(ys.min()), int(ys.max()) + 1
+            cx0, cx1 = int(xs.min()), int(xs.max()) + 1
+            coords = [cx0, cy0, cx1, cy1]
+            ch, cw = cy1 - cy0, cx1 - cx0
+            crop_mask = e[cy0:cy1, cx0:cx1].copy()
+            crop_rgb = rgb[cy0:cy1, cx0:cx1].copy()
+            crop_rgb[~crop_mask] = 0
 
-        if (
-            int(centred_mask.sum()) != int(e.sum())
-            or not np.array_equal(im[centred_mask], rgb[e])
-            or bool(im[~centred_mask].any())
-            or not np.array_equal(centred_mask[t : t + ch, l : l + cw], e[region(coords)])
-            or max(ch, cw) != s
-            or not (0 <= bot - t <= 1)
-            or not (0 <= right - l <= 1)
-        ):
-            raise ValueError("Centring invariant")
+            if (
+                not (crop_mask[0, :].any() and crop_mask[-1, :].any() and crop_mask[:, 0].any() and crop_mask[:, -1].any())
+                or int(crop_mask.sum()) != int(e.sum())
+                or not np.array_equal(crop_rgb[crop_mask], rgb[e])
+                or bool(crop_rgb[~crop_mask].any())
+            ):
+                raise ValueError("Tight rectangular crop invariant")
 
-        packed = pack_mask(centred_mask)
-        mask_packed_bytes = packed["mask_packed"]
-        mask_h = packed["mask_height"]
-        mask_w = packed["mask_width"]
-        mask_enc_ver = packed["mask_encoding_version"]
-        mask_bit_ord = packed["mask_bit_order"]
-        fg_count = packed["foreground_pixel_count"]
-        mask_sha = packed["mask_packed_sha256"]
+            packed = pack_mask(crop_mask)
+            mask_packed_bytes = packed["mask_packed"]
+            mask_h = packed["mask_height"]
+            mask_w = packed["mask_width"]
+            mask_enc_ver = packed["mask_encoding_version"]
+            mask_bit_ord = packed["mask_bit_order"]
+            fg_count = packed["foreground_pixel_count"]
+            mask_sha = packed["mask_packed_sha256"]
 
-        unpacked_check = unpack_mask(
-            mask_packed_bytes,
-            mask_h,
-            mask_w,
-            expected_sha256=mask_sha,
-            expected_fg_count=fg_count,
-            bit_order=mask_bit_ord,
-            encoding_version=mask_enc_ver,
-        )
-        if not np.array_equal(unpacked_check, centred_mask):
-            raise ValueError("Packed mask round-trip mismatch")
-        reconstructed_check = reconstruct_native_mask(
-            unpacked_check,
-            h,
-            width,
-            cy0,
-            cx0,
-            ch,
-            cw,
-            t,
-            l,
-        )
-        if not np.array_equal(reconstructed_check, e):
-            raise ValueError("Reconstructed native mask mismatch")
+            unpacked_check = unpack_mask(
+                mask_packed_bytes,
+                mask_h,
+                mask_w,
+                expected_sha256=mask_sha,
+                expected_fg_count=fg_count,
+                bit_order=mask_bit_ord,
+                encoding_version=mask_enc_ver,
+            )
+            if not np.array_equal(unpacked_check, crop_mask):
+                raise ValueError("Packed mask round-trip mismatch")
+            reconstructed_check = reconstruct_native_mask(
+                unpacked_check,
+                h,
+                width,
+                cy0,
+                cx0,
+                ch,
+                cw,
+                None,
+                None,
+            )
+            if not np.array_equal(reconstructed_check, e):
+                raise ValueError("Reconstructed native mask mismatch")
 
-        img = f"images/{split}/{w}/{iid}.png"
-        png(root_path / img, im)
-        img_sha = sha(root_path / img)
-        files[img] = img_sha
-        bg_count = s * s - fg_count
-        dx = int(l - cx0)
-        dy = int(t - cy0)
+            img = f"images/{split}/{w}/{iid}.png"
+            png(root_path / img, crop_rgb)
+            img_sha = sha(root_path / img)
+            files[img] = img_sha
+            stored_h, stored_w = ch, cw
+            s = t = bot = l = right = dx = dy = None
+            bg_count = ch * cw - fg_count
+        else:
+            coords, rgba = crop(rgb, e)
+            im, centred_mask, (t, bot, l, right) = centre(rgba)
+            centred_mask = np.asarray(centred_mask, dtype=bool)
+            s = int(centred_mask.shape[0])
+            ch, cw = int(rgba.shape[0]), int(rgba.shape[1])
+            cx0, cy0, cx1, cy1 = [int(v) for v in coords]
+
+            if (
+                int(centred_mask.sum()) != int(e.sum())
+                or not np.array_equal(im[centred_mask], rgb[e])
+                or bool(im[~centred_mask].any())
+                or not np.array_equal(centred_mask[t : t + ch, l : l + cw], e[region(coords)])
+                or max(ch, cw) != s
+                or not (0 <= bot - t <= 1)
+                or not (0 <= right - l <= 1)
+            ):
+                raise ValueError("Centring invariant")
+
+            packed = pack_mask(centred_mask)
+            mask_packed_bytes = packed["mask_packed"]
+            mask_h = packed["mask_height"]
+            mask_w = packed["mask_width"]
+            mask_enc_ver = packed["mask_encoding_version"]
+            mask_bit_ord = packed["mask_bit_order"]
+            fg_count = packed["foreground_pixel_count"]
+            mask_sha = packed["mask_packed_sha256"]
+
+            unpacked_check = unpack_mask(
+                mask_packed_bytes,
+                mask_h,
+                mask_w,
+                expected_sha256=mask_sha,
+                expected_fg_count=fg_count,
+                bit_order=mask_bit_ord,
+                encoding_version=mask_enc_ver,
+            )
+            if not np.array_equal(unpacked_check, centred_mask):
+                raise ValueError("Packed mask round-trip mismatch")
+            reconstructed_check = reconstruct_native_mask(
+                unpacked_check,
+                h,
+                width,
+                cy0,
+                cx0,
+                ch,
+                cw,
+                t,
+                l,
+            )
+            if not np.array_equal(reconstructed_check, e):
+                raise ValueError("Reconstructed native mask mismatch")
+
+            img = f"images/{split}/{w}/{iid}.png"
+            png(root_path / img, im)
+            img_sha = sha(root_path / img)
+            files[img] = img_sha
+            stored_h = stored_w = None
+            bg_count = s * s - fg_count
+            dx = int(l - cx0)
+            dy = int(t - cy0)
     else:
-        coords = cx0 = cy0 = cw = ch = s = t = bot = l = right = dx = dy = None
+        coords = cx0 = cy0 = cw = ch = stored_h = stored_w = s = t = bot = l = right = dx = dy = None
         img = img_sha = None
         mask_packed_bytes = None
         mask_h = mask_w = None
@@ -331,7 +507,7 @@ def extract(
         "foreground_pixel_count": int(fg_count),
         "mask_packed_sha256": mask_sha,
         "disposition": disposition,
-        "schema_version": "1.2.0",
+        "schema_version": sv,
         "preprocessing_version": "1.2",
         "run_id": str(run_id),
         "bbox_image_path": source.get("image", ""),
@@ -341,6 +517,10 @@ def extract(
         "active_membership": bool(e.any()),
         "extraction_failure_reason": None if e.any() else "EMPTY_MASK",
     }
+    if sv == "1.3.0":
+        meta["storage_layout"] = "native_tight_rect_v1"
+        meta["stored_height"] = stored_h
+        meta["stored_width"] = stored_w
 
     before_geom = tuple(int(v) for v in geometry(f))
     after_geom = tuple(int(v) for v in geometry(e))
@@ -386,8 +566,8 @@ def review(
                     int(m["crop_x0"]),
                     int(m["crop_h"]),
                     int(m["crop_w"]),
-                    int(m["pad_top"]),
-                    int(m["pad_left"]),
+                    m.get("pad_top"),
+                    m.get("pad_left"),
                 )
             )
         else:
@@ -475,8 +655,13 @@ def diagnose_instance(
     out_dir: Path | str,
     *,
     run_id: str = "",
+    schema_version: str = "1.3.0",
 ) -> Path:
     """Regenerate intermediate masks, foregrounds, component metadata, and embeddings for a single instance."""
+    sv = str(schema_version)
+    if sv not in ("1.3.0", "1.2.0"):
+        raise ValueError(f"Unsupported schema_version: {schema_version!r}")
+
     sid = source_row["source_image_id"]
     split = source_row.get("split", source_row.get("source_split"))
     w = source_row["wnid"]
@@ -516,10 +701,21 @@ def diagnose_instance(
             png(inst_dir / "foregrounds" / f"{name}.png", rgba)
 
     if e.any():
-        coords, rgba = crop(source_rgb, e)
-        im, centred_mask, _ = centre(rgba)
-        png(inst_dir / "masks" / "centred.png", centred_mask)
-        png(inst_dir / "final_rgb.png", im)
+        if sv == "1.3.0":
+            ys, xs = np.where(e)
+            cy0, cy1 = int(ys.min()), int(ys.max()) + 1
+            cx0, cx1 = int(xs.min()), int(xs.max()) + 1
+            coords = [cx0, cy0, cx1, cy1]
+            crop_mask = e[cy0:cy1, cx0:cx1].copy()
+            crop_rgb = source_rgb[cy0:cy1, cx0:cx1].copy()
+            crop_rgb[~crop_mask] = 0
+            png(inst_dir / "masks" / "final_mask.png", crop_mask)
+            png(inst_dir / "final_rgb.png", crop_rgb)
+        else:
+            coords, rgba = crop(source_rgb, e)
+            im, centred_mask, _ = centre(rgba)
+            png(inst_dir / "masks" / "centred.png", centred_mask)
+            png(inst_dir / "final_rgb.png", im)
     else:
         coords = None
 
@@ -538,7 +734,7 @@ def diagnose_instance(
 
     class_id, class_name = classes[w]
     summary = {
-        "schema_version": "1.2.0",
+        "schema_version": sv,
         "preprocessing_version": "1.2",
         "run_id": str(run_id or "diagnostic"),
         "instance_id": iid,
@@ -564,5 +760,9 @@ def diagnose_instance(
             "bit-exact regeneration across different hardware or runtime environments is not guaranteed."
         ),
     }
+    if sv == "1.3.0":
+        summary["storage_layout"] = "native_tight_rect_v1"
+        summary["stored_height"] = int(coords[3] - coords[1]) if coords is not None else None
+        summary["stored_width"] = int(coords[2] - coords[0]) if coords is not None else None
     write(inst_dir / "diagnostic_summary.json", json.dumps(summary, indent=2).encode("utf8"))
     return inst_dir

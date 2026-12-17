@@ -459,7 +459,8 @@ def load_foreground_parquet_geometry(
 ) -> tuple[pa.Table, dict[str, Any]]:
     """Load ``ImageNet-Instance-Foreground`` Parquet and separate foreground/padding geometry.
 
-    Supports both full production and ``smoke-v1.2`` ``metadata.parquet`` tables.
+    Supports schema ``1.3.0`` (``native_tight_rect_v1``) and legacy schema ``1.2.0``
+    ``metadata.parquet`` tables.
     """
     path = Path(metadata_parquet)
     if not path.is_file():
@@ -478,15 +479,21 @@ def load_foreground_parquet_geometry(
         "crop_bbox_xyxy",
         "crop_w",
         "crop_h",
+        "foreground_pixel_count",
+        "background_pixel_count",
+        "disposition",
+        "active_membership",
+    ]
+    optional_cols = [
         "canvas_size",
         "pad_top",
         "pad_bottom",
         "pad_left",
         "pad_right",
-        "foreground_pixel_count",
-        "background_pixel_count",
-        "disposition",
-        "active_membership",
+        "schema_version",
+        "storage_layout",
+        "stored_height",
+        "stored_width",
     ]
     mask_cols = [
         "mask_packed",
@@ -496,129 +503,184 @@ def load_foreground_parquet_geometry(
         "mask_bit_order",
         "mask_packed_sha256",
     ]
-    with pq.ParquetFile(path) as pf:
-        available = set(pf.schema_arrow.names)
-        missing_base = sorted(set(base_cols) - available)
-        if missing_base:
-            raise ValueError(f"Foreground metadata missing required columns: {missing_base}")
-        read_cols = list(base_cols)
-        if verify_masks:
-            missing_mask = sorted(set(mask_cols) - available)
-            if missing_mask:
-                raise ValueError(f"Mask verification requires columns: {missing_mask}")
-            read_cols.extend(mask_cols)
-        raw_table = pf.read(columns=read_cols)
-
-    records = raw_table.to_pylist()
     rows: list[dict[str, Any]] = []
+    total_rows = 0
     skipped_empty_mask = 0
     skipped_split = 0
     skipped_disposition = 0
     masks_verified = 0
 
-    for rec in records:
-        if split_filter is not None and rec["source_split"] != split_filter:
-            skipped_split += 1
-            continue
-        if eligible_only and (
-            rec["disposition"] not in _ELIGIBLE_DISPOSITIONS or not bool(rec["active_membership"])
-        ):
-            skipped_disposition += 1
-            continue
-        cw = rec["crop_w"]
-        ch = rec["crop_h"]
-        cs = rec["canvas_size"]
-        fg_px = int(rec["foreground_pixel_count"])
-        if cw is None or ch is None or cs is None or cw <= 0 or ch <= 0 or fg_px <= 0:
-            skipped_empty_mask += 1
-            continue
-
-        cw, ch, cs = int(cw), int(ch), int(cs)
-        pt = int(rec["pad_top"])
-        pb = int(rec["pad_bottom"])
-        pl = int(rec["pad_left"])
-        pr = int(rec["pad_right"])
-        orig_w = int(rec["orig_width"])
-        orig_h = int(rec["orig_height"])
-
-        if pt + ch + pb != cs or pl + cw + pr != cs or cs != max(ch, cw):
-            raise ValueError(
-                f"Inconsistent tight-rectangle padding geometry for {rec['instance_id']}: "
-                f"crop=({ch},{cw}), canvas={cs}, pads=({pt},{pb},{pl},{pr})"
-            )
-
+    with pq.ParquetFile(path) as pf:
+        available = set(pf.schema_arrow.names)
+        missing_base = sorted(set(base_cols) - available)
+        if missing_base:
+            raise ValueError(f"Foreground metadata missing required columns: {missing_base}")
+        if "canvas_size" not in available and "storage_layout" not in available:
+            raise ValueError("Foreground metadata missing required columns: ['canvas_size' or 'storage_layout']")
+        read_cols = [*base_cols, *(col for col in optional_cols if col in available)]
         if verify_masks:
-            mask = unpack_mask(
-                rec["mask_packed"],
-                int(rec["mask_height"]),
-                int(rec["mask_width"]),
-                bit_order=str(rec["mask_bit_order"]),
-                encoding_version=str(rec["mask_encoding_version"]),
-                expected_sha256=rec["mask_packed_sha256"],
-                expected_fg_count=fg_px,
-            )
-            if mask.shape != (cs, cs):
-                raise ValueError(f"Mask shape {mask.shape} != ({cs}, {cs}) for {rec['instance_id']}")
-            tight_mask = mask[pt : pt + ch, pl : pl + cw]
-            if int(tight_mask.sum()) != fg_px:
-                raise ValueError(f"Foreground pixels leaked into square padding for {rec['instance_id']}")
-            if not (
-                tight_mask[0, :].any()
-                and tight_mask[-1, :].any()
-                and tight_mask[:, 0].any()
-                and tight_mask[:, -1].any()
-            ):
-                raise ValueError(f"Recovered crop ({ch}, {cw}) is not tight for {rec['instance_id']}")
-            masks_verified += 1
+            missing_mask = sorted(set(mask_cols) - available)
+            if missing_mask:
+                raise ValueError(f"Mask verification requires columns: {missing_mask}")
+            read_cols.extend(mask_cols)
 
-        tight_rect_area = ch * cw
-        square_canvas_area = cs * cs
-        internal_bg_px = tight_rect_area - fg_px
-        external_pad_px = square_canvas_area - tight_rect_area
-        if internal_bg_px < 0 or external_pad_px < 0:
-            raise ValueError(f"Negative background or padding pixels for {rec['instance_id']}")
-        if int(rec["background_pixel_count"]) != square_canvas_area - fg_px:
-            raise ValueError(f"background_pixel_count mismatch for {rec['instance_id']}")
+        for batch in pf.iter_batches(columns=read_cols, batch_size=8192):
+            total_rows += batch.num_rows
+            for rec in batch.to_pylist():
+                if split_filter is not None and rec["source_split"] != split_filter:
+                    skipped_split += 1
+                    continue
+                if eligible_only and (
+                    rec["disposition"] not in _ELIGIBLE_DISPOSITIONS or not bool(rec["active_membership"])
+                ):
+                    skipped_disposition += 1
+                    continue
 
-        bx1, by1, bx2, by2 = [int(v) for v in rec["corrected_bbox_xyxy"]]
-        box_w = max(1, bx2 - bx1)
-        box_h = max(1, by2 - by1)
+                layout = rec.get("storage_layout")
+                schema_ver = rec.get("schema_version")
+                if layout is not None and layout != "native_tight_rect_v1":
+                    raise ValueError(f"Unsupported storage_layout for {rec['instance_id']}: {layout!r}")
+                if schema_ver == "1.3.0" and "storage_layout" in available and layout != "native_tight_rect_v1":
+                    raise ValueError(
+                        f"Schema 1.3.0 row {rec['instance_id']} has invalid storage_layout={layout!r}"
+                    )
+                if schema_ver == "1.2.0" and layout == "native_tight_rect_v1":
+                    raise ValueError(
+                        f"Conflicting schema_version='1.2.0' and storage_layout='native_tight_rect_v1' for {rec['instance_id']}"
+                    )
 
-        rows.append(
-            {
-                "instance_id": rec["instance_id"],
-                "source_image_id": rec["source_image_id"],
-                "split": rec["source_split"],
-                "wnid": rec["wnid"],
-                "class_name": rec["class_name"],
-                "box_idx": int(rec["box_idx"]),
-                "height": ch,
-                "width": cw,
-                "canvas_size": cs,
-                "pad_top": pt,
-                "pad_bottom": pb,
-                "pad_left": pl,
-                "pad_right": pr,
-                "source_height": orig_h,
-                "source_width": orig_w,
-                "xml_box_height": box_h,
-                "xml_box_width": box_w,
-                "foreground_area": fg_px,
-                "tight_rect_area": tight_rect_area,
-                "square_canvas_area": square_canvas_area,
-                "internal_non_object_bg_px": internal_bg_px,
-                "external_square_padding_px": external_pad_px,
-                "external_square_padding_fraction": external_pad_px / square_canvas_area,
-                "total_non_fg_square_fraction": 1.0 - (fg_px / square_canvas_area),
-                "foreground_occupancy_tight_rect": fg_px / tight_rect_area,
-                "foreground_occupancy_square_canvas": fg_px / square_canvas_area,
-                "foreground_occupancy_source": fg_px / (orig_h * orig_w),
-            }
-        )
+                cw = rec["crop_w"]
+                ch = rec["crop_h"]
+                cs_raw = rec.get("canvas_size")
+                fg_px = int(rec["foreground_pixel_count"])
+                is_v13 = (layout == "native_tight_rect_v1") or (schema_ver == "1.3.0")
+
+                if is_v13:
+                    if cw is None or ch is None or cw <= 0 or ch <= 0 or fg_px <= 0:
+                        skipped_empty_mask += 1
+                        continue
+                    cw, ch = int(cw), int(ch)
+                    if any(rec.get(k) is not None for k in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right")):
+                        raise ValueError(
+                            f"Unexpected non-null square padding fields for v1.3.0 row {rec['instance_id']}"
+                        )
+                    if "stored_height" in available and rec.get("stored_height") != ch:
+                        raise ValueError(
+                            f"stored_height {rec.get('stored_height')} != crop_h {ch} for {rec['instance_id']}"
+                        )
+                    if "stored_width" in available and rec.get("stored_width") != cw:
+                        raise ValueError(
+                            f"stored_width {rec.get('stored_width')} != crop_w {cw} for {rec['instance_id']}"
+                        )
+                    # Counterfactual centered square comparison metrics (not stored on disk in v1.3.0).
+                    cs = max(ch, cw)
+                    pt = (cs - ch) // 2
+                    pb = cs - ch - pt
+                    pl = (cs - cw) // 2
+                    pr = cs - cw - pl
+                else:
+                    if cw is None or ch is None or cs_raw is None or cw <= 0 or ch <= 0 or fg_px <= 0:
+                        skipped_empty_mask += 1
+                        continue
+                    cw, ch, cs = int(cw), int(ch), int(cs_raw)
+                    if any(rec.get(k) is None for k in ("pad_top", "pad_bottom", "pad_left", "pad_right")):
+                        raise ValueError(f"Missing square padding geometry for {rec['instance_id']}")
+                    pt = int(rec["pad_top"])
+                    pb = int(rec["pad_bottom"])
+                    pl = int(rec["pad_left"])
+                    pr = int(rec["pad_right"])
+                    if pt + ch + pb != cs or pl + cw + pr != cs or cs != max(ch, cw):
+                        raise ValueError(
+                            f"Inconsistent tight-rectangle padding geometry for {rec['instance_id']}: "
+                            f"crop=({ch},{cw}), canvas={cs}, pads=({pt},{pb},{pl},{pr})"
+                        )
+
+                orig_w = int(rec["orig_width"])
+                orig_h = int(rec["orig_height"])
+                tight_rect_area = ch * cw
+                square_canvas_area = cs * cs
+                internal_bg_px = tight_rect_area - fg_px
+                external_pad_px = square_canvas_area - tight_rect_area
+                if internal_bg_px < 0 or external_pad_px < 0:
+                    raise ValueError(f"Negative background or padding pixels for {rec['instance_id']}")
+                expected_bg = (tight_rect_area - fg_px) if is_v13 else (square_canvas_area - fg_px)
+                if int(rec["background_pixel_count"]) != expected_bg:
+                    raise ValueError(f"background_pixel_count mismatch for {rec['instance_id']}")
+
+                if verify_masks:
+                    mask = unpack_mask(
+                        rec["mask_packed"],
+                        int(rec["mask_height"]),
+                        int(rec["mask_width"]),
+                        bit_order=str(rec["mask_bit_order"]),
+                        encoding_version=str(rec["mask_encoding_version"]),
+                        expected_sha256=rec["mask_packed_sha256"],
+                        expected_fg_count=fg_px,
+                    )
+                    if is_v13:
+                        if mask.shape != (ch, cw):
+                            raise ValueError(
+                                f"Mask shape {mask.shape} != ({ch}, {cw}) for {rec['instance_id']}"
+                            )
+                        tight_mask = mask
+                    else:
+                        if mask.shape != (cs, cs):
+                            raise ValueError(
+                                f"Mask shape {mask.shape} != ({cs}, {cs}) for {rec['instance_id']}"
+                            )
+                        tight_mask = mask[pt : pt + ch, pl : pl + cw]
+                        if int(tight_mask.sum()) != fg_px:
+                            raise ValueError(
+                                f"Foreground pixels leaked into square padding for {rec['instance_id']}"
+                            )
+                    if not (
+                        tight_mask[0, :].any()
+                        and tight_mask[-1, :].any()
+                        and tight_mask[:, 0].any()
+                        and tight_mask[:, -1].any()
+                    ):
+                        raise ValueError(f"Recovered crop ({ch}, {cw}) is not tight for {rec['instance_id']}")
+                    masks_verified += 1
+
+                bx1, by1, bx2, by2 = [int(v) for v in rec["corrected_bbox_xyxy"]]
+                box_w = max(1, bx2 - bx1)
+                box_h = max(1, by2 - by1)
+
+                rows.append(
+                    {
+                        "instance_id": rec["instance_id"],
+                        "source_image_id": rec["source_image_id"],
+                        "split": rec["source_split"],
+                        "wnid": rec["wnid"],
+                        "class_name": rec["class_name"],
+                        "box_idx": int(rec["box_idx"]),
+                        "height": ch,
+                        "width": cw,
+                        "canvas_size": cs,
+                        "pad_top": pt,
+                        "pad_bottom": pb,
+                        "pad_left": pl,
+                        "pad_right": pr,
+                        "source_height": orig_h,
+                        "source_width": orig_w,
+                        "xml_box_height": box_h,
+                        "xml_box_width": box_w,
+                        "foreground_area": fg_px,
+                        "tight_rect_area": tight_rect_area,
+                        "square_canvas_area": square_canvas_area,
+                        "internal_non_object_bg_px": internal_bg_px,
+                        "external_square_padding_px": external_pad_px,
+                        "external_square_padding_fraction": external_pad_px / square_canvas_area,
+                        "total_non_fg_square_fraction": 1.0 - (fg_px / square_canvas_area),
+                        "foreground_occupancy_tight_rect": fg_px / tight_rect_area,
+                        "foreground_occupancy_square_canvas": fg_px / square_canvas_area,
+                        "foreground_occupancy_source": fg_px / (orig_h * orig_w),
+                    }
+                )
 
     out_table = pa.Table.from_pylist(rows) if rows else pa.table({})
     summary = {
-        "total_rows_in_parquet": len(records),
+        "total_rows_in_parquet": total_rows,
         "retained_foreground_rows": len(rows),
         "skipped_split": skipped_split,
         "skipped_disposition_or_inactive": skipped_disposition,
