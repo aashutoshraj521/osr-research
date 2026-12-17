@@ -1,12 +1,12 @@
 {
   "matched": 7,
-  "run_id": "run_smoke_23cd9f95f750",
-  "commit": "afa16b79c27e976b8dc52467fc857654789a9fb7",
+  "run_id": "run_smoke_0f6ea8ecd812",
+  "commit": "35805ce1df2926dc0729b082b33c49f0cde6b711",
   "sources": 5,
   "shared_fields": 51,
   "diagnostics_checked": 1,
   "v11_bytes": 5034939,
-  "v12_bytes": 2567216,
-  "saved_bytes": 2467723,
-  "savings_percent": 49.01
+  "v12_bytes": 2568078,
+  "saved_bytes": 2466861,
+  "savings_percent": 48.99
 }

@@ -1,0 +1,688 @@
+"""End-to-end Phase 3 real-data geometry, class-wise dispersion, bucketing, and compatibility runner.
+
+Reads verified ImageNet-1K CLS-LOC audit records (``523,115`` train sources / ``592,214``
+train XML boxes; ``49,921`` val sources / ``80,364`` val XML boxes) and ``smoke-v1.2``
+tight-foreground Parquet strictly READ-ONLY, and writes all CSV, Zstd Parquet, JSON, and
+high-resolution PNG outputs ONLY to an external analysis directory
+(default ``D:/OSR-Datasets-v1.2-analysis/``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+from pathlib import Path
+import sys
+import time
+from typing import Any
+
+import torch  # Import torch before numpy/pyarrow on Windows.
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from experiments.bucketing import (  # noqa: E402
+    assign_buckets,
+    evaluate_bucketing,
+    explore_buckets,
+    verify_prototype_fixture_parity,
+)
+from experiments.compatibility import (  # noqa: E402
+    format_compatibility_markdown,
+    inspect_architecture_compatibility,
+)
+from experiments.geometry import (  # noqa: E402
+    _atomic_write_bytes,
+    compute_geometry_statistics,
+    evaluate_classwise_mean_dimensions,
+    load_audit_geometry,
+    load_devkit_classes,
+    load_foreground_parquet_geometry,
+    write_parquet_atomic,
+)
+from experiments.sampler import BucketBatchSampler  # noqa: E402
+
+
+def _write_csv_from_dicts(rows: list[dict[str, Any]], path: Path) -> None:
+    if not rows:
+        return
+    fieldnames = list(rows[0].keys())
+    import io
+
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=fieldnames, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    _atomic_write_bytes(path, buf.getvalue().encode("utf-8"))
+
+
+def _write_json_atomic(data: Any, path: Path) -> None:
+    payload = json.dumps(data, indent=2, allow_nan=False) + "\n"
+    _atomic_write_bytes(path, payload.encode("utf-8"))
+
+
+def _table_arrays(table: pa.Table) -> dict[str, Any]:
+    return {
+        "heights": table.column("height").to_numpy(zero_copy_only=False).astype(np.int64),
+        "widths": table.column("width").to_numpy(zero_copy_only=False).astype(np.int64),
+        "wnids": table.column("wnid").to_pylist(),
+    }
+
+
+def _generate_figures(
+    figures_dir: Path,
+    *,
+    tr_src: pa.Table,
+    tr_box: pa.Table,
+    va_src: pa.Table,
+    va_box: pa.Table,
+    cls_tr_src: dict[str, Any],
+    cls_tr_box: dict[str, Any],
+    cw_tr_box: dict[str, Any],
+    bucketing_rows: list[dict[str, Any]],
+    smoke_tbl: pa.Table,
+    smoke_bucketing: dict[str, Any],
+) -> list[str]:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figures_dir.mkdir(parents=True, exist_ok=True)
+    plt.rcParams.update(
+        {
+            "figure.dpi": 200,
+            "axes.grid": True,
+            "grid.alpha": 0.25,
+            "axes.spines.top": False,
+            "axes.spines.right": False,
+            "font.size": 9,
+        }
+    )
+    generated: list[str] = []
+
+    def col_f(t: pa.Table, name: str) -> np.ndarray:
+        return t.column(name).to_numpy(zero_copy_only=False).astype(np.float64)
+
+    # 1. Dimension and Aspect Ratio Distributions (Train vs Val, Sources vs Boxes)
+    fig, axes = plt.subplots(2, 2, figsize=(12, 8.5))
+    tr_s_log2 = np.log2(col_f(tr_src, "width") / col_f(tr_src, "height"))
+    va_s_log2 = np.log2(col_f(va_src, "width") / col_f(va_src, "height"))
+    tr_b_log2 = np.log2(col_f(tr_box, "width") / col_f(tr_box, "height"))
+    va_b_log2 = np.log2(col_f(va_box, "width") / col_f(va_box, "height"))
+
+    bins_ar = np.linspace(-3.0, 3.0, 121)
+    axes[0, 0].hist(np.clip(tr_s_log2, -3, 3), bins=bins_ar, density=True, alpha=0.55, label=f"Train Sources (n={len(tr_s_log2):,})")
+    axes[0, 0].hist(np.clip(va_s_log2, -3, 3), bins=bins_ar, density=True, histtype="step", lw=1.6, label=f"Val Sources (n={len(va_s_log2):,})")
+    axes[0, 0].axvline(0.0, color="black", ls="--", lw=1.0, label="Square 1:1")
+    axes[0, 0].set_title("Source Image Aspect Ratio Distribution (log2 W/H)")
+    axes[0, 0].set_xlabel("log2(width / height)")
+    axes[0, 0].set_ylabel("Density")
+    axes[0, 0].legend(fontsize=8)
+
+    axes[0, 1].hist(np.clip(tr_b_log2, -3, 3), bins=bins_ar, density=True, alpha=0.55, color="#d95f02", label=f"Train XML Boxes (n={len(tr_b_log2):,})")
+    axes[0, 1].hist(np.clip(va_b_log2, -3, 3), bins=bins_ar, density=True, histtype="step", lw=1.6, color="#7570b3", label=f"Val XML Boxes (n={len(va_b_log2):,})")
+    axes[0, 1].axvline(0.0, color="black", ls="--", lw=1.0, label="Square 1:1")
+    axes[0, 1].set_title("Corrected XML Box Aspect Ratio Distribution (log2 W/H)")
+    axes[0, 1].set_xlabel("log2(width / height)")
+    axes[0, 1].set_ylabel("Density")
+    axes[0, 1].legend(fontsize=8)
+
+    tr_s_side = np.sqrt(col_f(tr_src, "height") * col_f(tr_src, "width"))
+    tr_b_side = np.sqrt(col_f(tr_box, "height") * col_f(tr_box, "width"))
+    bins_sz = np.linspace(0, 1200, 100)
+    axes[1, 0].hist(np.clip(tr_s_side, 0, 1200), bins=bins_sz, density=True, alpha=0.55, label="Train Sources sqrt(H*W)")
+    axes[1, 0].hist(np.clip(tr_b_side, 0, 1200), bins=bins_sz, density=True, alpha=0.55, color="#d95f02", label="Train Boxes sqrt(H*W)")
+    axes[1, 0].axvline(224.0, color="crimson", ls="--", lw=1.2, label="224 px reference")
+    axes[1, 0].set_title("Geometric Mean Side Length sqrt(H * W)")
+    axes[1, 0].set_xlabel("Pixels (clipped at 1200)")
+    axes[1, 0].set_ylabel("Density")
+    axes[1, 0].legend(fontsize=8)
+
+    # Native square padding fraction CDF
+    def pad_cdf(arr_h: np.ndarray, arr_w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        s = np.maximum(arr_h, arr_w)
+        pf = 1.0 - (arr_h * arr_w) / (s * s)
+        xs = np.sort(pf)
+        ys = np.linspace(0.0, 1.0, len(xs))
+        step = max(1, len(xs) // 2000)
+        return xs[::step], ys[::step]
+
+    x_ts, y_ts = pad_cdf(col_f(tr_src, "height"), col_f(tr_src, "width"))
+    x_tb, y_tb = pad_cdf(col_f(tr_box, "height"), col_f(tr_box, "width"))
+    x_vb, y_vb = pad_cdf(col_f(va_box, "height"), col_f(va_box, "width"))
+    axes[1, 1].plot(x_ts * 100, y_ts, label="Train Sources")
+    axes[1, 1].plot(x_tb * 100, y_tb, label="Train XML Boxes")
+    axes[1, 1].plot(x_vb * 100, y_vb, ls="--", label="Val XML Boxes")
+    axes[1, 1].set_title("CDF of Square-Canvas External Padding (%)")
+    axes[1, 1].set_xlabel("External Square Padding (%) = 100 * (1 - H*W / max(H,W)^2)")
+    axes[1, 1].set_ylabel("Cumulative Fraction")
+    axes[1, 1].legend(fontsize=8)
+
+    fig.suptitle("ImageNet-1K CLS-LOC Real-Data Source & Target-Box Geometry Distributions", fontsize=12, fontweight="bold")
+    fig.tight_layout()
+    p1 = figures_dir / "01_dimension_and_aspect_distributions.png"
+    fig.savefig(p1, dpi=200)
+    plt.close(fig)
+    generated.append(str(p1))
+
+    # 2. Source vs Target-Box Geometry Shifts
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.4))
+    bh = col_f(tr_box, "height")
+    bw = col_f(tr_box, "width")
+    sh = col_f(tr_box, "source_height")
+    sw = col_f(tr_box, "source_width")
+    area_ratio = (bh * bw) / (sh * sw)
+    w_ratio = bw / sw
+    h_ratio = bh / sh
+    log_ar_src = np.log2(sw / sh)
+    log_ar_box = np.log2(bw / bh)
+
+    axes[0].hist(area_ratio, bins=60, range=(0.0, 1.0), color="#1b9e77", alpha=0.8)
+    axes[0].axvline(np.median(area_ratio), color="black", ls="--", label=f"Median={np.median(area_ratio):.3f}")
+    axes[0].set_title("Box / Source Area Ratio (Train)")
+    axes[0].set_xlabel("(box_H * box_W) / (src_H * src_W)")
+    axes[0].set_ylabel("Box Count")
+    axes[0].legend(fontsize=8)
+
+    axes[1].hist(w_ratio, bins=50, range=(0.0, 1.0), alpha=0.55, label=f"Width ratio (med={np.median(w_ratio):.2f})")
+    axes[1].hist(h_ratio, bins=50, range=(0.0, 1.0), alpha=0.55, label=f"Height ratio (med={np.median(h_ratio):.2f})")
+    axes[1].set_title("Source-to-Box Dimension Ratios")
+    axes[1].set_xlabel("Target Box / Source Image Ratio")
+    axes[1].set_ylabel("Box Count")
+    axes[1].legend(fontsize=8)
+
+    hb = axes[2].hexbin(np.clip(log_ar_src, -2.5, 2.5), np.clip(log_ar_box, -2.5, 2.5), gridsize=45, cmap="viridis", mincnt=1, bins="log")
+    axes[2].plot([-2.5, 2.5], [-2.5, 2.5], "r--", lw=1.0, label="y = x (no aspect shift)")
+    axes[2].set_title("Source vs Box log2(W/H) (log10 density)")
+    axes[2].set_xlabel("Source log2(W/H)")
+    axes[2].set_ylabel("XML Box log2(W/H)")
+    axes[2].legend(fontsize=8)
+    fig.colorbar(hb, ax=axes[2], label="log10(count)")
+
+    fig.suptitle("Source-Image vs Tight Target-Box Geometry Differences (592,214 Train Boxes)", fontsize=11, fontweight="bold")
+    fig.tight_layout()
+    p2 = figures_dir / "02_source_vs_box_geometry_shifts.png"
+    fig.savefig(p2, dpi=200)
+    plt.close(fig)
+    generated.append(str(p2))
+
+    # 3. 1,000-Class Mean Aspect & Intra-Class Dispersion (§14)
+    fig, axes = plt.subplots(1, 2, figsize=(13, 5.0))
+    by_wnid_stats = {r["wnid"]: r for r in cls_tr_box["per_class"]}
+    rows_cw = sorted(cw_tr_box["per_class"], key=lambda r: r["mean_log_aspect"])
+    xs_c = np.arange(len(rows_cw))
+    med_ar = np.array([r["median_aspect_ratio"] for r in rows_cw])
+    iqr_lo = np.array([by_wnid_stats[r["wnid"]]["aspect_ratio_p25"] for r in rows_cw])
+    iqr_hi = np.array([by_wnid_stats[r["wnid"]]["aspect_ratio_p75"] for r in rows_cw])
+
+    axes[0].fill_between(xs_c, np.log2(iqr_lo), np.log2(iqr_hi), alpha=0.28, color="#386cb0", label="Exact IQR (P25–P75)")
+    axes[0].plot(xs_c, np.log2(med_ar), color="#1f4e79", lw=1.2, label="Class Median log2(W/H)")
+    axes[0].axhline(0.0, color="black", ls="--", lw=0.9)
+    axes[0].set_title("1,000 Classes Sorted by Mean Aspect Ratio (Train Boxes)")
+    axes[0].set_xlabel("Class Rank (0 .. 999)")
+    axes[0].set_ylabel("log2(width / height)")
+    axes[0].legend(fontsize=8)
+
+    cv_ar = np.array([r["cv_aspect_ratio"] for r in rows_cw])
+    fail35 = np.array([r["oracle_failure_fraction_gt35pct"] * 100.0 for r in rows_cw])
+    red = np.array([r["theoretical_padding_reduction"] * 100.0 for r in rows_cw])
+    sc = axes[1].scatter(cv_ar, fail35, c=red, cmap="plasma", s=12, alpha=0.75)
+    axes[1].set_title("Intra-Class Aspect Dispersion vs Oracle Class-Mean Failure Rate")
+    axes[1].set_xlabel("Intra-Class Aspect Ratio CV (std / mean)")
+    axes[1].set_ylabel("% Samples Still Exceeding 35% Padding Under Oracle Class Mean")
+    fig.colorbar(sc, ax=axes[1], label="Oracle Padding Reduction (%)")
+
+    fig.suptitle("Class-Wise Mean Dimension Evaluation & Intra-Class Dispersion Across 1,000 Classes", fontsize=11, fontweight="bold")
+    fig.tight_layout()
+    p3 = figures_dir / "03_per_class_aspect_and_dispersion.png"
+    fig.savefig(p3, dpi=200)
+    plt.close(fig)
+    generated.append(str(p3))
+
+    # 4. Method A vs Method B vs Method C Bucketing Trade-Offs (Train Boxes & Val Boxes, Stride=16 tol=0.05)
+    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.8))
+    box_rows_16 = [
+        r for r in bucketing_rows if r["dataset"] == "train_boxes" and r["alignment"] == 16 and abs(r["area_tolerance"] - 0.05) < 1e-6
+    ]
+    val_rows_16 = [
+        r for r in bucketing_rows if r["dataset"] == "val_boxes_transfer" and r["alignment"] == 16 and abs(r["area_tolerance"] - 0.05) < 1e-6
+    ]
+    for method_key, label, marker in (
+        ("method_a_square", "Method A: Fixed 224x224 Square", "s"),
+        ("method_b_kmeans", "Method B: Log-Ratio K-Means", "o"),
+        ("method_c_direct_opt", "Method C: Direct Optimization", "^"),
+    ):
+        pts_tr = sorted([r for r in box_rows_16 if r["method"] == method_key], key=lambda x: x["num_buckets"])
+        pts_va = sorted([r for r in val_rows_16 if r["method"] == method_key], key=lambda x: x["num_buckets"])
+        if pts_tr:
+            axes[0].plot(
+                [p["num_buckets"] for p in pts_tr],
+                [p["mean_padding_fraction"] * 100 for p in pts_tr],
+                marker=marker,
+                lw=1.8,
+                label=f"{label} (Train)",
+            )
+            axes[1].plot(
+                [p["num_buckets"] for p in pts_tr],
+                [p["p95_padding_fraction"] * 100 for p in pts_tr],
+                marker=marker,
+                lw=1.8,
+                label=f"{label} (Train P95)",
+            )
+        if pts_va and method_key != "method_a_square":
+            axes[0].plot(
+                [p["num_buckets"] for p in pts_va],
+                [p["mean_padding_fraction"] * 100 for p in pts_va],
+                marker=marker,
+                ls="--",
+                lw=1.2,
+                alpha=0.8,
+                label=f"{label} (Val transfer)",
+            )
+    axes[0].set_title("Mean External Padding (%) vs Bucket Count K (Stride 16, +/-5% Area)")
+    axes[0].set_xlabel("Selected Bucket Count K")
+    axes[0].set_ylabel("Mean Padding Fraction (%)")
+    axes[0].legend(fontsize=7.5)
+
+    axes[1].set_title("95th-Percentile Padding (%) vs Bucket Count K (Train Boxes)")
+    axes[1].set_xlabel("Selected Bucket Count K")
+    axes[1].set_ylabel("P95 Padding Fraction (%)")
+    axes[1].legend(fontsize=7.5)
+
+    fig.suptitle("Exploratory Bucketing Comparison (592,214 Train Boxes, Val Strictly Held Out)", fontsize=11, fontweight="bold")
+    fig.tight_layout()
+    p4 = figures_dir / "04_bucketing_method_comparison.png"
+    fig.savefig(p4, dpi=200)
+    plt.close(fig)
+    generated.append(str(p4))
+
+    # 5. Smoke-v1.2 Foreground vs Internal Background vs External Square vs Bucketed Padding Proof
+    fig, ax = plt.subplots(figsize=(10.5, 4.8))
+    ids = smoke_tbl.column("instance_id").to_pylist()
+    fg_occ = col_f(smoke_tbl, "foreground_occupancy_square_canvas") * 100.0
+    int_bg = col_f(smoke_tbl, "internal_non_object_bg_px") / col_f(smoke_tbl, "square_canvas_area") * 100.0
+    ext_sq = col_f(smoke_tbl, "external_square_padding_fraction") * 100.0
+    bucket_ext = np.array(smoke_bucketing["per_sample_bucket_padding_pct"], dtype=np.float64)
+
+    x_pos = np.arange(len(ids))
+    width_bar = 0.38
+    ax.bar(x_pos - width_bar / 2, fg_occ, width_bar, label="Genuine Foreground (%) on Native Square", color="#2ca02c")
+    ax.bar(x_pos - width_bar / 2, int_bg, width_bar, bottom=fg_occ, label="Internal Non-Object BG (%)", color="#ffbb78")
+    ax.bar(x_pos - width_bar / 2, ext_sq, width_bar, bottom=fg_occ + int_bg, label="External Square Padding (%)", color="#d62728", alpha=0.8)
+    ax.bar(x_pos + width_bar / 2, bucket_ext, width_bar, label="External Padding under Stride-16 Buckets (%)", color="#1f77b4")
+
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels([s.replace("ILSVRC2012_val_", "val_") for s in ids], rotation=20, ha="right")
+    ax.set_ylabel("Canvas Pixel Share (%)")
+    ax.set_title("Smoke-v1.2 Tight-Foreground Decomposition vs Bucketed External Padding (7 Real Instances)")
+    ax.legend(fontsize=8, ncol=2)
+    fig.tight_layout()
+    p5 = figures_dir / "05_smoke_foreground_decomposition.png"
+    fig.savefig(p5, dpi=200)
+    plt.close(fig)
+    generated.append(str(p5))
+
+    return generated
+
+
+def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
+    t_start = time.perf_counter()
+    out_dir = Path(args.output_dir).resolve()
+
+    # Safety boundary: never write inside git repo or read-only input/dataset directories
+    forbidden_parents = [
+        REPO_ROOT.resolve(),
+        Path(args.audit_dir).resolve(),
+        Path("D:/OSR-Datasets/smoke-v1.2").resolve(),
+        Path("D:/OSR-Datasets/inventory").resolve(),
+        Path("D:/OSR-Datasets-v1.2").resolve(),
+    ]
+    for fp in forbidden_parents:
+        if out_dir == fp or out_dir.is_relative_to(fp):
+            raise ValueError(f"Refusing to write analysis outputs inside protected path {fp}: {out_dir}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _, wnid_to_name, _ = load_devkit_classes(args.devkit_dir)
+
+    cached_paths = {
+        "train_sources": out_dir / "train_eligible_sources.parquet",
+        "train_boxes": out_dir / "train_eligible_boxes.parquet",
+        "val_sources": out_dir / "val_eligible_sources.parquet",
+        "val_boxes": out_dir / "val_eligible_boxes.parquet",
+    }
+
+    reconciliation: dict[str, Any] = {}
+    if args.reuse_cached_parquet and all(p.is_file() for p in cached_paths.values()):
+        tr_src = pq.read_table(cached_paths["train_sources"])
+        tr_box = pq.read_table(cached_paths["train_boxes"])
+        va_src = pq.read_table(cached_paths["val_sources"])
+        va_box = pq.read_table(cached_paths["val_boxes"])
+        if (tr_src.num_rows, tr_box.num_rows, va_src.num_rows, va_box.num_rows) != (523115, 592214, 49921, 80364):
+            raise ValueError("Cached Parquet row counts do not match verified ImageNet-1K audit counts")
+        reconciliation = {"source": "cached_parquet", "counts": {"train_sources": 523115, "train_boxes": 592214, "val_sources": 49921, "val_boxes": 80364}}
+    else:
+        audit_data = load_audit_geometry(
+            audit_dir=args.audit_dir,
+            devkit_dir=args.devkit_dir,
+            train_xml=args.train_xml,
+            val_xml=args.val_xml,
+            split="both",
+            verify_expected_counts=True,
+        )
+        tr_src = audit_data["splits"]["train"]["sources"]
+        tr_box = audit_data["splits"]["train"]["boxes"]
+        va_src = audit_data["splits"]["validation"]["sources"]
+        va_box = audit_data["splits"]["validation"]["boxes"]
+        reconciliation = {
+            "source": "fresh_audit_join",
+            "train": audit_data["splits"]["train"]["reconciliation"],
+            "validation": audit_data["splits"]["validation"]["reconciliation"],
+        }
+        write_parquet_atomic(tr_src, cached_paths["train_sources"])
+        write_parquet_atomic(tr_box, cached_paths["train_boxes"])
+        write_parquet_atomic(va_src, cached_paths["val_sources"])
+        write_parquet_atomic(va_box, cached_paths["val_boxes"])
+        print(f"Loaded and cached audit Parquets in {time.perf_counter() - t_start:.1f}s", flush=True)
+
+    # Compute 1,000-class & overall geometry statistics strictly separately for train and val
+    stats_tr_src = compute_geometry_statistics(tr_src, class_names=wnid_to_name)
+    stats_tr_box = compute_geometry_statistics(tr_box, class_names=wnid_to_name)
+    stats_va_src = compute_geometry_statistics(va_src, class_names=wnid_to_name)
+    stats_va_box = compute_geometry_statistics(va_box, class_names=wnid_to_name)
+    print(f"Computed 1,000-class geometry stats in {time.perf_counter() - t_start:.1f}s", flush=True)
+
+    for key, st in (
+        ("train_sources", stats_tr_src),
+        ("train_boxes", stats_tr_box),
+        ("val_sources", stats_va_src),
+        ("val_boxes", stats_va_box),
+    ):
+        _write_csv_from_dicts(st["per_class"], out_dir / f"class_summary_{key}.csv")
+        write_parquet_atomic(pa.Table.from_pylist(st["per_class"]), out_dir / f"class_summary_{key}.parquet")
+
+    # Smoke-v1.2 tight-foreground vs square-canvas & mask proof
+    smoke_tbl, smoke_meta = load_foreground_parquet_geometry(args.smoke_parquet, verify_masks=True)
+    smoke_stats = compute_geometry_statistics(smoke_tbl, class_names=wnid_to_name)
+    smoke_rows = smoke_tbl.to_pylist()
+    _write_csv_from_dicts(smoke_rows, out_dir / "smoke_v1_2_foreground_geometry.csv")
+    write_parquet_atomic(smoke_tbl, out_dir / "smoke_v1_2_foreground_geometry.parquet")
+
+    optional_fg_summary: dict[str, Any] | None = None
+    if args.foreground_parquet:
+        fg_tbl, fg_meta = load_foreground_parquet_geometry(args.foreground_parquet, verify_masks=False)
+        fg_stats = compute_geometry_statistics(fg_tbl, class_names=wnid_to_name)
+        optional_fg_summary = {"load_summary": fg_meta, "overall": fg_stats["overall"]}
+        _write_csv_from_dicts(fg_stats["per_class"], out_dir / "class_summary_foreground_parquet.csv")
+
+    # Class-wise mean dimension analysis (§14) on training sources and boxes
+    tr_src_arr = _table_arrays(tr_src)
+    tr_box_arr = _table_arrays(tr_box)
+    va_src_arr = _table_arrays(va_src)
+    va_box_arr = _table_arrays(va_box)
+
+    cw_tr_src = evaluate_classwise_mean_dimensions(
+        tr_src_arr["heights"], tr_src_arr["widths"], tr_src_arr["wnids"], class_names=wnid_to_name
+    )
+    cw_tr_box = evaluate_classwise_mean_dimensions(
+        tr_box_arr["heights"], tr_box_arr["widths"], tr_box_arr["wnids"], class_names=wnid_to_name
+    )
+    for key, cw in (("train_sources", cw_tr_src), ("train_boxes", cw_tr_box)):
+        _write_csv_from_dicts(cw["per_class"], out_dir / f"classwise_mean_dimension_analysis_{key}.csv")
+        write_parquet_atomic(pa.Table.from_pylist(cw["per_class"]), out_dir / f"classwise_mean_dimension_analysis_{key}.parquet")
+
+    # Exploratory Bucketing Benchmark (strictly fitted on train, never on validation!)
+    benchmark_rows: list[dict[str, Any]] = []
+    benchmark_details: list[dict[str, Any]] = []
+
+    configs_to_run = [
+        {"alignment": 16, "min_side": 64, "max_side": 512, "area_tolerance": 0.0, "ks": (2, 3)},
+        {"alignment": 16, "min_side": 64, "max_side": 512, "area_tolerance": 0.05, "ks": (2, 4, 8, 12, 16)},
+        {"alignment": 32, "min_side": 64, "max_side": 512, "area_tolerance": 0.05, "ks": (2, 4, 8)},
+    ]
+
+    sample_datasets = [
+        ("train_sources", tr_src_arr, "val_sources_transfer", va_src_arr),
+        ("train_boxes", tr_box_arr, "val_boxes_transfer", va_box_arr),
+    ]
+
+    sampler_audit_8_boxes: dict[str, Any] = {}
+
+    for tr_name, tr_arr, va_name, va_arr in sample_datasets:
+        for cfg in configs_to_run:
+            align = cfg["alignment"]
+            tol = cfg["area_tolerance"]
+            base_kw = dict(
+                target_area=50176,
+                alignment=align,
+                min_side=cfg["min_side"],
+                max_side=cfg["max_side"],
+                area_tolerance=tol,
+                split="train",
+                exploratory=True,
+            )
+            # Method A baseline
+            m_a = explore_buckets(tr_arr["heights"], tr_arr["widths"], method="square", k=1, **base_kw)
+            eval_a_tr = evaluate_bucketing(
+                tr_arr["heights"], tr_arr["widths"], m_a, batch_size=args.batch_size, wnids=tr_arr["wnids"]
+            )
+            eval_a_va = evaluate_bucketing(
+                va_arr["heights"], va_arr["widths"], m_a, batch_size=args.batch_size, wnids=va_arr["wnids"]
+            )
+            for ds_label, ev, mod in ((tr_name, eval_a_tr, m_a), (va_name, eval_a_va, m_a)):
+                row = {
+                    "dataset": ds_label,
+                    "alignment": align,
+                    "area_tolerance": tol,
+                    "k_requested": 1,
+                    "num_buckets": ev["num_buckets"],
+                    "method": ev["method"],
+                    "assignment_rule": ev["assignment_rule"],
+                    "mean_padding_fraction": ev["mean_padding_fraction"],
+                    "aggregate_padding_fraction": ev["aggregate_padding_fraction"],
+                    "p50_padding_fraction": ev["padding_fraction_percentiles"]["p50"],
+                    "p95_padding_fraction": ev["padding_fraction_percentiles"]["p95"],
+                    "mean_tokens_p16": ev["patch_tokens"]["patch_16"]["mean_tokens_per_image"],
+                    "batch_utilization": ev["batch_utilization"],
+                    "partial_batches": ev["partial_batches"],
+                    "fit_runtime_seconds": mod["fit_metadata"]["fit_runtime_seconds"],
+                    "buckets_json": json.dumps(ev["buckets"]),
+                }
+                benchmark_rows.append(row)
+                benchmark_details.append({"summary": row, "governance": mod["governance"], "full_eval": ev})
+
+            for k_val in cfg["ks"]:
+                for m_name in ("kmeans", "direct"):
+                    try:
+                        mod = explore_buckets(
+                            tr_arr["heights"], tr_arr["widths"], method=m_name, k=k_val, min_population=50, **base_kw
+                        )
+                    except ValueError:
+                        continue
+                    ev_tr = evaluate_bucketing(
+                        tr_arr["heights"], tr_arr["widths"], mod, batch_size=args.batch_size, wnids=tr_arr["wnids"]
+                    )
+                    ev_va = evaluate_bucketing(
+                        va_arr["heights"], va_arr["widths"], mod, batch_size=args.batch_size, wnids=va_arr["wnids"]
+                    )
+                    if tr_name == "train_boxes" and align == 16 and tol == 0.05 and k_val == 8 and m_name == "direct":
+                        assigned_tr = assign_buckets(tr_arr["heights"], tr_arr["widths"], mod)
+                        sampler = BucketBatchSampler(
+                            assigned_tr["assigned_buckets"], batch_size=args.batch_size, training=True, epoch=0
+                        )
+                        sampler_audit_8_boxes = {
+                            "utilization": sampler.utilization_report(),
+                            "class_mixing": sampler.audit_class_mixing(tr_arr["wnids"]),
+                        }
+                    for ds_label, ev in ((tr_name, ev_tr), (va_name, ev_va)):
+                        row = {
+                            "dataset": ds_label,
+                            "alignment": align,
+                            "area_tolerance": tol,
+                            "k_requested": k_val,
+                            "num_buckets": ev["num_buckets"],
+                            "method": ev["method"],
+                            "assignment_rule": ev["assignment_rule"],
+                            "mean_padding_fraction": ev["mean_padding_fraction"],
+                            "aggregate_padding_fraction": ev["aggregate_padding_fraction"],
+                            "p50_padding_fraction": ev["padding_fraction_percentiles"]["p50"],
+                            "p95_padding_fraction": ev["padding_fraction_percentiles"]["p95"],
+                            "mean_tokens_p16": ev["patch_tokens"]["patch_16"]["mean_tokens_per_image"],
+                            "batch_utilization": ev["batch_utilization"],
+                            "partial_batches": ev["partial_batches"],
+                            "fit_runtime_seconds": mod["fit_metadata"]["fit_runtime_seconds"],
+                            "buckets_json": json.dumps(ev["buckets"]),
+                        }
+                        benchmark_rows.append(row)
+                        benchmark_details.append(
+                            {
+                                "summary": row,
+                                "governance": mod["governance"],
+                                "fit_metadata": mod["fit_metadata"],
+                                "full_eval": ev,
+                            }
+                        )
+
+    _write_csv_from_dicts(benchmark_rows, out_dir / "bucketing_exploratory_comparison.csv")
+    _write_json_atomic({"rows": benchmark_details}, out_dir / "bucketing_exploratory_comparison.json")
+
+    # Smoke tight-foreground bucketing check (using train_boxes K=8 direct model purely via observable dims)
+    k8_models = [
+        d for d in benchmark_details
+        if d["summary"]["dataset"] == "train_boxes"
+        and d["summary"]["alignment"] == 16
+        and abs(d["summary"]["area_tolerance"] - 0.05) < 1e-6
+        and d["summary"]["k_requested"] == 8
+        and d["summary"]["method"] == "method_c_direct_opt"
+    ]
+    smoke_arr = _table_arrays(smoke_tbl)
+    smoke_fg_areas = smoke_tbl.column("foreground_area").to_numpy(zero_copy_only=False).astype(np.int64)
+    smoke_buckets = json.loads(k8_models[0]["summary"]["buckets_json"]) if k8_models else [[224, 224]]
+    smoke_model_stub = {"method": "method_c_direct_opt", "assignment_rule": "min_padding", "buckets": smoke_buckets}
+    smoke_assign = assign_buckets(smoke_arr["heights"], smoke_arr["widths"], smoke_model_stub)
+    smoke_eval = evaluate_bucketing(
+        smoke_arr["heights"],
+        smoke_arr["widths"],
+        smoke_model_stub,
+        batch_size=2,
+        wnids=smoke_arr["wnids"],
+        foreground_areas=smoke_fg_areas,
+    )
+    smoke_bucketing = {
+        "eval": smoke_eval,
+        "per_sample_bucket_padding_pct": (smoke_assign["padding_fractions"] * 100.0).tolist(),
+        "assigned_buckets": smoke_assign["assigned_buckets"],
+    }
+
+    # Prototype fixture parity check if available
+    fixture_file = REPO_ROOT.parent / "test research" / "docs" / "bucket_fixture.json"
+    prototype_parity = (
+        verify_prototype_fixture_parity(str(fixture_file))
+        if fixture_file.is_file()
+        else verify_prototype_fixture_parity(None)
+    )
+
+    # Compatibility matrix inspection (read-only)
+    compat_matrix = inspect_architecture_compatibility(REPO_ROOT, verify_files=True, verify_external_libs=True)
+    _write_json_atomic(compat_matrix, out_dir / "architecture_compatibility_matrix.json")
+    _atomic_write_bytes(
+        out_dir / "architecture_compatibility_matrix.md",
+        (format_compatibility_markdown(compat_matrix) + "\n").encode("utf-8"),
+    )
+
+    figures: list[str] = []
+    if not args.skip_plots:
+        figures = _generate_figures(
+            out_dir / "figures",
+            tr_src=tr_src,
+            tr_box=tr_box,
+            va_src=va_src,
+            va_box=va_box,
+            cls_tr_src=stats_tr_src,
+            cls_tr_box=stats_tr_box,
+            cw_tr_box=cw_tr_box,
+            bucketing_rows=benchmark_rows,
+            smoke_tbl=smoke_tbl,
+            smoke_bucketing=smoke_bucketing,
+        )
+
+    master_summary = {
+        "output_dir": str(out_dir),
+        "runtime_seconds": round(time.perf_counter() - t_start, 3),
+        "reconciliation": reconciliation,
+        "overall_geometry": {
+            "train_sources": stats_tr_src["overall"],
+            "train_boxes": stats_tr_box["overall"],
+            "val_sources": stats_va_src["overall"],
+            "val_boxes": stats_va_box["overall"],
+            "smoke_v1_2_foreground": {"load_summary": smoke_meta, "overall": smoke_stats["overall"]},
+            "optional_foreground_parquet": optional_fg_summary,
+        },
+        "classwise_mean_dimension_analysis": {
+            "train_sources": {k: v for k, v in cw_tr_src.items() if k != "per_class"},
+            "train_boxes": {k: v for k, v in cw_tr_box.items() if k != "per_class"},
+        },
+        "bucketing_comparison_table": benchmark_rows,
+        "sampler_k8_train_boxes_audit": sampler_audit_8_boxes,
+        "smoke_tight_foreground_bucketing": smoke_bucketing,
+        "prototype_fixture_parity": prototype_parity.get("fixture_comparisons"),
+        "compatibility_summary": {
+            "all_repo_references_verified": compat_matrix["all_repo_references_verified"],
+            "rectangular_ready_as_implemented": compat_matrix["rectangular_ready_as_implemented"],
+            "fixed_224_as_implemented": compat_matrix["fixed_224_as_implemented"],
+            "bucket_alignment_summary": compat_matrix["bucket_alignment_summary"],
+        },
+        "generated_figures": figures,
+    }
+    _write_json_atomic(master_summary, out_dir / "geometry_analysis_summary.json")
+    return master_summary
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=Path("D:/OSR-Datasets-v1.2-analysis"))
+    parser.add_argument("--audit-dir", type=Path, default=Path("D:/OSR-Datasets/inventory/dataset-audit"))
+    parser.add_argument("--devkit-dir", type=Path, default=Path("D:/OSR-Datasets/devkit/data"))
+    parser.add_argument(
+        "--train-xml",
+        type=Path,
+        default=Path("D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz"),
+    )
+    parser.add_argument(
+        "--val-xml",
+        type=Path,
+        default=Path("C:/Users/Aashutosh Raj/Desktop/test research/data/ILSVRC2012_bbox_val_v3.tgz"),
+    )
+    parser.add_argument(
+        "--smoke-parquet",
+        type=Path,
+        default=Path("D:/OSR-Datasets/smoke-v1.2/ImageNet-Instance-Foreground/annotations/metadata.parquet"),
+    )
+    parser.add_argument("--foreground-parquet", type=Path, default=None)
+    parser.add_argument("--reuse-cached-parquet", action="store_true")
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--skip-plots", action="store_true")
+    args = parser.parse_args(argv)
+    summary = run_analysis(args)
+    print(
+        json.dumps(
+            {
+                "output_dir": summary["output_dir"],
+                "runtime_seconds": summary["runtime_seconds"],
+                "compatibility_refs_verified": summary["compatibility_summary"]["all_repo_references_verified"],
+                "figures_count": len(summary["generated_figures"]),
+            },
+            indent=2,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
