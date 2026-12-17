@@ -3,12 +3,14 @@
 import json
 import math
 from pathlib import Path
+import re
 
 from convnextv2.config import validate_fields
 from models import RESNET50_MODEL_ID
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "resnet50.json"
 PROFILES = {"RESNET-ORIGINAL": "original", "RESNET-FOREGROUND": "foreground"}
+DYNAMIC_PROFILES = {f"RESNET-E{n}-v2": f"E{n}" for n in range(1, 6)}
 EVALUATIONS = {
     ("original", "original"): "ResNet-E1",
     ("original", "foreground"): "ResNet-E2",
@@ -19,7 +21,16 @@ EVALUATIONS = {
 
 def load_config(path):
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    validate_fields(config, json.loads(DEFAULT.read_text(encoding="utf-8")))
+    reference = json.loads(DEFAULT.read_text(encoding="utf-8"))
+    validate_fields({k: v for k, v in config.items() if k != "dynamic"}, reference)
+    if "dynamic" in config:
+        identity = config["dynamic"]
+        if (not isinstance(identity, dict) or set(identity) != {"version", "bucket_bank_sha256", "noise_atlas_sha256"}
+                or identity["version"] != 2 or any(not isinstance(identity[k], str) or
+                    not re.fullmatch(r"[a-f0-9]{64}", identity[k])
+                    for k in ("bucket_bank_sha256", "noise_atlas_sha256"))
+                or config["input"] != reference["input"]):
+            raise ValueError("Dynamic v2 requires the approved input recipe and two manifest SHA-256 values")
     if (config["model"], config["variant"], config["seed"]) != (RESNET50_MODEL_ID, "v1_5", 42):
         raise ValueError("Require ResNet-50 V1.5 and master seed 42")
     if config["repeats"] < 1:

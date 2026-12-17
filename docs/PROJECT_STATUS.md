@@ -1,5 +1,21 @@
 # Project status
 
+## Dynamic ResNet-50 implementation and verification (2026-12-17)
+
+- **Last updated** 2026-12-17 IST.
+- **Current research phase** Dynamic E1–E5 preprocessing engineering and read-only compatibility checks.
+- **Approved tasks** Preserve legacy artifacts, integrate the native reader and five versioned conditions, implement bucket fitting and atlas publication safeguards, and verify the ResNet-50 path with historical data and isolated engineering fixtures.
+- **Completed implementation** Added centered noise assets, matched photometry, native/legacy reading, class/source-weighted direct bucketing, epoch-seeded homogeneous plans with explicit tails, versioned training and common label-independent evaluation and feature export. Fixed inconsistent evaluation-export provenance in the existing semantic integration.
+- **Files changed** Experiment utilities, the ResNet-50 driver/data/trainer, shared optional mask and optimizer hooks, OSR feature readers, two analysis and verification scripts, focused tests and the linked runbooks.
+- **Commands executed** `scripts/analyze_resnet50_buckets.py explore`, `scripts/verify_resnet50_dynamic.py`, focused unit suites, CLI validation, historical `scripts/regression.py --read-only`, and Git hygiene checks.
+- **Actual measured results** Nine aligned shapes were feasible. The historical eight-shape candidate yielded 7.14% family/class/source-weighted padding and 8.91% mean XML-box padding. All seven smoke foregrounds matched across E3–E5 for 56 augmentation cases before and after normalization. The historical 9.3235 boundary MAE and zero background bleed were reproduced. Two reproducibility passes over 1,000 in-memory atlas patterns had zero collisions. CUDA forwards retained 2,048-dimensional features across the candidate shapes.
+- **Software verification status** 41/41 scoped tests passed in 32.192 s, including legacy semantic feature exports, the dynamic E5 feature export, and exact epoch resume. Read-only historical regression matched seven instances and one diagnostic. Inputs preflight passed. The download writer lock was free.
+- **Known errors and limitations** The production data receipt still binds the published legacy Arrow schema. Actual native foreground statistics, storage verification and a production training resource measurement require the separate native construction task. The existing smoke subset contains zero thin/small cases under the audit thresholds.
+- **Pending implementation tasks** Deliver the separately versioned native writer and schema-backed receipt, verify the full corpus, fit on the approved known-training roster, and publish the atlas assets in an external storage location. Verify the actual pilot resource budget and obtain launch approvals.
+- **Research decisions requiring approval** Known/unknown partition and cohort, on-cohort bucket selection, and production budget and launch.
+- **Supporting paths** [Dynamic verification](RESNET50_DYNAMIC_PREPROCESSING.md), [ResNet-50 runbook](models/RESNET50.md), and external reports `D:/OSR-Datasets-v1.2-analysis/resnet50_dynamic_v2_bucket_analysis.json` and `resnet50_dynamic_v2_verification.json`.
+- **Git provenance** Research approval recorded in `aacc77881bd7459ee0893cf1d932fd3450f47338`. Implementation checkpoint subject “Integrate and verify dynamic ResNet-50 preprocessing v2”.
+
 ## Dynamic ResNet-50 revision authorized (2026-12-17)
 
 - **Last updated** 2026-12-17 IST.

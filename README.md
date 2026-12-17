@@ -1,7 +1,7 @@
 # osr-research
 ImageNet-1K instance foreground construction, v1.2
 
-The production pipeline implements independent HQ-SAM 2 box prompts, DINOv2 C2 filtering, guarded adaptive dilation and native-resolution square RGB output. See the project status for the active acquisition and production gates.
+The v1.2 builder implements independent HQ-SAM 2 box prompts, DINOv2 C2 filtering, guarded adaptive dilation and legacy square RGB serialization. The approved rectangular reader and dynamic ResNet-50 input conditions are documented separately. [Project status](docs/PROJECT_STATUS.md) · [Dynamic preprocessing](docs/RESNET50_DYNAMIC_PREPROCESSING.md)
 
 - [Implementation record](docs/IMPLEMENTATION_RECORD.md)
 - [Project status](docs/PROJECT_STATUS.md)

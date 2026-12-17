@@ -1,0 +1,280 @@
+"""Focused invariants of the versioned ResNet-50 data path."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+import torch
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from experiments.atlas import Atlas, atlas_generator, build_atlases, centered_crop
+from experiments.conditions import normalize_uint8_to_chw_float32
+from experiments.dynamic import Augmentation, augmentation, render
+from experiments.resampling import recover_tight_rectangle, resample_foreground
+from experiments.sampler import BucketBatchSampler
+from resnet50.buckets import WEIGHTING, fit_candidates, load_bank, select_candidate, update_groups
+from resnet50.config import DEFAULT, load_config
+from resnet50.data import DynamicDataset, fit_rows, read_geometry
+from resnet50.trainer import fit, tail_batchnorm
+from standard_vit.repro import digest, json_digest
+from storage import pack_mask
+
+
+KNOWN = ("n00000001", "n00000002")
+CLASSES = (*KNOWN, "n00000003")
+SHAPES = {"buckets": [[128, 384], [384, 128]]}
+
+
+class DynamicPreprocessingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.threads = torch.get_num_threads()
+        torch.set_num_threads(2)
+
+    @classmethod
+    def tearDownClass(cls):
+        torch.set_num_threads(cls.threads)
+
+    def setUp(self):
+        h, w = 13, 29
+        self.rgb = np.random.default_rng(42).integers(0, 256, (h, w, 3), dtype=np.uint8)
+        self.mask = np.zeros((h, w), dtype=bool)
+        self.mask[3:9, 4:17] = True
+        self.mask[0, 0] = self.mask[-1, -1] = True
+        self.rgb[5, 10] = 0
+        self.foreground = np.where(self.mask[..., None], self.rgb, 0)
+        self.record = dict(orig_height=h, orig_width=w, crop_x0=0, crop_y0=0, crop_h=h, crop_w=w)
+        self.noise = atlas_generator(CLASSES, (384, 384), KNOWN, expected_count=3)
+
+    def test_matched_foreground_and_centered_noise(self):
+        draw = Augmentation(True, (("hue", .04), ("contrast", 1.15), ("brightness", .85),
+                                   ("saturation", .84)), True)
+        kwargs = dict(source=self.rgb, foreground=self.foreground, mask=self.mask, record=self.record,
+                      draw=draw, noise=self.noise, known_training_wnid=KNOWN[0])
+        views = [render(cond, (32, 64), **kwargs) for cond in ("E3", "E4", "E5")]
+        e3, e4, e5 = views
+        for view in views:
+            self.assertEqual(view.geometry, e4.geometry)
+            self.assertTrue(np.array_equal(view.mask, e4.mask))
+            self.assertFalse(view.mask[~view.valid_content_mask].any())
+            self.assertTrue(np.array_equal(view.rgb_uint8[e4.mask], e4.rgb_uint8[e4.mask]))
+            actual, expected = (normalize_uint8_to_chw_float32(x.rgb_uint8)[:, e4.mask] for x in (view, e4))
+            self.assertTrue(np.array_equal(actual, expected))
+        self.assertTrue(e3.rgb_uint8[e3.valid_content_mask & ~e3.mask].any())
+        self.assertFalse(e4.rgb_uint8[~e4.mask].any())
+        self.assertTrue(np.array_equal(e5.rgb_uint8[~e5.mask],
+                                       self.noise.sample(KNOWN[0], 32, 64)[~e5.mask]))
+        self.assertEqual((e4.geometry.new_h, e4.geometry.new_w), (29, 64))
+        no_jitter = render("E4", self.mask.shape, foreground=self.foreground,
+                           mask=self.mask, record=self.record)
+        self.assertTrue(no_jitter.mask[5, 10])
+        self.assertFalse(no_jitter.rgb_uint8[5, 10].any())
+        with self.assertRaisesRegex(ValueError, "known training"):
+            render("E5", (32, 64), foreground=self.foreground, mask=self.mask, record=self.record)
+
+    def test_seed_and_legacy_roundtrip_and_extreme_shrink(self):
+        draws = [augmentation("source", "instance", "repeat", e) for e in range(15)]
+        self.assertEqual(draws, [augmentation("source", "instance", "repeat", e) for e in range(15)])
+        self.assertGreater(len(set(draws)), 2)
+        h, w = self.mask.shape
+        top = (w - h) // 2
+        canvas = np.zeros((w, w, 3), dtype=np.uint8)
+        legacy_mask = np.zeros((w, w), dtype=bool)
+        canvas[top:top + h] = self.foreground
+        legacy_mask[top:top + h] = self.mask
+        legacy = {**self.record, "canvas_size": w, "pad_top": top, "pad_bottom": w-h-top,
+                  "pad_left": 0, "pad_right": 0}
+        recovered = recover_tight_rectangle(canvas, legacy_mask, legacy, require_black_outside=True)
+        self.assertTrue(np.array_equal(recovered[0], self.foreground))
+        self.assertTrue(np.array_equal(recovered[1], self.mask))
+        mask = np.zeros((256, 256), dtype=bool)
+        mask[12, 13] = True
+        rgb = np.full((256, 256, 3), (15, 44, 89), dtype=np.uint8)
+        self.assertEqual(resample_foreground(rgb, mask, (1, 1)).rgb[0, 0].tolist(), [15, 44, 89])
+
+    def test_on_disk_atlas_and_odd_center_offsets(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bank = {**SHAPES, "governance": {"frozen": True}}
+            path = root / "bank.json"
+            path.write_text(json.dumps(bank))
+            manifest = build_atlases(root / "v2", path, bank, CLASSES, KNOWN, expected_count=3)
+            atlas = Atlas(manifest, path, bank, KNOWN, CLASSES, expected_count=3)
+            for h, w in ((33, 64), (128, 95), (384, 383)):
+                np.testing.assert_array_equal(atlas.sample(KNOWN[0], h, w), self.noise.sample(KNOWN[0], h, w))
+            np.testing.assert_array_equal(centered_crop(atlas.sample(KNOWN[0], 35, 67), 32, 61),
+                                          atlas.sample(KNOWN[0], 32, 61))
+            with self.assertRaisesRegex(ValueError, "approved known"):
+                atlas.sample(CLASSES[-1], 224, 224, require_active=True)
+            manifest.with_name(f"{KNOWN[0]}.png").write_bytes(b"corrupted")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                Atlas(manifest, path, bank, KNOWN, CLASSES, expected_count=3).verify_all()
+
+    def test_native_parquet_training_views_and_label_independent_evaluation(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original, foreground, manifest = (root / n for n in ("source.png", "foreground.png", "metadata.parquet"))
+            Image.fromarray(self.rgb).save(original)
+            Image.fromarray(self.foreground).save(foreground)
+            iid = "instance"
+            mask = pack_mask(self.mask)
+            pq.write_table(pa.Table.from_pylist([dict(self.record, instance_id=iid, **mask)]), manifest)
+            row = SimpleNamespace(instance_id=iid, source_id="source", source_split="train", box_idx=0,
+                                  wnid=KNOWN[0], label=0, original=original, foreground=foreground,
+                                  partition="known_train", difficulty="")
+            geometry = read_geometry(manifest, [row])
+            datasets = [DynamicDataset([row], {"known_train"}, f"E{n}", manifest, geometry, SHAPES,
+                                       training=True, seed_run="paired", atlas=self.noise, known=KNOWN)
+                        for n in range(1, 6)]
+            exposures = [d[0] for d in datasets]
+            self.assertTrue(all(e["instance_id"] == iid for e in exposures))
+            self.assertEqual(exposures[0]["image"].shape, (3, 224, 224))
+            self.assertEqual(datasets[2].shapes, datasets[3].shapes)
+            self.assertEqual(datasets[2].shapes, datasets[4].shapes)
+            for d in datasets:
+                if d.masks:
+                    d.masks.close()
+            row.partition = "known_test"
+            evaluation = DynamicDataset([row], {"known_test"}, "foreground", manifest, geometry, SHAPES)
+            left = evaluation[0]["image"]
+            row.label, row.wnid = -1, CLASSES[-1]
+            evaluation.epoch = 10
+            self.assertTrue(torch.equal(left, evaluation[0]["image"]))
+            self.assertFalse(evaluation.diagnostic(0, "EVAL_BACKGROUND_ONLY").metadata["primary_metric_allowed"])
+            evaluation.masks.close()
+
+            from models import build_resnet50
+            from resnet50.cli import main
+
+            row.partition = "unknown_test"
+            data = {"selection_condition": "foreground", "fixture": 1}
+            classes = SimpleNamespace(classes=dict(zip(KNOWN, (0, 1))), partitions={"unknown_test": {row.wnid}})
+            bank = {**SHAPES, "method": "method_c_direct_opt", "assignment_rule": "min_padding", "tie_order": "hw",
+                    "weighting": WEIGHTING, "governance": {"dataset_sha256": json_digest(data), "frozen": True,
+                                                           "exploratory_only": False, "partition_approved": True,
+                                                           "fit_split": "train"}}
+            bank_path, recipe, output = (root / name for name in ("bank.json", "recipe.json", "features.parquet"))
+            bank_path.write_text(json.dumps(bank))
+            config = load_config(DEFAULT)
+            config["dynamic"] = {"version": 2, "bucket_bank_sha256": digest(bank_path), "noise_atlas_sha256": "0" * 64}
+            recipe.write_text(json.dumps(config))
+            with (patch("resnet50.cli.read_study", return_value=([row], classes, manifest, data,
+                                                               {"multi_label_selected_sources": 0})),
+                  patch("resnet50.cli.load_best", return_value=(
+                      build_resnet50(2).eval(), {"sha256": "a" * 64, "epoch": 1, "provenance": {}})),
+                  patch("resnet50.cli.report")):
+                main(["features", "--profile", "RESNET-E5-v2", "--partition", "unknown_test", "--config", str(recipe),
+                      "--bucket-bank", str(bank_path), "--data", str(root / "fixture"), "--run-dir", str(root / "runs"),
+                      "--device", "cpu", "--output", str(output)])
+            table = pq.read_table(output)
+            self.assertEqual(table["condition"].to_pylist(), ["foreground"])
+            contract = json.loads(table.schema.metadata[b"osr"])["feature_contract"]
+            self.assertEqual((contract["training_condition"], contract["reference_condition"]),
+                             ("RESNET-E5-v2", "foreground"))
+            self.assertEqual(table.schema.field("features").type.list_size, 2048)
+
+    def test_batch_plan_and_singleton_batchnorm(self):
+        shapes = [(64, 96)] * 3 + [(96, 64)] * 5 + [(224, 224)]
+        sampler = BucketBatchSampler(shapes, 2, run_id="repeat")
+        plan = list(update_groups(sampler, 4))
+        self.assertEqual([sum(map(len, group)) for group in plan], [4, 4, 1])
+        self.assertEqual(sorted(i for group in plan for batch in group for i in batch), list(range(9)))
+        self.assertTrue(all(len({shapes[i] for i in batch}) == 1 for group in plan for batch in group))
+        self.assertEqual(plan, list(update_groups(BucketBatchSampler(shapes, 2, run_id="repeat"), 4)))
+        layer = torch.nn.BatchNorm2d(2)
+        batch = {"image": torch.ones((1, 2, 1, 1))}
+        with tail_batchnorm(layer, batch):
+            self.assertFalse(layer.training)
+            self.assertTrue(layer(batch["image"]).isfinite().all())
+        self.assertTrue(layer.training)
+        self.assertEqual(int(layer.num_batches_tracked), 0)
+
+    def test_frozen_fit_requires_exact_known_training_cohort(self):
+        samples = [SimpleNamespace(instance_id=f"box{i}", source_id=f"source{i}", source_split="train",
+                                   wnid=KNOWN[i % 2], partition="known_train") for i in range(6)]
+        geo = {s.instance_id: dict(orig_height=400, orig_width=i * 10 + 100, crop_h=32,
+                                   crop_w=10 + i * 39, foreground_pixel_count=90) for i, s in enumerate(samples)}
+        classes = SimpleNamespace(classes={w: i for i, w in enumerate(KNOWN)},
+                                  partitions={"unknown_validation": set(), "unknown_test": {CLASSES[-1]}})
+        cohort = SimpleNamespace(samples=samples, classes=classes, identity={"fixture": 1})
+        sources, objects = fit_rows(samples, geo)
+        with self.assertRaisesRegex(ValueError, "partition_approved"):
+            fit_candidates(sources, objects, batch_size=2, cohort=cohort)
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            fit_candidates(sources, objects[:-1], batch_size=2, cohort=cohort, partition_approved=True)
+        result = fit_candidates(sources, objects, batch_size=2, cohort=cohort, partition_approved=True)
+        bank = select_candidate(result, min_utilization=0, minimum_gain=.0025)["bank"]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bank.json"
+            path.write_text(json.dumps(bank))
+            self.assertEqual(load_bank(path, digest(path), cohort.identity)["buckets"], bank["buckets"])
+            with self.assertRaisesRegex(ValueError, "frozen"):
+                load_bank(path, digest(path), {"fixture": 2})
+
+    def test_checkpoint_replays_versioned_tail_plan(self):
+        class Inputs:
+            seed_run = "resnet50-dynamic-v2:fixture"
+            epoch = 0
+
+            def __init__(self, partition, shapes):
+                self.rows = [SimpleNamespace(partition=partition, label=i % 2) for i in range(len(shapes))]
+                self.shapes = shapes
+                self.partition = partition
+
+            def __len__(self):
+                return len(self.rows)
+
+            def __getitem__(self, index):
+                row = self.rows[index]
+                return {"image": torch.ones((2, *self.shapes[index])) * (index + 1), "label": row.label}
+
+            def batch_sampler(self, size):
+                return BucketBatchSampler(self.shapes, size, epoch=self.epoch, run_id=self.seed_run,
+                                          training=self.partition == "known_train")
+
+        def initialize(*_):
+            torch.manual_seed(42)
+            return torch.nn.Sequential(torch.nn.BatchNorm2d(2), torch.nn.AdaptiveAvgPool2d(1),
+                                       torch.nn.Flatten(), torch.nn.Linear(2, 2)), "fixture"
+
+        def interrupt(log):
+            if log.get("epoch") == 1:
+                raise InterruptedError("fixture restart")
+
+        config = load_config(DEFAULT)
+        config["dynamic"] = {"version": 2}
+        config["runtime"].update(micro_batch_size=2, accumulation=2, precision="fp32")
+        config["training"].update(epochs=2, warmup_epochs=0)
+        base = {"recipe": config, "seed_run": Inputs.seed_run, "class_to_index": dict(zip(KNOWN, (0, 1)))}
+        device = torch.device("cpu")
+        train = Inputs("known_train", [(1, 1)] * 3 + [(2, 2)] * 4)
+        validation = Inputs("known_validation", [(2, 2)] * 2)
+        previous_threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            with TemporaryDirectory() as temp, patch("resnet50.trainer.initialize_model", side_effect=initialize):
+                resumed, control = (Path(temp) / name / "run" for name in ("resumed", "control"))
+                with self.assertRaises(InterruptedError):
+                    fit(train, validation, resumed, base, device, report=interrupt)
+                fit(train, validation, resumed, base, device, resume=True, report=lambda _: None)
+                fit(train, validation, control, base, device, report=lambda _: None)
+
+                def state(root):
+                    pointer = json.loads((root / "latest.json").read_text())
+                    return torch.load(root / f"state-{pointer['slot']}.pt", weights_only=True)
+
+                left, right = state(resumed), state(control)
+                self.assertEqual(left["budget"]["planned_sample_exposures"], 14)
+                self.assertEqual(left["metrics"]["sample_exposures"], 14)
+                self.assertEqual(left["metrics"]["singleton_running_statistics_batches"], 1)
+                self.assertEqual(left["scheduler"], right["scheduler"])
+                self.assertTrue(all(torch.equal(value, right["model"][name])
+                                    for name, value in left["model"].items()))
+        finally:
+            torch.set_num_threads(previous_threads)

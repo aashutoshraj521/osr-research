@@ -1,7 +1,9 @@
 """Paired initialization and restartable, single-device cross-entropy training."""
 
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
+import math
 
 import torch
 
@@ -12,6 +14,7 @@ from convnextv2.trainer import (
 from dinov3.trainer import environment, precision
 from models import build_resnet50
 from standard_vit.repro import bind_initialization, capture_rng, initialize_rng, restore_rng, seed
+from .buckets import update_groups
 
 CHECKPOINT_FORMAT = "osr-resnet50-v1"
 
@@ -37,6 +40,20 @@ def amp_precision(device, mode):
     return precision(device, mode)
 
 
+@contextmanager
+def tail_batchnorm(model, batch):
+    """Keep singleton exposures and use frozen running statistics for that forward."""
+    layers = [layer for layer in model.modules()
+              if layer.training and isinstance(layer, torch.nn.BatchNorm2d)] if len(batch["image"]) == 1 else []
+    try:
+        for layer in layers:
+            layer.eval()
+        yield
+    finally:
+        for layer in layers:
+            layer.train()
+
+
 def fit(train, validation, root, base, device, *, resume=False, report=print):
     cfg = base["recipe"]
     runtime, options = cfg["runtime"], cfg["training"]
@@ -52,7 +69,10 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
     dtype = amp_precision(device, runtime["precision"])
     scaler = torch.amp.GradScaler(device.type, enabled=dtype == torch.float16)
     effective = runtime["micro_batch_size"] * runtime["accumulation"]
+    dynamic = "dynamic" in cfg
     updates, dropped = divmod(len(train), effective)
+    if dynamic:
+        updates, dropped = math.ceil(len(train) / effective), 0
     if not updates:
         raise ValueError("Known training sample count is below the effective batch size")
     lr = options["reference_lr"]
@@ -73,7 +93,8 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
     }
     budget = {**schedule, "updates_per_epoch": updates, "effective_batch_size": effective,
               "training_samples": len(train), "known_validation_samples": len(validation),
-              "dropped_tail_per_epoch": dropped, "planned_sample_exposures": schedule["steps"] * effective}
+              "dropped_tail_per_epoch": dropped,
+              "planned_sample_exposures": options["epochs"] * (len(train) - dropped)}
     record = best_record = best_metric = None
     completed = 0
     if resume:
@@ -94,16 +115,21 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
     report({"budget": budget, "provenance": provenance})
     for epoch in range(completed, options["epochs"]):
         train.epoch = epoch
-        plan = epoch_groups(train, runtime, epoch, sampler)
+        plan = (list(update_groups(train.batch_sampler(runtime["micro_batch_size"]), effective)) if dynamic
+                else epoch_groups(train, runtime, epoch, sampler))
         physical_batches = Counter(len(batch) for group in plan for batch in group)
+        if len(plan) != updates or sum(n * count for n, count in physical_batches.items()) != len(train) - dropped:
+            raise ValueError("Training batch plan disagrees with the checkpointed exposure budget")
         batches = iter(loader(train, [batch for group in plan for batch in group], runtime, device))
         model.train()
         loss = 0.0
         for group in plan:
-            value, _ = optimizer_update(model, [next(batches) for _ in group], optimizer, scaler,
-                                        device, "finetune", dtype, 0, epoch, restore_buffers_on_overflow=True)
+            value, count = optimizer_update(
+                model, [next(batches) for _ in group], optimizer, scaler, device, "finetune", dtype, 0, epoch,
+                restore_buffers_on_overflow=True, batch_context=tail_batchnorm if dynamic else None,
+                loss_denominator=effective if dynamic else None)
             scheduler.step()
-            loss += value
+            loss += value * count
         metrics = validate(model, validation, runtime, device, "finetune", dtype)
         step = (epoch + 1) * updates
         if best_metric is None or metrics["validation_top1"] > best_metric:
@@ -111,8 +137,10 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
             best_record = save_checkpoint(root / "best", base, step, best_record,
                                           checkpoint_format=CHECKPOINT_FORMAT, model=model.state_dict(),
                                           epoch=epoch + 1, provenance=provenance)
-        metrics.update(train_loss=loss / updates, physical_batch_counts=dict(physical_batches),
-                       sample_exposures=step * effective)
+        metrics.update(train_loss=loss / (len(train) - dropped), physical_batch_counts=dict(physical_batches),
+                       sample_exposures=(epoch + 1) * (len(train) - dropped))
+        if dynamic:
+            metrics["singleton_running_statistics_batches"] = physical_batches[1]
         record = save_checkpoint(root, base, step, record, checkpoint_format=CHECKPOINT_FORMAT,
                                  model=model.state_dict(), optimizer=optimizer.state_dict(),
                                  scheduler=scheduler.state_dict(), scaler=scaler.state_dict(),

@@ -54,13 +54,15 @@ def oriented_size(path, condition):
 class PackedMaskIndex:
     """Index row locations, then read packed masks with worker-local Parquet handles."""
 
-    def __init__(self, manifest, rows):
+    def __init__(self, manifest, rows, *, columns=MASK_COLUMNS, optional_columns=()):
         self.manifest = manifest
         selected = {row.instance_id for row in rows}
         self.locations = {}
         self.file = self.cached_table = self.cached_group = None
         with pq.ParquetFile(manifest) as table:
-            self.missing_columns = sorted(set(MASK_COLUMNS) - set(table.schema_arrow.names))
+            names = set(table.schema_arrow.names)
+            self.columns = (*columns, *(key for key in optional_columns if key in names))
+            self.missing_columns = sorted(set(columns) - names)
             if self.missing_columns:
                 return
             for group in range(table.num_row_groups):
@@ -91,17 +93,17 @@ class PackedMaskIndex:
             meta = self.file.metadata.row_group(group)
             projected_bytes = sum(
                 meta.column(i).total_uncompressed_size for i in range(meta.num_columns)
-                if meta.column(i).path_in_schema in MASK_COLUMNS
+                if meta.column(i).path_in_schema in self.columns
             )
             if projected_bytes <= MASK_CACHE_BYTES:
-                table = self.file.read_row_group(group, columns=list(MASK_COLUMNS))
+                table = self.file.read_row_group(group, columns=list(self.columns))
                 if table.nbytes <= MASK_CACHE_BYTES:
                     self.cached_group, self.cached_table = group, table
                 return table.slice(offset, 1).to_pylist()[0]
         if self.cached_group == group:
             return self.cached_table.slice(offset, 1).to_pylist()[0]
         for batch in self.file.iter_batches(
-            row_groups=[group], columns=list(MASK_COLUMNS), batch_size=MASK_BATCH_ROWS,
+            row_groups=[group], columns=list(self.columns), batch_size=MASK_BATCH_ROWS,
         ):
             if offset < batch.num_rows:
                 return batch.slice(offset, 1).to_pylist()[0]
@@ -269,6 +271,8 @@ def epoch_groups(dataset, runtime, epoch, generator):
 
 
 def evaluation_batches(dataset, micro):
+    if hasattr(dataset, "batch_sampler"):
+        return dataset.batch_sampler(micro)
     buckets = defaultdict(list)
     for index, shape in enumerate(dataset.shapes):
         buckets[shape].append(index)

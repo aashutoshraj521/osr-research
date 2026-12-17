@@ -87,11 +87,17 @@ def summarize(reports, bootstrap=0):
         raise ValueError("Bootstrap iteration count must be nonnegative")
     experiments = defaultdict(dict)
     reference = []
+    dynamic = []
     for report in reports:
         if report.get("kind") != "osr_evaluation" or report.get("schema") != 1:
             raise ValueError("Expected completed OSR evaluation reports")
         identity = report["identity"]
         condition = identity["training_condition"]
+        if (identity["model_id"] == "resnet50" and condition in
+                {f"RESNET-E{index}-v2" for index in range(1, 6)}):
+            dynamic.append({"profile": condition, "view": report["view"], "method": report["method"],
+                            "seed": identity["seed_identity"], "metrics": report["metrics"]})
+            continue
         if condition is None:
             reference.append({"model": identity["model_id"], "view": report["view"], "method": report["method"],
                               "seed": identity["seed_identity"], "metrics": report["metrics"]})
@@ -131,4 +137,5 @@ def summarize(reports, bootstrap=0):
                         "incomplete_pairs": incomplete, "across_seed_summary": estimates})
     return {"schema": 1, "primary_endpoint": "auoscr", "bootstrap_iterations": bootstrap,
             "paired_effects": effects, "pretrained_reference": reference,
+            **({"dynamic_resnet50_results": dynamic} if dynamic else {}),
             "cross_view_rejection": rejection_consistency(reports)}

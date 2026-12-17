@@ -1,5 +1,15 @@
 # ResNet-50 V1.5 on Windows
 
+## Dynamic E1–E5 v2
+
+Use `RESNET-E1-v2` through `RESNET-E5-v2` with the reviewed matched cohort. Dynamic v2 takes the fixed normalization from the base recipe and reads rectangular dimensions from the separate frozen bank. Add a `dynamic` object to a copy of `configs/resnet50.json` containing `version: 2`, `bucket_bank_sha256` and `noise_atlas_sha256`. Supply the two manifest paths with `--bucket-bank` and `--noise-atlas`. Only E5 training and atlas-based diagnostics require opening the atlas. Stage approvals use `train:RESNET-E1-v2` through `train:RESNET-E5-v2`.
+
+The `freeze` and `atlases` actions of `scripts/analyze_resnet50_buckets.py` require the canonical cohort receipt. For `freeze`, the separately approved JSON binds `schema: 1`, `operation: "resnet50_dynamic_bucket_fit"`, the `dataset` identity, `partition_approved: true` and a `selection` object containing `batch_size`, `accumulation`, `minimum_gain` and `minimum_utilization`. Training uses the physical and effective budgets bound into the selected bank.
+
+Use `evaluate --condition original` or `--condition foreground` with a v2 checkpoint. Both use the study's common known-validation selection for calibration. Feature shards carry the versioned training profile, deterministic reference view and native pooled features. For optional `--dynamic-probes`, supply a JSON list of requests with `mode`, `instance_ids` and optional `options`. Each request has separate diagnostic output. The `EVAL_ORIGINAL` probe uses the aligned natural crop. The primary original view uses the complete photograph. The true-class oracle requires `allow_oracle: true`. [Measured verification and remaining launch gates](../RESNET50_DYNAMIC_PREPROCESSING.md)
+
+## Legacy paired profiles
+
 Production training requires the canonical receipt and the researcher’s stage-specific approval digest. Add `production_config` to the paired study JSON and set each named evidence array from the shared contract before using the training commands. [Production training evidence](../PRODUCTION_APPROVAL.md)
 
 `RESNET-ORIGINAL` and `RESNET-FOREGROUND` use one recipe and the same source-matched cohort. Each repeat trains two independent classifiers with identical initial parameters and BatchNorm buffers. Both runs use the same number of optimizer updates and exposures. The selected checkpoint is the earliest epoch with the best top-1 accuracy on the shared known-validation condition declared by the study.
@@ -15,7 +25,7 @@ $results = 'D:/OSR-Datasets/results/resnet50'
 & $python -B scripts/resnet50.py validate-config --config $config
 ```
 
-Use the commands below after the production dataset, split, cohort and training budget are approved. The checked-in recipe uses 224 × 224, 32 physical images and eight accumulation batches per update as reference settings. Set `micro_batch_size` and `accumulation` in a shared recipe to match the approved memory and exposure budget. The trainer logs actual physical batch sizes for each epoch. For rectangular batches, shape grouping can produce smaller physical batches while the effective update size stays fixed. BatchNorm statistics are calculated in each physical batch. Rectangular bucket adoption for the global experiment plan remains subject to its recorded review.
+Use the commands below after the production dataset, split, cohort and training budget are approved for the legacy pair. The base recipe uses 224 × 224, 32 physical images and eight accumulation batches per update as reference settings. BatchNorm statistics are calculated in each physical batch.
 
 ```powershell
 foreach ($repeat in 1..3) {

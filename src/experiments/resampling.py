@@ -91,8 +91,8 @@ def _record_crop_hw_and_pads(record: Mapping[str, Any]) -> tuple[int, int, int, 
     else:
         raise KeyError("record missing 'crop_w' / 'crop_width'")
 
-    pad_top = int(record["pad_top"])
-    pad_left = int(record["pad_left"])
+    pad_top = int(record.get("pad_top") or 0)
+    pad_left = int(record.get("pad_left") or 0)
     return crop_h, crop_w, pad_top, pad_left
 
 
@@ -103,7 +103,7 @@ def recover_tight_rectangle(
     *,
     require_black_outside: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Recover tight foreground rectangle `(crop_h, crop_w)` from permanent square canvas `(S, S)`.
+    """Read a native tight rectangle or recover it from a schema 1.2.0 square.
 
     Strips square border padding so rectangular buckets never carry unnecessary square padding.
     Accepts either `crop_h`/`crop_w` or `crop_height`/`crop_width` in `record`.
@@ -112,6 +112,13 @@ def recover_tight_rectangle(
     crop_h, crop_w, pad_top, pad_left = _record_crop_hw_and_pads(record)
     if crop_h < 1 or crop_w < 1:
         raise ValueError(f"crop_h and crop_w must be >= 1, got ({crop_h}, {crop_w})")
+
+    if (rgb_arr.shape[:2] == (crop_h, crop_w)
+            and record.get("canvas_size") is None
+            and not any(record.get(key) for key in ("pad_top", "pad_bottom", "pad_left", "pad_right"))):
+        if require_black_outside and bool(rgb_arr[~mask_bool].any()):
+            raise ValueError("Non-zero RGB pixel detected outside foreground mask")
+        return rgb_arr, mask_bool
 
     s = max(crop_h, crop_w)
     if rgb_arr.shape[:2] != (s, s):
@@ -308,8 +315,13 @@ def resample_foreground(
             if ma_flag == cv2.INTER_CUBIC:
                 eff_thresh = max(eff_thresh, 0.05)
 
-        resized_mask = soft_w >= eff_thresh
+        resized_mask = (soft_w > 0) & (soft_w >= eff_thresh)
         denom = np.maximum(soft_w[..., None], float(eps))
+        if mask_threshold is None and not resized_mask.any() and soft_w.max() > 0:
+            # Extreme shrink can put every positive pixel below epsilon.
+            index = np.unravel_index(soft_w.argmax(), soft_w.shape)
+            resized_mask[index] = True
+            denom[index] = soft_w[index]
         unpremult = np.where(resized_mask[..., None], num / denom, 0.0)
         resized_rgb = np.where(
             resized_mask[..., None],

@@ -1,6 +1,7 @@
 """Single-device FCMAE and cross-entropy stages with restartable AdamW."""
 
 from collections import Counter
+from contextlib import nullcontext
 from collections.abc import Iterator
 import math
 from pathlib import Path
@@ -205,7 +206,8 @@ def learning_rate_multiplier(step, opts):
 
 
 def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype, clip, epoch,
-                     *, restore_buffers_on_overflow=False, objective=None, coverage=None):
+                     *, restore_buffers_on_overflow=False, objective=None, coverage=None,
+                     batch_context=None, loss_denominator=None):
     count = sum(len(batch["image"]) for batch in batches)
     if stage == "pretrain":
         masks = [mask_batch(batch, model.mask_ratio, epoch=epoch)[0] for batch in batches]
@@ -235,13 +237,14 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
         optimizer.zero_grad(set_to_none=True)
         total = 0.0
         for batch, mask in zip(batches, masks, strict=True):
-            with torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None):
+            with (batch_context(model, batch) if batch_context else nullcontext(),
+                  torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None)):
                 numerator, _, _ = batch_terms(model, batch, device, stage, mask, objective=objective)
             value = float(numerator.detach())
             if not math.isfinite(value):
                 raise FloatingPointError(f"Nonfinite {stage} objective")
             total += value
-            scaler.scale(numerator / count).backward()
+            scaler.scale(numerator / (count if loss_denominator is None else loss_denominator)).backward()
         if clip:
             scaler.unscale_(optimizer)
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip, error_if_nonfinite=not scaler.is_enabled())

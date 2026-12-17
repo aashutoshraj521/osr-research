@@ -1,5 +1,7 @@
 # Phase 3 Geometry Statistics, Exploratory Bucketing & Architecture Compatibility Report
 
+This report preserves the prior geometry and compatibility measurements. The initial ResNet-50 study now uses the approved dynamic preprocessing contract and its own stride-32 analysis. [Dynamic ResNet-50 verification](RESNET50_DYNAMIC_PREPROCESSING.md)
+
 **Scope & Status**: Pre-construction descriptive geometry analysis over the verified ImageNet-1K CLS-LOC audit dataset (`523,115` eligible training sources / `592,214` corrected XML target boxes; `49,921` validation sources / `80,364` boxes; `1,000` leaf WNIDs) plus exact tight-foreground decomposition on `D:/OSR-Datasets/smoke-v1.2` (`7` instances from `5` sources). External CSV, Zstd Parquet, JSON, and PNG plots reside outside Git in `D:/OSR-Datasets-v1.2-analysis/`. Final frozen rectangular buckets are **NOT** published or fitted here because the OSR known/unknown partition awaits researcher approval ([experiment plan](EXPERIMENT_PLAN.md)).
 
 ---

@@ -1,10 +1,36 @@
 """Evaluate the two shared logit scorers in a single pass over each partition."""
 
 import numpy as np
+import torch
 
 from convnextv2.evaluate import FeatureArtifact, batches_for
 from standard_vit.metrics import calibration_threshold, evaluate_test_rows, predict_rows
 from standard_vit.repro import atomic_write
+from standard_vit.config import read_json
+from experiments.conditions import normalize_uint8_to_chw_float32
+
+
+@torch.inference_mode()
+def dynamic_probes(model, dataset, spec_path, device):
+    spec = read_json(spec_path)
+    if not isinstance(spec, list) or not spec:
+        raise ValueError("Supply a list of dynamic probe requests")
+    options = {"allow_oracle", "occlusion_target", "occlusion_fraction", "occlusion_fill",
+               "silhouette_variant", "donor_wnid", "bg_only_fill"}
+    indices = {row.instance_id: i for i, row in enumerate(dataset.rows)}
+    records = []
+    for entry in spec:
+        overrides = entry.get("options", {})
+        if (set(entry) - {"mode", "instance_ids", "options"} or set(overrides) - options
+                or not entry["instance_ids"] or len(set(entry["instance_ids"])) != len(entry["instance_ids"])):
+            raise ValueError("Invalid dynamic probe options or instance identities")
+        for iid in entry["instance_ids"]:
+            sample = dataset.diagnostic(indices[iid], entry["mode"], **overrides)
+            image = torch.from_numpy(normalize_uint8_to_chw_float32(sample.image))
+            score, prediction = model(image[None].to(device)).float().max(dim=1)
+            records.append({**sample.metadata, "primary_metric_allowed": False, "instance_id": iid,
+                            "prediction": int(prediction), "mls": float(score)})
+    return {"diagnostic_only": True, "results": records}
 
 
 def quantiles(rows):

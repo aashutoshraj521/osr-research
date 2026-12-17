@@ -86,6 +86,8 @@ def authorize(args, config, partitions):
             raise ValueError("Recognition approval does not match the approved classifier recipe and canonical dataset")
         stages = {"dinov3_vitb16": contract["stage"], "convnextv2_base": contract["stage"],
                   "resnet50": "train", "siglip2_base_patch16_224": "train"}
+        if recognition["model"] == "resnet50" and recognition["training_condition"] not in {"original", "foreground"}:
+            stages["resnet50"] = f"train:{recognition['profile']}"
         if recognition["model"] in stages and evidence.get("stage") != stages[recognition["model"]]:
             raise ValueError("Recognition approval does not match the completed classifier stage")
     detector = load_detector(args.detector) if detector_sha else None

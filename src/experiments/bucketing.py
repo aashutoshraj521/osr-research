@@ -125,13 +125,13 @@ def generate_candidate_buckets(
     return _sort_buckets(candidates)
 
 
-def _pack_unique_hw(h: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _pack_unique_hw(h: np.ndarray, w: np.ndarray, weights=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Exact O(N log N) aggregation of duplicate ``(h, w)`` integer pairs."""
     packed = (h.astype(np.uint64) << np.uint64(32)) | w.astype(np.uint64)
-    uniq, counts = np.unique(packed, return_counts=True)
+    uniq, inverse, counts = np.unique(packed, return_inverse=True, return_counts=True)
     uh = (uniq >> np.uint64(32)).astype(np.int64)
     uw = (uniq & np.uint64(0xFFFFFFFF)).astype(np.int64)
-    return uh, uw, counts.astype(np.float64)
+    return uh, uw, (counts.astype(np.float64) if weights is None else np.bincount(inverse, weights=weights))
 
 
 def _build_2d_histogram(
@@ -396,6 +396,7 @@ def fit_method_c_direct_opt(
     scale_bins: int = 16,
     max_refine_iters: int = 50,
     tie_order: str = "hw",
+    sample_weights: Sequence[float] | np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Method C: Scalable direct padding optimization via 2D histogram, greedy init, and 1-swap refinement.
 
@@ -407,6 +408,11 @@ def fit_method_c_direct_opt(
     if k < 1 or min_population < 1:
         raise ValueError("k and min_population must be positive")
     h, w = _validate_hw_arrays(heights, widths)
+    weights = None if sample_weights is None else np.asarray(sample_weights, dtype=np.float64)
+    if weights is not None:
+        if weights.shape != h.shape or not np.isfinite(weights).all() or (weights <= 0).any():
+            raise ValueError("Direct bucket fitting requires one positive finite weight per geometry row")
+        weights = weights / weights.mean()
     if h.size < min_population:
         raise ValueError("Total sample count is below min_population")
 
@@ -446,7 +452,7 @@ def fit_method_c_direct_opt(
     m_cand = len(cand_list)
     k_eff = min(k, m_cand)
 
-    uh, uw, ucounts = _pack_unique_hw(h, w)
+    uh, uw, ucounts = _pack_unique_hw(h, w, weights)
     bin_h, bin_w, bin_weights, used_hist = _build_2d_histogram(
         uh, uw, ucounts, max_exact_bins=max_exact_bins, aspect_bins=aspect_bins, scale_bins=scale_bins
     )
@@ -591,7 +597,7 @@ def fit_method_c_direct_opt(
         assigned = assign_buckets(h, w, temp_model)
         pops = np.bincount(assigned["bucket_indices"], minlength=len(buckets))
         if (pops >= min_population).all():
-            exact_mean_pad = float(assigned["padding_fractions"].mean())
+            exact_mean_pad = float(np.average(assigned["padding_fractions"], weights=weights))
             break
         if len(buckets) == 1:
             raise ValueError(f"Single bucket cannot meet min_population={min_population}")
