@@ -120,8 +120,13 @@ powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1
 powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action logs -Tail 80
 ```
 
-### Uninstall Scheduled Task
+### Uninstall or Disable Scheduled Task After Completion
+Note that `-Action uninstall` executes `stop` first (which writes `SUPERVISOR_STOP`, transitioning `status` display to `USER_PAUSED`). Once acquisition reaches `COMPLETE`, you can disable or unregister the periodic scheduled task directly without touching `SUPERVISOR_STOP` so `status` continues reporting `COMPLETE`:
 ```powershell
+Disable-ScheduledTask -TaskName 'OSR-ImageNet-Download-Supervisor'
+# Or to remove the task entry while preserving COMPLETE status:
+Unregister-ScheduledTask -TaskName 'OSR-ImageNet-Download-Supervisor' -Confirm:$false
+# Full stop + unregister (sets SUPERVISOR_STOP):
 powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action uninstall
 ```
 
