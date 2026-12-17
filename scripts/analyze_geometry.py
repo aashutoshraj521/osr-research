@@ -581,6 +581,143 @@ def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
         "assigned_buckets": smoke_assign["assigned_buckets"],
     }
 
+    # Canonical 1,000-WNID E5 noise manifest & full-dataset exposure comparison (§10B, §20, §21)
+    from experiments.exposure import EXPOSURE_POLICIES, PENDING_REVIEW_STATUS as EXP_PENDING
+    from experiments.noise import ClassNoiseGenerator, load_canonical_wnids
+    from experiments.resampling import audit_resampling
+    from storage import load_instance_rgb_and_mask
+
+    canonical_wnids = load_canonical_wnids(Path(args.devkit_dir) / "meta.mat", expected_count=1000)
+    noise_gen = ClassNoiseGenerator(canonical_wnids)
+    noise_manifest = noise_gen.save_manifest(out_dir / "class_noise_manifest_v1.json", reference_shape=(224, 224), strict=True)
+
+    # Full verified train (523,115 sources / 592,214 boxes) & val multi-instance exposure analysis
+    def _compute_cohort_exposure(src_tbl: pa.Table, box_tbl: pa.Table) -> dict[str, Any]:
+        sids = src_tbl.column("source_image_id").to_pylist()
+        swnids = src_tbl.column("wnid").to_pylist()
+        nboxes = src_tbl.column("num_boxes").to_numpy(zero_copy_only=False).astype(np.int64)
+        hist = {str(int(k)): int(v) for k, v in zip(*np.unique(nboxes, return_counts=True))}
+
+        from collections import Counter
+
+        rep_cls: Counter[str] = Counter()
+        rot_cls: Counter[str] = Counter()
+        for w, nb in zip(swnids, nboxes):
+            rep_cls[w] += int(nb)
+            rot_cls[w] += 1
+
+        max_boxes = int(nboxes.max()) if nboxes.size else 0
+        total_sources = int(len(sids))
+        total_instances = int(nboxes.sum())
+        rep_vals = np.array([rep_cls[w] for w in sorted(rep_cls)], dtype=np.float64)
+        rot_vals = np.array([rot_cls[w] for w in sorted(rot_cls)], dtype=np.float64)
+
+        per_class_rows = []
+        for w in sorted(rep_cls):
+            r_cnt = int(rep_cls[w])
+            b_cnt = int(rot_cls[w])
+            per_class_rows.append(
+                {
+                    "wnid": w,
+                    "class_name": wnid_to_name.get(w, ""),
+                    "repeat_per_instance_exposures": r_cnt,
+                    "source_balanced_rotation_exposures": b_cnt,
+                    "extra_multi_box_exposures": r_cnt - b_cnt,
+                    "repeat_to_source_ratio": round(r_cnt / b_cnt, 6) if b_cnt else 0.0,
+                }
+            )
+        return {
+            "review_status": EXP_PENDING,
+            "selected_policy": None,
+            "unique_sources": total_sources,
+            "total_eligible_instances": total_instances,
+            "multi_instance_sources": int((nboxes > 1).sum()),
+            "multi_instance_source_fraction": float((nboxes > 1).mean()) if nboxes.size else 0.0,
+            "max_boxes_per_source": max_boxes,
+            "boxes_per_source_histogram": hist,
+            "policies": {
+                EXPOSURE_POLICIES[0]: {
+                    "exposures_per_epoch": total_instances,
+                    "source_weight_min": 1,
+                    "source_weight_max": max_boxes,
+                    "source_weight_mean": float(nboxes.mean()) if nboxes.size else 0.0,
+                    "epochs_for_full_instance_coverage": 1,
+                    "class_exposure_min": int(rep_vals.min()) if rep_vals.size else 0,
+                    "class_exposure_max": int(rep_vals.max()) if rep_vals.size else 0,
+                    "class_exposure_mean": float(rep_vals.mean()) if rep_vals.size else 0.0,
+                    "class_imbalance_ratio": float(rep_vals.max() / rep_vals.min()) if rep_vals.size and rep_vals.min() > 0 else None,
+                    "class_exposure_cv": float(rep_vals.std() / rep_vals.mean()) if rep_vals.size else 0.0,
+                },
+                EXPOSURE_POLICIES[1]: {
+                    "exposures_per_epoch": total_sources,
+                    "source_weight_min": 1,
+                    "source_weight_max": 1,
+                    "source_weight_mean": 1.0,
+                    "epochs_for_full_instance_coverage": max_boxes,
+                    "class_exposure_min": int(rot_vals.min()) if rot_vals.size else 0,
+                    "class_exposure_max": int(rot_vals.max()) if rot_vals.size else 0,
+                    "class_exposure_mean": float(rot_vals.mean()) if rot_vals.size else 0.0,
+                    "class_imbalance_ratio": float(rot_vals.max() / rot_vals.min()) if rot_vals.size and rot_vals.min() > 0 else None,
+                    "class_exposure_cv": float(rot_vals.std() / rot_vals.mean()) if rot_vals.size else 0.0,
+                },
+            },
+            "per_class_rows": per_class_rows,
+        }
+
+    exp_train = _compute_cohort_exposure(tr_src, tr_box)
+    exp_val = _compute_cohort_exposure(va_src, va_box)
+    _write_csv_from_dicts(exp_train.pop("per_class_rows"), out_dir / "class_exposure_comparison_train.csv")
+    _write_csv_from_dicts(exp_val.pop("per_class_rows"), out_dir / "class_exposure_comparison_val.csv")
+    exposure_cohort_summary = {"train": exp_train, "validation": exp_val}
+    _write_json_atomic(exposure_cohort_summary, out_dir / "exposure_cohort_comparison.json")
+
+    # Resampling audit across ALL 7 real smoke-v1.2 foreground instances (§21)
+    smoke_pq_path = Path(args.smoke_parquet)
+    smoke_fg_root = smoke_pq_path.parents[1]
+    smoke_raw_tbl = pq.read_table(smoke_pq_path)
+    smoke_raw_rows = smoke_raw_tbl.to_pylist()
+    smoke_resampling_per_instance: list[dict[str, Any]] = []
+    from experiments.resampling import RESAMPLE_MODES, recover_tight_rectangle
+
+    for idx_r, raw_row in enumerate(smoke_raw_rows):
+        c_rgb, c_mask = load_instance_rgb_and_mask(smoke_fg_root, raw_row, verify_hashes=True)
+        rect_rgb, rect_mask = recover_tight_rectangle(c_rgb, c_mask, raw_row)
+        tgt = smoke_assign["assigned_buckets"][idx_r]
+        aud = audit_resampling(rect_rgb, rect_mask, tgt)
+        smoke_resampling_per_instance.append(
+            {
+                "instance_id": raw_row["instance_id"],
+                "wnid": raw_row["wnid"],
+                "tight_rect_hw": list(rect_rgb.shape[:2]),
+                "target_hw": list(tgt),
+                "variants": aud["variants"],
+            }
+        )
+    resampling_summary_by_mode: dict[str, Any] = {}
+    for rmode in RESAMPLE_MODES:
+        bleeds = [r["variants"][rmode]["boundary_bg_bleed_mae"] for r in smoke_resampling_per_instance]
+        fg_errs = [r["variants"][rmode]["boundary_fg_error_mae"] for r in smoke_resampling_per_instance]
+        thins = [r["variants"][rmode]["thin_component_survival"] for r in smoke_resampling_per_instance if r["variants"][rmode]["thin_component_survival"] is not None]
+        smalls = [r["variants"][rmode]["small_object_retention"] for r in smoke_resampling_per_instance if r["variants"][rmode]["small_object_retention"] is not None]
+        aligned = all(bool(r["variants"][rmode]["mask_image_aligned"]) for r in smoke_resampling_per_instance)
+        e4_e5_eq = all(bool(r["variants"][rmode]["e4_e5_foreground_equal"]) for r in smoke_resampling_per_instance)
+        resampling_summary_by_mode[rmode] = {
+            "mean_boundary_bg_bleed_mae": float(np.mean(bleeds)),
+            "max_boundary_bg_bleed_mae": float(np.max(bleeds)),
+            "mean_boundary_fg_error_mae": float(np.mean(fg_errs)),
+            "mean_thin_component_survival": float(np.mean(thins)) if thins else None,
+            "mean_small_object_retention": float(np.mean(smalls)) if smalls else None,
+            "all_mask_image_aligned": aligned,
+            "all_e4_e5_foreground_equal": e4_e5_eq,
+        }
+    smoke_resampling_audit = {
+        "review_status": EXP_PENDING,
+        "instance_count": len(smoke_resampling_per_instance),
+        "aggregate_by_mode": resampling_summary_by_mode,
+        "per_instance": smoke_resampling_per_instance,
+    }
+    _write_json_atomic(smoke_resampling_audit, out_dir / "smoke_v1_2_resampling_audit.json")
+
     # Prototype fixture parity check if available
     fixture_file = REPO_ROOT.parent / "test research" / "docs" / "bucket_fixture.json"
     prototype_parity = (
@@ -632,6 +769,18 @@ def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
         "bucketing_comparison_table": benchmark_rows,
         "sampler_k8_train_boxes_audit": sampler_audit_8_boxes,
         "smoke_tight_foreground_bucketing": smoke_bucketing,
+        "class_noise_manifest_summary": {
+            "canonical_class_count": noise_manifest["canonical_class_count"],
+            "seed_collision_count": noise_manifest["seed_collision_count"],
+            "pattern_collision_count": noise_manifest["pattern_collision_count"],
+            "duplicate_check_passed": noise_manifest["duplicate_check_passed"],
+            "manifest_path": str(out_dir / "class_noise_manifest_v1.json"),
+        },
+        "exposure_cohort_comparison": exposure_cohort_summary,
+        "smoke_resampling_audit_summary": {
+            "instance_count": smoke_resampling_audit["instance_count"],
+            "aggregate_by_mode": resampling_summary_by_mode,
+        },
         "prototype_fixture_parity": prototype_parity.get("fixture_comparisons"),
         "compatibility_summary": {
             "all_repo_references_verified": compat_matrix["all_repo_references_verified"],

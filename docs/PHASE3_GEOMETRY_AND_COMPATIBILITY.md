@@ -60,17 +60,21 @@ Trade-offs & complexity:
 
 ---
 
-## 4. Resampling Boundary Audit & Cohort Exposure Policies
+## 4. Resampling Boundary Audit & Full-Dataset Cohort Exposure Policies
 
-Measured via `src/experiments/resampling.py` (`audit_resampling`) on real smoke instance `ILSVRC2012_val_00000293__box_00` (`[148, 324] -> [192, 256]`):
-- `standard_rgb_interp`: boundary background bleed `15.46` MAE, foreground error `22.88` MAE, `e4_e5_foreground_equal=False`.
-- `mask_interp`: boundary background bleed `9.10` MAE, foreground error `15.31` MAE, `e4_e5_foreground_equal=False`.
-- `shared_foreground_resampling`: `0.0` background bleed, `15.31` foreground darkening error on boundaries, `e4_e5_foreground_equal=True` (and drops 1-px thin strokes when mask weight `< 0.5` under downscaling).
-- `mask_aware_foreground_resampling` (premultiplied `F * M / w`, area-adaptive thin-object threshold): `0.0` background bleed, `7.58` MAE (lowest boundary distortion), `100%` thin & small-object retention, `e4_e5_foreground_equal=True` (`review_status=PENDING_RESEARCH_REVIEW`).
+Measured across **all `7` real `smoke-v1.2` instances** (`D:/OSR-Datasets-v1.2-analysis/smoke_v1_2_resampling_audit.json`, under `Method C` `K=8` targets):
+- `standard_rgb_interp`: mean boundary bleed `16.35` MAE (max `18.81`), foreground error `27.62` MAE, `all_e4_e5_foreground_equal=False`.
+- `mask_interp`: mean boundary bleed `9.81` MAE (max `18.07`), foreground error `20.75` MAE, `all_e4_e5_foreground_equal=False`.
+- `shared_foreground_resampling`: `0.0` bleed, `20.74` MAE boundary darkening, `all_e4_e5_foreground_equal=True` (and drops 1-px thin strokes when mask weight `< 0.5` under downscaling in synthetic torture tests).
+- `mask_aware_foreground_resampling` (premultiplied `F * M / w`, area-adaptive thin-object threshold): **`0.0` bleed, `9.32` MAE** (lowest boundary distortion, `100%` thin/small retention, `all_e4_e5_foreground_equal=True`; `review_status=PENDING_RESEARCH_REVIEW`).
 
-Cohort exposure comparison (`src/experiments/exposure.py`) across the `7` smoke instances (`5` sources, `2` multi-box sources):
-- `repeat_per_instance`: `7` exposures/epoch (`source_weight` min `1.0`, max `2.0`, cumulative `21` over `3` epochs, `100%` instance coverage per epoch).
-- `source_balanced_rotation`: `5` exposures/epoch (`source_weight` strictly `1.0`, cumulative `15` over `3` epochs, `100%` instance coverage across `>= 2` epochs, `review_status=PENDING_RESEARCH_REVIEW`).
+Full verified cohort exposure comparison across **`523,115` eligible training sources (`592,214` boxes)** and **`49,921` validation sources (`80,364` boxes)** (`D:/OSR-Datasets-v1.2-analysis/exposure_cohort_comparison.json` and `class_exposure_comparison_{train,val}.csv`):
+- **Training Cohort**: `48,860` (`9.34%`) multi-instance sources (`1`–`17` boxes/source; `97.61%` have `<= 2` boxes):
+  - `repeat_per_instance`: `592,214` exposures/epoch, max source weight `17x` (mean `1.13x`), class counts `92–1,408` (`15.30x` imbalance ratio, CV `0.270`), full coverage in `1` epoch.
+  - `source_balanced_rotation`: `523,115` exposures/epoch, strictly `1x` source weight, class counts `91–1,258` (`13.82x` imbalance ratio, CV `0.236`), requires `17` epochs to cycle every box of the maximally crowded image (`review_status=PENDING_RESEARCH_REVIEW`).
+- **Validation Cohort**: `11,700` (`23.44%`) multi-instance sources (`1`–`20` boxes/source): `repeat_per_instance` increases validation class imbalance from `1.16x` (`43–50` sources/class, CV `0.008`) under source-balanced sampling up to `5.50x` (`48–264` boxes/class, CV `0.452`).
+
+Canonical 1,000-WNID noise manifest generated from `D:/OSR-Datasets/devkit/data/meta.mat` at `(224, 224)`: `D:/OSR-Datasets-v1.2-analysis/class_noise_manifest_v1.json` (`canonical_class_count=1,000`, `seed_collision_count=0`, `pattern_collision_count=0`, `duplicate_check_passed=true`).
 
 ---
 
