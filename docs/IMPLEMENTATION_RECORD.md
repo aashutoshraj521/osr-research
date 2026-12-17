@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.9  \|  11 December 2026  \|  Preprocessing specification v1.2 and recognition/scoring methods
+Version 1.10  \|  17 December 2026  \|  Preprocessing specification v1.2 and recognition/scoring methods
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -15,7 +15,7 @@ Purpose: authoritative, cumulative implementation instructions for the clean OSR
 | Segmentation | HQ-SAM 2 Hiera-Large + HQ adapter; box-guided, modal masks. |
 | Component filtering (C2) | 1-pixel 8-connectivity; largest in-box component as reference; frozen DINOv2 masked patch features; cosine ≥ 0.300. |
 | Boundary policy (D_adapt) | Adaptive 0/1/2 px by filtered foreground area; exact Euclidean dilation, rejected-component guard. User-selected default; overrides archive D0 default. |
-| Geometry and storage | Native geometry, centred RGB PNG and packed final mask, original retained RGB; no reconstruction or independent component movement. |
+| Geometry and storage | Native tight rectangular RGB PNG and packed final mask. Preserve source RGB and source-relative geometry. |
 | Data quality | Validate annotations; retain component decisions; flag uncertainty/duplicates; source-level partition integrity; Parquet metadata. |
 | Production output | ImageNet-Instance-Foreground master repository; final active foreground layer = C2 + D_adapt. |
 
@@ -221,95 +221,9 @@ Preserve official split membership, source identifiers, class labels, hashes and
 
 Record all exclusions and their reasons.
 
-### Centred square image construction
+### Native rectangular foreground storage
 
-Let:
-
-- `h`: Height of the tight foreground crop.
-- `w`: Width of the tight foreground crop.
-- `S = max(h, w)`: Square canvas size.
-
-Calculate:
-
-```python
-top = (S - h) // 2
-bottom = S - h - top
-
-left = (S - w) // 2
-right = S - w - left
-```
-
-Create a square black RGB canvas with shape `(S, S, 3)`.
-
-Place the entire foreground crop at coordinates `(left, top)`.
-
-Apply the identical translation and padding to its cropped binary mask.
-
-Reference implementation:
-
-```python
-import numpy as np
-
-mask = final_mask.astype(bool)
-
-if not mask.any():
-    raise ValueError("Empty final foreground mask")
-
-ys, xs = np.where(mask)
-
-y1, y2 = ys.min(), ys.max() + 1
-x1, x2 = xs.min(), xs.max() + 1
-
-crop_rgb = rgb[y1:y2, x1:x2].copy()
-crop_mask = mask[y1:y2, x1:x2]
-
-crop_rgb[~crop_mask] = 0
-
-h, w = crop_mask.shape
-S = max(h, w)
-
-top = (S - h) // 2
-left = (S - w) // 2
-
-final_rgb = np.zeros((S, S, 3), dtype=np.uint8)
-centred_mask = np.zeros((S, S), dtype=np.uint8)
-
-final_rgb[top:top+h, left:left+w] = crop_rgb
-
-centred_mask[top:top+h, left:left+w] = (
-    crop_mask.astype(np.uint8)
-)
-```
-
-### Centring requirements
-
-- Vertically elongated foregrounds touch the top and bottom boundaries of the square.
-- Horizontally elongated foregrounds touch the left and right boundaries.
-- Equal-width and equal-height crops require no padding.
-- Odd padding differences must be resolved deterministically using floor division for top and left, with the remaining pixel allocated to bottom or right.
-- Centre the tight foreground bounding rectangle, not the foreground centre of mass.
-- Move all retained components together.
-- Do not interpolate, upscale or downscale at this stage.
-- Do not introduce additional margins.
-- Preserve the original source-relative mask and crop coordinates.
-- Preserve genuinely black foreground pixels.
-- Never infer mask membership from nonzero RGB values.
-
-### Final image serialization
-
-Write the centred uint8 RGB array as a lossless PNG in ImageNet-Instance-Foreground. Preserve exact foreground colour, black background, native scale and the relative positions of all components. No normalization, enhancement, sharpening, blurring, histogram equalization or augmentation. Verify the decoded pixels against the source crop and translated E.
-
-Store the aligned Boolean mask in the same instance row as the image path. For nonempty masks use packbits_v1 with big bit order, C traversal and zero trailing padding.
-
-~~~python
-h, w = centred_mask.shape
-payload = np.packbits(centred_mask.astype(np.uint8).ravel(order="C"), bitorder="big").tobytes()
-decoded = np.unpackbits(np.frombuffer(payload, dtype=np.uint8),
-                        bitorder="big", count=h*w).reshape(h, w).astype(bool)
-assert np.array_equal(decoded, centred_mask)
-~~~
-
-Check byte length (h*w+7)//8, SHA-256, bit order, version, padding and foreground count. Recover native E by removing the recorded padding and placing the remaining rectangle at crop_bbox_xyxy on an all-false original-size plane. Reject mask or RGB inconsistencies. Keep empty results as rejected records with null image and mask payload. Store no separate mask PNG, layer files, embeddings or duplicate final manifest. Retain mapping, split lists, QC, provenance and reports.
+Take the half-open tight rectangle of the final expanded Boolean mask in the EXIF-oriented source frame. Save the cropped RGB as lossless uint8 PNG, retaining its original foreground values and setting other pixels to black. Save the aligned crop mask at the same dimensions with `packbits_v1` (C order, big bit order, zero trailing bits). Persist its SHA-256 and foreground count, the PNG hash, source dimensions, crop bounds, identity, label, QC and provenance. Preserve rejection records for empty results. Permanent records use the tight rectangle without resizing or an external border. Historical schema 1.2.0 square artifacts are decoded and sliced using their recorded offsets. The existing extraction writer and Arrow schema are the legacy implementation. [Reader contract](DATASET_CARD.md)
 
 ## 06B / Reproducibility
 
@@ -395,7 +309,7 @@ Seed derivation v1 uses the first four SHA-256 bytes (unsigned big-endian, 0 thr
 
 [METADATA_SCHEMA.json](../configs/METADATA_SCHEMA.json) version 1.2.0 defines field order, types and nullability. Use the 13-field source and 10-field box manifests under ImageNet-BBox/metadata. ImageNet-Instance-Foreground/annotations/metadata.parquet has 82 fields keyed by instance_id. It joins source identity, split and WNID, boxes, extraction measurements, flags, disposition, geometry, provenance and final output. Resolve original paths under ImageNet-BBox and final paths under ImageNet-Instance-Foreground. Only active split CSVs define membership.
 
-Store mask_packed as nullable Arrow binary. Use mask_height, mask_width, mask_encoding_version, mask_bit_order and mask_packed_sha256. Record final_image_path and final_image_sha256 separately. Preserve source dimensions, crop bounds and four padding widths.
+Store mask_packed as nullable Arrow binary. Use mask_height, mask_width, mask_encoding_version, mask_bit_order and mask_packed_sha256. Record final_image_path and final_image_sha256 separately. Preserve source dimensions and crop bounds. Four padding widths describe legacy square records.
 
 ### Acquisition and persistence
 
@@ -432,6 +346,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.10 / 2026-12-17 | Approved the native rectangular serialization contract and five-condition dynamic ResNet-50 preprocessing. |
 | 1.9 / 2026-12-11 | Added the researcher-approved post-training S01–S08 scoring protocol in §14. Preprocessing v1.2 and schema 1.2.0 continue to govern the dataset pipeline. |
 | 1.8 / 2026-12-11 | Added approved SigLIP 2 Base/16 downstream recognition and reproducibility rules in §13. Preprocessing stays at v1.2 and the metadata schema at 1.2.0. |
 | 1.7 / 2026-12-11 | Integrated the previously approved standard ViT-B/16 recognition specification in §12. Preprocessing stays at v1.2 and the metadata schema at 1.2.0. |
@@ -507,7 +422,7 @@ Explicit objectives use checkpoint format `osr-convnextv2-v2`. The full recipe c
 
 Architecture 05 uses `torchvision==0.25.0+cu128` and `resnet50(weights=None, num_classes=K)` with standard convolutional Kaiming initialization. The stem is 7 × 7 stride 2, BatchNorm, ReLU and max pooling. The four bottleneck stages contain `[3, 4, 6, 3]` blocks with widths `[256, 512, 1024, 2048]`. V1.5 places each stage's bottleneck downsampling stride in the 3 × 3 convolution. At 224 × 224 the stage grids are 56 × 56, 28 × 28, 14 × 14 and 7 × 7. Adaptive average pooling exposes an unnormalized `[B, 2048]` embedding. A linear classifier maps it to `[B, K]` raw logits. The parameter count is `23,508,032 + 2,049K`, with 25,557,032 parameters at K = 1,000. All layers are trainable. The wrapper exposes optional pooled or spatial stage outputs and the last `layer4` block for gradient-based attribution. [TorchVision specification](https://docs.pytorch.org/vision/stable/models/resnet.html) · [Original ResNet paper](https://arxiv.org/abs/1512.03385) · [Model implementation](../src/models/resnet50.py)
 
-The original and foreground profiles use the shared canonical paired exposure list, split and class mapping. Paired seeds initialize all parameters and buffers identically and bind the SHA-256 fingerprint across the two runs. Source-identity and digest checks enforce partition integrity. The reader checks annotated training-object labels and rejects conflicting selected labels for repeated originals. Each profile uses the same aspect-preserving letterbox, fixed RGB normalization and seeded horizontal flip. A reference square size of 224 × 224 is configured. Optional homogeneous rectangular batches use the existing nearest-aspect bucket assignment. The recognition wrapper consumes the stored foreground images from the frozen preprocessing pipeline.
+The legacy original and foreground profiles use the shared canonical paired exposure list, split and class mapping. Paired seeds initialize all parameters and buffers identically and bind the SHA-256 fingerprint across the two runs. Source-identity and digest checks enforce partition integrity. The reader checks annotated training-object labels and rejects conflicting selected labels for repeated originals. Each profile uses the same aspect-preserving letterbox, fixed RGB normalization and seeded horizontal flip. A reference square size of 224 × 224 is configured. Optional homogeneous rectangular batches use the existing nearest-aspect bucket assignment. The recognition wrapper consumes the stored foreground images from the frozen preprocessing pipeline.
 
 The supervised objective is plain known-class cross-entropy. The reference configuration uses 90 epochs, SGD momentum 0.9, weight decay 0.0001, five warmup epochs and cosine decay with a reference learning rate of 0.1 at effective batch size 256. Optional linear scaling uses effective batch size on one device. Warmup and cosine advance on successful optimizer updates. The effective update groups contain the same number of exposures in each profile. BatchNorm calculates statistics in the physical batches, whose sizes are logged. The shared known-validation top-1 selects the earliest checkpoint in a tie. Epoch-boundary resume restores parameters, buffers, optimizer, scheduler, scaler, RNG and progress from verified rotating checkpoints. [Recipe](../configs/resnet50.json) · [Training implementation](../src/resnet50/trainer.py)
 
@@ -542,3 +457,14 @@ Use one frozen classifier per approved recognition checkpoint. The eight approve
 Use the checkpoint's training view for fitting and independent known-validation calibration. The pretrained SigLIP 2 reference uses the approved reference view and COSTARR's effective linear layer consists of the normalized visual input, the scaled ordered normalized text weights and the learned bias. Compute COSTARR class prototypes and extrema from correctly classified known-training inputs, and require feature-to-logit verification. The detector score favors known classes, and the unchanged classifier prediction supplies the primary class prediction.
 
 Accept scores at or above the highest known-validation threshold attaining at least 95% empirical acceptance. Reuse that threshold and fitted detector for both held-out views. Fit, calibration and test partitions remain distinct. Compare the paired original-trained and foreground-trained runs within the same test condition. See the existing [experiment plan](EXPERIMENT_PLAN.md) for E1–E5.
+
+
+## 15 / Dynamic ResNet-50 preprocessing
+
+Use ImageNet mean [0.485, 0.456, 0.406] and standard deviation [0.229, 0.224, 0.225] after RGB compositing and conversion to float32 in [0, 1]. Fit E2–E5 uniformly with scale `min(H/h,W/w)`, integer round-to-even and half residual padding rounded down on the leading side. Use area downsampling, bilinear upsampling and exact copies for equal dimensions. Use premultiplied mask coverage and the existing adaptive mask threshold. Preserve the foreground, content and external padding masks.
+
+Training shares flip probability 0.5, ColorJitter probability 0.5 with brightness, contrast and saturation 0.2 and hue 0.05, and grayscale probability 0.1 with RGB output. Seed each draw from master seed 42, versioned source/instance and repeat identifiers and epoch. For E3–E5 compute contrast statistics from currently transformed foreground pixels and apply the same operation order and parameters. Recompose E4's black and E5's noise only after photometry. External padding never contributes to jitter statistics. Primary evaluation uses deterministic full photographs and separately identified annotation-guided foregrounds.
+
+E5 uses one lossless atlas per canonical WNID from the versioned coordinate-tile generator. Sample binary 0/255 at equal probability with identical RGB channels. Atlas axes use the maximum frozen bucket dimensions. For an axis of length n, indices represent coordinates starting at `-(n // 2)`. Read the matching center coordinates without interpolation. Bind the bank digest, file and RGB hashes, shape, generator configuration and WNID seed. Only an approved known training WNID selects its class atlas in the primary pipeline.
+
+The common ResNet-50 bank uses direct padding optimization and observable shape routing. Begin at area 224 × 224, alignment 32 and 5% area tolerance. Shape-homogeneous physical batches preserve matched instance exposures, with paired epochs and an equal optimizer-update budget. Protect singleton physical batches using existing BatchNorm running statistics and maintain standard V1.5 adaptive pooling and native 2,048-dimensional features. [Experiment conditions and gates](EXPERIMENT_PLAN.md)

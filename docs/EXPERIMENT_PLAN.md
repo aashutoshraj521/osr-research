@@ -2,7 +2,7 @@
 
 ## Active primary ViT comparison · 2026-12-10
 
-The researcher selected a fully trainable standard ViT-B/16 for the primary background study. The two approved conditions are `VIT-E01` (complete eligible original photographs) and `VIT-E02` (matched extracted foreground instances). Both use the same scratch initialization within each trial, known-class cross-entropy, and maximum logit score for OSR. Evaluation crosses the two trained checkpoints with the two shared input conditions. The paired ViT protocol is active for this comparison. The broader E1–E5 design below retains its recorded methodological gates. Additional preprocessing ablations and a separate pretrained comparison require explicit authorization.
+The researcher selected a fully trainable standard ViT-B/16 for the primary background study. The two approved conditions are `VIT-E01` (complete eligible original photographs) and `VIT-E02` (matched extracted foreground instances). Both use the same scratch initialization within each trial, known-class cross-entropy, and maximum logit score for OSR. Evaluation crosses the two trained checkpoints with the two shared input conditions. The paired ViT protocol is active for this comparison. The five-condition design below is initially approved for ResNet-50. Additional preprocessing ablations and a separate pretrained comparison require explicit authorization.
 
 Match source-instance exposures and target WNIDs across conditions. Preserve source-image grouping and original split provenance. Both conditions share the recipe, effective batch, training budget, sampling and applicable augmentations. Evaluate the same held-out source instances in all four training-by-input cells. Each checkpoint uses known validation images from its training input condition to calibrate score thresholds, which transfer unchanged across test conditions. Checkpoint selection uses the single known validation input condition specified in the shared recipe. Semantic and background probes are downstream inference with the same two checkpoints. See [project status](PROJECT_STATUS.md) for pending cohort, class split, exposure policy, shared recipe, validation, and resource decisions.
 
@@ -12,24 +12,19 @@ The researcher approved two matched SigLIP 2 fine-tuning profiles. `SIGLIP2-E01`
 
 The comparison asks whether foreground-centric fine-tuning improves semantic representations and rejection of semantically adjacent unknowns under external vision-language pretraining. Report accuracy, hard and easy unknown rejection when labels are available, semantic margins, class geometry and controlled background perturbations. Interpret framing, scale, multiplicity, class distribution and possible pretraining exposures alongside the two training conditions. Production execution awaits verified datasets and approval of the cohort, split and budget.
 
-## Gated five-condition design
+## Approved ResNet-50 preprocessing study · 2026-12-17
 
-- **Status**: Approved experimental scope recorded (`2026-12-09`)
-- **Execution Boundary**: Phase A covers in-memory utilities and synthetic checks only. Production dataset construction (`ImageNet-BBox` and `ImageNet-Instance-Foreground`) and pending methodological reviews must complete before any `E1`–`E5` training or ablation execution.
+Use five versioned training profiles `RESNET-E1-v2` through `RESNET-E5-v2`. The legacy `RESNET-ORIGINAL` and `RESNET-FOREGROUND` pair retains its historical recipe and evaluation identifiers.
 
----
+| Condition | Training input |
+| --- | --- |
+| E1 | Complete eligible original. Resize the shorter side to 256 and center crop to 224 × 224. |
+| E2 | Complete original, uniformly fitted and centered in an observable-geometry bucket. |
+| E3 | Natural original RGB within the final mask's native tight rectangle, with matched foreground geometry and photometry. |
+| E4 | The same resampled and augmented foreground on black. |
+| E5 | The same foreground on centered, fixed binary noise for its known training WNID, including external padding. |
 
-## 1. Approved Five-Condition Preprocessing Design
-
-For each selected model architecture, the study evaluates **exactly five** primary training preprocessing conditions (`E1`–`E5`):
-
-| Condition | Definition | Background Content | Source Basis |
-| --- | --- | --- | --- |
-| **`E1`** | Original eligible ImageNet images using conventional architecture-specific preprocessing | Full natural background | `ImageNet-BBox` eligible source images |
-| **`E2`** | Original images with aspect-ratio-preserving square padding | Full natural background + square border padding | `ImageNet-BBox` eligible source images |
-| **`E3`** | Object-localized crop retaining natural background using geometry matched to `E4` | Natural local background within matched crop + square padding | Matched crop geometry of `ImageNet-Instance-Foreground` (`C2 + D_adapt`) over original RGB |
-| **`E4`** | Extracted foreground object with black background | Zeroed (`[0, 0, 0]`) background outside `C2 + D_adapt` expanded mask | `ImageNet-Instance-Foreground` (`C2 + D_adapt`) |
-| **`E5`** | Identical foreground geometry with **fixed class-specific synthetic noise background** (one deterministic WNID-keyed noise field reused across epochs/restarts/workers per class; configurable candidate: symmetric binary `{0, 255}` equal probability copied identically across RGB channels, `PENDING_RESEARCH_REVIEW`) | Fixed WNID-specific synthetic noise `N_c` outside `C2 + D_adapt` expanded mask `M` (`np.where(M[..., None], F, N_c)` strictly post-geometry) | `ImageNet-Instance-Foreground` (`C2 + D_adapt`) RGB + mask + canonical 1,000-WNID noise field |
+All five conditions use repeat-per-instance exposure, common initialization and the approved augmentation and normalization contract in the [implementation record](IMPLEMENTATION_RECORD.md#15--dynamic-resnet-50-preprocessing).
 
 ### Replacement-Only Rule
 
@@ -75,20 +70,17 @@ Across all `E1`–`E5` training and comparison runs for a given architecture, th
 
 ## 5. Methodological Notes, Leakage Safeguards & Diagnostic Inference
 
-### Padding-Geometry Shortcuts, Foreground Preservation & Noise Coordinate Consistency
+### Geometry, shared photometry and interpretation
 
-- Aspect-ratio-preserving square or bucketed padding (`E2`–`E5`) introduces border regions whose dimensions reflect original image or recovered tight-foreground aspect ratios. Models can potentially exploit border/padding geometry as a spurious cue or allocate convolutional/attention capacity differently across foreground pixels vs zeroed/padded borders.
-- Interpret `E1`–`E3` jointly with framing, scale and context measurements. For `E3`–`E5` verify identical masks, bit-identical foreground pixels `E4[M] == E5[M]` before normalization, and matched sampling geometry before attributing changes to backgrounds.
-- Preserve genuinely black foreground pixels `[0, 0, 0]` using explicit `packbits_v1` Boolean mask membership rather than nonzero-RGB heuristics (per [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) §06A).
-- For foreground resampling into square or rectangular targets, recover the tight foreground rectangle `[pad_top:pad_top+crop_h, pad_left:pad_left+crop_w]` first (stripping native square padding before uniform scaling `scale = min(H/h, W/w)`). Apply `E5` noise strictly **after** shared geometric transforms via coordinate-tiled deterministic SHA-256 hashing (`top_left [0:H, 0:W]` overlap without interpolation distortion) keyed only by `(wnid, noise_version, algorithm, master_seed=42)`, never `image_id`, `instance_id`, epoch, worker ID, execution order, or Python `hash()`.
+E2–E5 use rectangular runtime padding. Retain source-image weighting and report content and foreground occupancy, physical batch sizes and class diversity. Use explicit mask membership to compare E3–E5 before and after normalization. E5 class correlation is intentional and must be investigated with background diagnostics.
 
 ### Strict Train/Eval Leakage Separation, 8 Diagnostics & Gated Oracle Probe
 
 - Primary closed-set and open-set evaluation MUST use strictly label-independent, split-status-independent deterministic inputs implemented in [`src/experiments/diagnostics.py`](../src/experiments/diagnostics.py). True test WNIDs and known/unknown membership must NEVER select evaluation backgrounds or transforms.
-- **Eight permitted downstream inference diagnostics** (using already trained checkpoints, adding zero extra primary training conditions):
+- **Eight permitted downstream inference diagnostics** use trained checkpoints. Primary evaluation for all five profiles uses two deterministic common views, original photographs and annotation-guided black foregrounds. The latter uses privileged localization.
   1. `EVAL_ORIGINAL` — Evaluation on original/natural-background images (primary-eligible).
   2. `EVAL_BLACK_BG` — Evaluation on `E4` black-background foregrounds (primary-eligible).
-  3. `EVAL_INDEPENDENT_NOISE` — Evaluation with class-independent noise fields disjoint from WNID seeds (primary-eligible).
+  3. `EVAL_INDEPENDENT_NOISE` — Evaluation with class-independent noise fields disjoint from WNID seeds.
   4. `EVAL_UNSEEN_NOISE` — Evaluation with previously unseen held-out synthetic noise domain (primary-eligible).
   5. `EVAL_BACKGROUND_ONLY` — Background-only diagnostic with foreground masked out (diagnostic-only, `primary_metric_allowed=False`).
   6. `EVAL_SWAPPED_NOISE` — Known-class foreground paired with another known class's noise field (diagnostic-only).
@@ -100,24 +92,8 @@ Across all `E1`–`E5` training and comparison runs for a given architecture, th
 
 ## 6. Provenance & Dataset Preservation
 
-Wherever feasible, preserve all intermediate geometry and provenance links across the two permanent datasets (`ImageNet-BBox` and `ImageNet-Instance-Foreground`, governed by [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) and [`configs/METADATA_SCHEMA.json`](../configs/METADATA_SCHEMA.json) v1.2.0):
+Keep the source ID and SHA-256, active instance ID, WNID, partition, source dimensions, native crop bounds and packed mask. Preserve source groups and quarantine decisions. Read existing square smoke data through its recorded border offsets. The new tight rectangular PNG and aligned mask interface belongs to the separate dataset construction task. [Dataset card](DATASET_CARD.md)
 
-- Original eligible source images and matching localization XML annotations (`ImageNet-BBox`).
-- Centred foreground RGB PNGs and packed `packbits_v1` Boolean masks (`ImageNet-Instance-Foreground`).
-- Source dimensions (`orig_height`, `orig_width`), crop bounds (`crop_bbox_xyxy`), square canvas size (`canvas_size`), and four padding offsets (`pad_top`, `pad_bottom`, `pad_left`, `pad_right`).
-- Source-to-instance provenance (`source_image_id`, `instance_id`, split membership, WNID, duplicate/quarantine disposition, SHA-256 hashes, and seed derivation inputs).
+## 7. Production gates
 
-Preserving these coordinates and masks allows deterministic reconstruction of `E1`, `E2`, `E3`, `E4`, and `E5` inputs from the two permanent datasets without storing separate E1–E5 image datasets or noise-composited copies.
-
----
-
-## 7. Items Explicitly Pending Final Methodological Review (`PENDING_RESEARCH_REVIEW`)
-
-The following design decisions are **NOT finalized** and remain **explicitly pending ChatGPT methodological review and researcher approval** before production training or model-level changes:
-
-1. **Class-specific `E5` noise configuration**: Binary `{0, 255}` `identical_rgb` candidate vs continuous/independent-channel variants, coordinate crop rule (`top_left` vs `centered_origin`), evaluation default background choice among primary `EVAL_*` modes, and photometric interaction.
-2. **Photometric augmentation scope & normalization timing**: Exact ColorJitter/blur scope (`none` vs `foreground_pre_composite` vs post-compositing) alongside post-compositing `(x / 255 - mean) / std` normalization.
-3. **Foreground resampling & interpolation policy**: `mask_aware_foreground_resampling` (premultiplied `F * M / w`, zero background bleed and 100% thin/small component preservation in real smoke audit) vs `shared_foreground_resampling` vs `mask_interp` / `standard_rgb_interp`, and exact `cv2` kernel (`auto`/`area`/`bilinear`/`bicubic`).
-4. **Multi-instance cohort & sampling policy**: `repeat_per_instance` (`7` exposures/epoch, max source weight `2.0` on smoke; weighted toward multi-object images) vs `source_balanced_rotation` (`5` exposures/epoch, uniform `1.0` source weight, full instance coverage in `>=2` epochs on smoke).
-5. **Rectangular dimension bucketing vs Control 7 fixed square**: Exploratory analysis over `523,115` eligible training sources and `592,214` boxes shows `Method C` (`K=8`, `tol=5%`, stride 16) reduces mean external padding from `26.84% -> 2.45%` (sources) and `31.79% -> 8.24%` (boxes) at matched ~196-token budget while mixing `31.09` classes/batch, whereas class-wise mean dimensions incur label leakage, homogeneous-batch bias, and `28.91% > 35%` padding failures; see [geometry & compatibility report](PHASE3_GEOMETRY_AND_COMPATIBILITY.md). Currently, `DINOv3`, `ConvNeXt V2 + FCMAE`, and `ResNet-50` (with tail-batch `BatchNorm` protection) accept rectangular inputs, while `Standard ViT-B/16`, `Hiera-Base`, and `SigLIP 2 Base/16` are fixed at `224x224` as implemented. **Final frozen bucket fitting MUST NOT occur until the OSR known/unknown partition is approved** (fitting strictly on known-class training samples, never val/unknown/test).
-6. **OSR partition, dog-breed WNID policy & production dataset construction authorization**: Final known/unknown WNID partition, whether the `21,439` dog-breed synonym XML exclusions are kept excluded, and explicit researcher authorization + budget sign-off (`~100–104h` GPU / `135.97 GB` steady / `170.82 GB` streaming peak) to launch full `src/build.py --config D:/osr_v12.yaml`.
+Finalize the native foreground build and verify its manifests. Obtain an approved known/unknown split and cohort before fitting the shared ResNet-50 bucket bank on known training data. Freeze the selected bank and generate all 1,000 versioned noise PNGs from its maximum height and width. Approve the resource budget and stage receipt before training. Other architecture recipes retain their own approval scope. The dog-breed XML exclusions remain under the recorded label policy.

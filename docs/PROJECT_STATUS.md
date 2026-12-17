@@ -1,5 +1,21 @@
 # Project status
 
+## Dynamic ResNet-50 revision authorized (2026-12-17)
+
+- **Last updated** 2026-12-17 IST.
+- **Current research phase** Dynamic preprocessing and classifier integration.
+- **Approved tasks** Implement five ResNet-50 conditions and compatibility verification for native and legacy foregrounds.
+- **Completed implementation** Recorded approved storage, training, evaluation, augmentation and noise decisions.
+- **Files changed** Implementation record, experiment plan, dataset card, project status and changelog.
+- **Commands executed** Git fetch, process and disk inspection, geometry and implementation review, and whitespace check.
+- **Measured results** Local and remote started at `0f02308`. Drive D had 831,666,724,864 bytes free. Only smoke constructions were present in the versioned dataset root.
+- **Verification status** Approval and documentation checkpoint. Engineering verification follows.
+- **Known limitations** Native artifacts and the approved production cohort are pending.
+- **Pending implementation** Dynamic transforms, ResNet-50 integration, measurements and verification.
+- **Research decisions requiring approval** Final partition, cohort, bucket selection and resource budget.
+- **Supporting paths** [Experiment plan](EXPERIMENT_PLAN.md), [dataset card](DATASET_CARD.md), and [geometry report](PHASE3_GEOMETRY_AND_COMPATIBILITY.md).
+- **Git provenance** Baseline geometry commits `b3c8722` and `0f02308`.
+
 ## Phase 3 readiness gates, E1-E5 preprocessing & noise framework, geometry analysis, and bucketing investigation (2026-12-17)
 
 - **Last updated** 2026-12-17 IST.
