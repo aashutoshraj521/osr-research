@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-21 — Confirmed same-run staging recovery and initial original-image ingestion: both XML archives fully staged (594,546 XMLs), actual full inventory 1,331,167 images and 66,000 persisted source rows; no new stalls/retries. Logged BUG-017 (XML-count-based ingestion display denominator) and verified BUG-016 mitigation through staging. Production writer preserved; extraction and final verification pending.
+
 - 2026-12-21 — Recorded production staging recovery: the default 30-minute watchdog falsely classified pre-Inventory staging as a stall (BUG-016). Verified current same-run supervisor is already operating with a six-hour stall threshold, 124,559 staged train XML files preserved, SQLite signature unchanged, writer active; full source ingestion and final verification pending. No live process or code changes by this inspection.
 
 - 2026-12-21 — Verified actual durable progress for production run `run_prod_c992530a1e9c`: successful startup archive checks, persisted expected SQLite signature (32,768 B), and train annotation staging growth from 4,492 to 7,441 committed XMLs. Supervisor remains active in original-image ingestion; source and foreground counts still zero during staging.
