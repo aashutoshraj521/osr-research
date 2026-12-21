@@ -265,6 +265,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(issues), 2)
         with self.assertRaises(ValueError):
             project([1, 1, 3, 3], (5, 7), (7, 5), 6)
+        for raw in ([10, 2, 10, 4], [2, 8, 4, 8], [10, 2, 9, 4]):
+            with self.assertRaisesRegex(ValueError, "NONPOSITIVE_BOX"):
+                project(raw, (10, 8), (10, 8), 1)
         with self.assertRaises(OSError):
             decode(b"corrupt")
 

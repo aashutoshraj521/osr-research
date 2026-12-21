@@ -555,7 +555,7 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
         and counts["valid_boxes"] == counts["extracted"] + counts["empty"] + counts["failed"]
         and counts["extracted"]
         == counts["active_train"] + counts["active_validation"] + counts["duplicate"] + counts["quarantine"]
-        and counts["extracted"]
+        and counts["valid_boxes"] > 0
         and not counts["failed"]
     )
     mode = "Smoke only" if prov["smoke"] else "Production"

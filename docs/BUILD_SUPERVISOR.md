@@ -42,12 +42,12 @@ The supervisor runs independently of any AI agent session or interactive termina
 | `READINESS` | Validating `D:/osr_c0_v13.yaml`, `smoke-v1.3-c0/passed.json`, `smoke-v1.3-c0/regression.json` (strict C0 provenance; rejecting C2 proofs), `readiness.preflight`, and disk reserve before launching `src/build.py`. |
 | `INGESTING` | `src/build.py` is alive and holding `writer.lock` during `original_image_ingestion` (`sources` ingestion and `duplicate_index`). |
 | `EXTRACTING` | `src/build.py` is alive and holding `writer.lock` during `foreground_extraction` (HQ-SAM 2 `C0 + D_adapt`, zero DINOv2, `ExtractVerify`, `review()`, `audit()`, or SQLite compaction). |
-| `VERIFYING` | Extraction is complete on disk (`REPRODUCIBILITY_MANIFEST.json` with `smoke: false` and `counts.failed == 0`, `DATASET_INTEGRITY_REPORT.md` `# Production — checks passed`); running post-extraction verification and geometry analysis. |
+| `VERIFYING` | Extraction has a valid `construction_complete.json` bound to the expected run signature, compacted checkpoint, exact cohort and hash of the complete artifact snapshot; running independent final verification and geometry analysis. |
 | `RETRYING` | Recoverable failure or stall restart waiting for jittered exponential backoff (`15s` → `30s` → `60s` → `120s` → `300s`). |
 | `USER_PAUSED` | Persistent user stop marker (`SUPERVISOR_STOP`) is active; supervisor and scheduled task remain disabled until explicit `resume`. |
 | `BLOCKED` | Permanent blocker (`blocker_recoverable: false`, disables task, exits `2`) OR temporary storage blocker (`drive_inaccessible` / `insufficient_disk_space`, rechecks every `60s` without unsafe writes). |
 | `FAILED` | Consecutive failures exceeded `--max-consecutive-failures` (`5` by default); `blocker_kind = "retries_exhausted"`, scheduled task disabled, exits `2` until explicit `resume`. |
-| `COMPLETE` | Post-extraction `verify_constructed_datasets.py --full-pixel-check` and `analyze_geometry.py --reuse-cached-parquet` both passed. |
+| `COMPLETE` | Full verification and geometry analysis both passed, and their run-bound receipts remain valid. The scheduled task is disabled after successful completion. |
 
 ### Distinguished Phases (`phase` field)
 
@@ -85,12 +85,12 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 ## Post-Extraction Automation
 
-Once `REPRODUCIBILITY_MANIFEST.json` (`smoke: false`, `counts.failed == 0`) and `DATASET_INTEGRITY_REPORT.md` (`# Production — checks passed`) exist and `writer.lock` is free, `build_supervisor.py` executes sequentially (interruptible on `SUPERVISOR_STOP` / `STOP`):
+After the builder verifies publication and compacts SQLite, it atomically publishes `construction_complete.json` while still holding `writer.lock`. The receipt binds the production signature, reproducibility manifest and content hashes of all durable dataset artifacts (including source and PNG payloads). The exact eligible cohort is enforced before publishing. Missing or mismatched evidence returns construction to recovery. After the writer releases its lock, `build_supervisor.py` validates the receipt and executes sequentially (interruptible on `SUPERVISOR_STOP` / `STOP`):
 
 1. `scripts/verify_constructed_datasets.py --config D:/osr_c0_v13.yaml --full-pixel-check --analysis-dir D:/OSR-Datasets-v1.2-analysis --output-json D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
-   - Verifies `returncode == 0` and `"passed": true`.
+   - Verifies every source against the canonical archive and original annotation, the official class mapping, the independent audited IDs, and all packed masks, foreground pixels, annotation/instance identity and C0 metadata. Separates valid empty-mask rejection from missing/failed extraction. Uses an atomic JSON receipt bound to the construction receipt, expected run ID and verifier implementation. The independent I/O-intensive verification has a 24-hour timeout.
 2. `scripts/analyze_geometry.py --reuse-cached-parquet --foreground-parquet D:/OSR-Datasets-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --smoke-parquet D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --output-dir D:/OSR-Datasets-v1.3-c0-analysis`
-   - Verifies `returncode == 0` and `geometry_analysis_summary.json` has `final_buckets_fitted: false` and `class_noise_atlases_published: false`.
+   - Verifies `returncode == 0` and `geometry_analysis_summary.json` has `final_buckets_fitted: false` and `class_noise_atlases_published: false`. Atomically emits `post_build_complete.json` binding verification and geometry summary hashes. On restart, persisted status alone cannot skip either stage. Cached evidence must still match the construction and current verifier/geometry implementation.
 
 ---
 
@@ -161,5 +161,7 @@ powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -A
 - **Supervisor rotating logs**: `D:/OSR-Datasets-v1.3-c0/logs/supervisor.log` (`.1`–`.5` rotations, 5 MiB each)
 - **Managed `src/build.py` logs**: `D:/OSR-Datasets-v1.3-c0/logs/build_supervisor_<timestamp>.{out,err}.log`
 - **Post-extraction outputs**:
+  - `D:/OSR-Datasets-v1.3-c0/construction_complete.json`
   - `D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
   - `D:/OSR-Datasets-v1.3-c0-analysis/geometry_analysis_summary.json`
+  - `D:/OSR-Datasets-v1.3-c0-analysis/post_build_complete.json`

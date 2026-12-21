@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -18,7 +19,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from storage import load_schema, pack_mask, sha  # noqa: E402 (imports vision/torch before numpy/pyarrow)
-from vision import ARCH, DINO, HASH  # noqa: E402
+from vision import ARCH, DINO, HASH, SAM  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 import pyarrow as pa  # noqa: E402
@@ -51,6 +52,7 @@ def _build_synthetic_v13_dataset(
         fg / "reports",
         fg / "splits",
         fg / "images" / "validation" / "n01440764",
+        fg / "components/metadata",
     ):
         d.mkdir(parents=True, exist_ok=True)
 
@@ -84,12 +86,12 @@ def _build_synthetic_v13_dataset(
         "image": img_rel, "xml": xml_rel, "orig_width": 24, "orig_height": 18,
         "sha": img_sha, "xml_sha": xml_sha, "dhash": "0" * 16,
         "valid_boxes": 1, "rejected_boxes": 0, "warning": False, "error": "",
+        "original": img_rel, "annotation": xml_rel, "corrected": False,
     }
     box_row = {
         "instance_id": iid, "source_image_id": sid, "split": "validation", "wnid": wnid,
-        "class_id": 0, "class_name": "tench", "box_idx": 0,
-        "raw_bbox_xyxy": [6, 4, 18, 14], "corrected_bbox_xyxy": [6, 4, 18, 14],
-        "exif_orientation": 1, "coords_corrected": False, "truncated": False,
+        "idx": 0, "ordinal": 0, "raw": [6, 4, 18, 14], "xy": [6, 4, 18, 14],
+        "corrected": False, "truncated": False,
     }
     pq.write_table(pa.Table.from_pylist([src_row], schema=schemas["bbox_source_manifest"]),
                    bbox / "metadata" / "source_manifest.parquet")
@@ -114,6 +116,10 @@ def _build_synthetic_v13_dataset(
         "component_similarity_scores": {},
         "component_rejection_reasons": {},
         "rejected_component_ids": [],
+        "original_bbox_xyxy": [6, 4, 18, 14], "corrected_bbox_xyxy": [6, 4, 18, 14],
+        "xml_ordinal": 0, "num_target_boxes_in_image": 1,
+        "segmentation_model": "hq_sam2", "segmentation_checkpoint": SAM,
+        "segmentation_checkpoint_sha256": HASH[SAM],
     }
 
     if all_empty:
@@ -133,6 +139,7 @@ def _build_synthetic_v13_dataset(
             "qc_status": "REJECTED", "disposition": "REJECTED",
             "active_membership": False, "extraction_failure_reason": "EMPTY_MASK",
         }
+        component_rows = []
         if schema_version == "1.3.0":
             fg_row["storage_layout"] = "native_tight_rect_v1"
         centring_rows = []
@@ -199,6 +206,12 @@ def _build_synthetic_v13_dataset(
             "final_image_sha256": sha(fg_path),
             "qc_status": "PASS", "disposition": "PASS", "active_membership": True,
         }
+        ids = [f"{iid}__comp_{i:03d}" for i in range(1, 4)]
+        fg_row.update(connected_component_count=3, reference_component_id=ids[0],
+                      secondary_component_ids=ids[1:], accepted_component_ids=ids,
+                      largest_component_area_px=64, largest_component_fraction=64 / fg_px)
+        component_rows = [[iid, cid, area, True, "", "PASS_C0_RAW_MASK_ALL_COMPONENTS"]
+                          for cid, area in zip(ids, (64, 1, 1))]
         split_rows = [[iid, wnid, fg_rel]]
 
     pq.write_table(pa.Table.from_pylist([fg_row], schema=schemas["metadata"]),
@@ -208,6 +221,7 @@ def _build_synthetic_v13_dataset(
         "preprocessing_version": pv,
         "component_filtering_strategy": filtering_strategy,
         "boundary_expansion_strategy": "D_adapt",
+        "run_id": "run_smoke_test",
     }
     if schema_version == "1.3.0":
         repro_payload["storage_layout"] = "native_tight_rect_v1"
@@ -231,7 +245,18 @@ def _build_synthetic_v13_dataset(
             w.writerows(rows)
     for name, hdr in (("FAILED_INSTANCES.csv", ["id", "reason"]), ("EXCLUDED_IMAGES.csv", ["id", "reason"])):
         with (fg / "reports" / name).open("w", encoding="utf-8", newline="") as f:
-            csv.writer(f).writerow(hdr)
+            writer = csv.writer(f)
+            writer.writerow(hdr)
+            if name == "FAILED_INSTANCES.csv" and all_empty:
+                writer.writerow([iid, "EMPTY_MASK"])
+    with (fg / "components/metadata/components.csv").open("w", encoding="utf8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["instance", "id", "area", "keep", "score", "reason"])
+        writer.writerows(component_rows)
+    with (fg / "reports/SOURCE_DATASET_STATISTICS.csv").open("w", encoding="utf8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["id", "split", "wnid", "valid_boxes", "invalid_or_mismatch", "exclusion"])
+        writer.writerow([sid, "validation", wnid, 1, 0, ""])
 
     cfg_path = root / "cfg_v13.yaml"
     cfg_path.write_text(
@@ -369,6 +394,10 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
                 {"qc_flags": ["SIMILARITY_UNCERTAIN"]},
                 {"component_filtered_mask_area_px": int(row["raw_mask_area_px"]) - 1},
                 {"component_filtering_strategy": "C2"},
+                {"expanded_mask_area_px": 1},
+                {"boundary_expansion_radius_px": 99},
+                {"additional_retained_px": -1},
+                {"accepted_component_ids": []},
             ):
                 bad_c0_row = {**row, **bad_patch}
                 pq.write_table(pa.Table.from_pylist([bad_c0_row], schema=tbl.schema), fg_pq)
@@ -392,6 +421,14 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
             sq_report = verify_constructed_datasets(config_path=cfg_path, dataset_root=root, smoke=True, full_pixel_check=True)
             self.assertFalse(sq_report["passed"])
             self.assertTrue(any("1.3.0" in e for e in sq_report["errors"]))
+
+            for bad_patch in ({"class_id": 999999}, {"class_name": "wrong"}, {"box_idx": 99},
+                              {"xml_ordinal": 99}, {"corrected_bbox_xyxy": [0, 0, 1, 1]},
+                              {"original_bbox_xyxy": [0, 0, 1, 1]}):
+                pq.write_table(pa.Table.from_pylist([{**row, **bad_patch}], schema=tbl.schema), fg_pq)
+                result = verify_constructed_datasets(config_path=cfg_path, dataset_root=root, smoke=True, full_pixel_check=True)
+                self.assertFalse(result["passed"])
+                self.assertGreater(result["integrity_checks"]["annotation_identity_errors"], 0)
 
         # 2) Historical schema 1.3.0 C2 ("1.2") AND schema 1.2.0 C2 ("1.2") backward compatibility
         for sv_hist, name_hist in (("1.3.0", "smoke-v1.3"), ("1.2.0", "smoke-v1.2")):
@@ -425,6 +462,96 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
             bad_split = verify_constructed_datasets(config_path=cfg_path, dataset_root=root, smoke=True, full_pixel_check=True)
             self.assertFalse(bad_split["passed"])
             self.assertTrue(any("Split reconciliation" in e for e in bad_split["errors"]))
+
+    def test_production_empty_accounting_and_method_binding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "dataset"
+            cfg = _build_synthetic_v13_dataset(root, all_empty=True)
+            cfg.write_text(cfg.read_text() + "devkit: test\n", encoding="utf8")
+            analysis = Path(tmp) / "analysis"
+            analysis.mkdir()
+            sid = "ILSVRC2012_val_00000001"
+            iid = sid + "__box_00"
+            for kind, column, value in (("sources", "source_image_id", sid), ("boxes", "instance_id", iid)):
+                table = pa.table({column: [value]})
+                pq.write_table(table, analysis / f"val_eligible_{kind}.parquet")
+                pq.write_table(table.slice(0, 0), analysis / f"train_eligible_{kind}.parquet")
+            with patch.multiple(_MOD, EXPECTED_TRAIN_SOURCES=0, EXPECTED_TRAIN_BOXES=0,
+                                EXPECTED_VAL_SOURCES=1, EXPECTED_VAL_BOXES=1,
+                                EXPECTED_TOTAL_SOURCES=1, EXPECTED_TOTAL_BOXES=1), \
+                    patch.object(_MOD, "official_class_mapping", return_value=({"n01440764": [0, "tench"]}, ["n01440764"])), \
+                    patch.object(_MOD, "_production_provenance", return_value=(None, None)):
+                report = verify_constructed_datasets(config_path=cfg, dataset_root=root, smoke=False, full_pixel_check=True, analysis_dir=analysis)
+                self.assertTrue(report["passed"], report["errors"])
+                self.assertEqual(report["empty_or_rejected_foreground_instances"], 1)
+                self.assertEqual(report["failed_instances"], 0)
+                failed_csv = root / "ImageNet-Instance-Foreground/reports/FAILED_INSTANCES.csv"
+                failed_csv.write_text("id,reason\n", encoding="utf8")
+                report = verify_constructed_datasets(config_path=cfg, dataset_root=root, smoke=False, full_pixel_check=True, analysis_dir=analysis)
+                self.assertFalse(report["passed"])
+                self.assertTrue(any("Failed/rejected" in error for error in report["errors"]))
+
+                # Production config must reject historical C2 despite valid native artifacts.
+                legacy = Path(tmp) / "legacy"
+                legacy_cfg = _build_synthetic_v13_dataset(legacy, filtering_strategy="C2")
+                legacy_cfg.write_text(cfg.read_text(), encoding="utf8")
+                report = verify_constructed_datasets(config_path=legacy_cfg, dataset_root=legacy, smoke=False, full_pixel_check=True, analysis_dir=analysis)
+                self.assertFalse(report["passed"])
+                self.assertTrue(any("methodology" in error.lower() for error in report["errors"]))
+
+    def test_mixed_success_and_empty_production_accounting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "dataset"
+            cfg = _build_synthetic_v13_dataset(root)
+            cfg.write_text(cfg.read_text() + "devkit: test\n", encoding="utf8")
+            bbox = root / "ImageNet-BBox"
+            fg = root / "ImageNet-Instance-Foreground"
+            sid, wnid = "ILSVRC2012_val_00000001", "n01440764"
+            xml = bbox / f"annotations/validation/{sid}.xml"
+            obj = f"<object><name>{wnid}</name><bndbox><xmin>1</xmin><ymin>1</ymin><xmax>3</xmax><ymax>3</ymax></bndbox></object>"
+            xml.write_text(xml.read_text().replace("</annotation>", obj + "</annotation>"), encoding="utf8")
+            xml_sha = sha(xml)
+            source_path = bbox / "metadata/source_manifest.parquet"
+            source_table = pq.read_table(source_path)
+            source_row = source_table.to_pylist()[0]
+            pq.write_table(pa.Table.from_pylist([{**source_row, "xml_sha": xml_sha}], schema=source_table.schema), source_path)
+            box_path = bbox / "metadata/bounding_box_manifest.parquet"
+            box_table = pq.read_table(box_path)
+            first_box = box_table.to_pylist()[0]
+            empty_id = f"{sid}__box_01"
+            xy = [1, 1, 3, 3]
+            second_box = {**first_box, "instance_id": empty_id, "idx": 1, "ordinal": 1, "raw": xy, "xy": xy}
+            pq.write_table(pa.Table.from_pylist([first_box, second_box], schema=box_table.schema), box_path)
+            fg_path = fg / "annotations/metadata.parquet"
+            fg_table = pq.read_table(fg_path)
+            first = {**fg_table.to_pylist()[0], "source_xml_sha256": xml_sha, "num_target_boxes_in_image": 2}
+            second = {**first, **dict.fromkeys(_MOD._NULL_EMPTY_FIELDS_V13), "mask_packed": None,
+                      "instance_id": empty_id, "xml_ordinal": 1, "box_idx": 1,
+                      "original_bbox_xyxy": xy, "corrected_bbox_xyxy": xy,
+                      "raw_mask_area_px": 0, "component_filtered_mask_area_px": 0, "expanded_mask_area_px": 0,
+                      "foreground_pixel_count": 0, "background_pixel_count": 0, "largest_component_area_px": 0,
+                      "largest_component_fraction": 0.0, "connected_component_count": 0, "reference_component_id": None,
+                      "accepted_component_ids": [], "secondary_component_ids": [], "qc_status": "REJECTED",
+                      "qc_flags": ["EMPTY_MASK"], "disposition": "REJECTED", "active_membership": False,
+                      "extraction_failure_reason": "EMPTY_MASK"}
+            pq.write_table(pa.Table.from_pylist([first, second], schema=fg_table.schema), fg_path)
+            (fg / "reports/FAILED_INSTANCES.csv").write_text(f"id,reason\n{empty_id},EMPTY_MASK\n", encoding="utf8")
+            (fg / "reports/SOURCE_DATASET_STATISTICS.csv").write_text(
+                f"id,split,wnid,valid_boxes,invalid_or_mismatch,exclusion\n{sid},validation,{wnid},2,0,\n", encoding="utf8")
+            analysis = Path(tmp) / "analysis"
+            analysis.mkdir()
+            for kind, column, values in (("sources", "source_image_id", [sid]), ("boxes", "instance_id", [first_box["instance_id"], empty_id])):
+                table = pa.table({column: values})
+                pq.write_table(table, analysis / f"val_eligible_{kind}.parquet")
+                pq.write_table(table.slice(0, 0), analysis / f"train_eligible_{kind}.parquet")
+            with patch.multiple(_MOD, EXPECTED_TRAIN_SOURCES=0, EXPECTED_TRAIN_BOXES=0,
+                                EXPECTED_VAL_SOURCES=1, EXPECTED_VAL_BOXES=2,
+                                EXPECTED_TOTAL_SOURCES=1, EXPECTED_TOTAL_BOXES=2), \
+                    patch.object(_MOD, "official_class_mapping", return_value=({wnid: [0, "tench"]}, [wnid])), \
+                    patch.object(_MOD, "_production_provenance", return_value=(None, None)):
+                result = verify_constructed_datasets(config_path=cfg, dataset_root=root, smoke=False, full_pixel_check=True, analysis_dir=analysis)
+            self.assertTrue(result["passed"], result["errors"])
+            self.assertEqual((result["successful_nonempty_foreground_instances"], result["empty_or_rejected_foreground_instances"], result["failed_instances"]), (1, 1, 0))
 
 
 

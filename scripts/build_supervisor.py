@@ -38,6 +38,9 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+from completion import CONSTRUCTION_RECEIPT, SIGNATURE_KEYS, read_construction
 
 DEFAULT_CONFIG = Path("D:/osr_c0_v13.yaml")
 DEFAULT_ROOT = Path("D:/OSR-Datasets-v1.3-c0")
@@ -109,37 +112,7 @@ EXPECTED_WEIGHT_HASHES = {
     "sam2.1_hq_hiera_large.pt": "03b8be4b4f282c3d7365715a033918d9ac67cbc597660ccc274448aa1c8cdb05",
     "vit_giant_patch14_dinov2.safetensors": "949077749c7a414f3443a007cf021d085bc11deb0b08959a6e32e170b1e8e359",
 }
-PROVENANCE_SIGNATURE_KEYS = (
-    "smoke",
-    "schema_version",
-    "preprocessing_version",
-    "component_filtering_strategy",
-    "boundary_expansion_strategy",
-    "feature_extractor_architecture",
-    "feature_extractor_checkpoint",
-    "similarity_threshold",
-    "methodology",
-    "methodology_sha256",
-    "parquet_compression",
-    "inventory_sha256",
-    "schema_sha256",
-    "config_sha256",
-    "source",
-    "hq_revision",
-    "weights",
-    "python",
-    "gpu",
-    "cuda",
-    "packages",
-    "master_seed",
-    "rng",
-    "derived_seeds",
-    "seed_v1",
-    "determinism",
-    "decoder",
-    "peer_gt",
-    "root",
-)
+PROVENANCE_SIGNATURE_KEYS = SIGNATURE_KEYS
 
 STORAGE_RECOVERABLE_BLOCKERS = {"drive_inaccessible", "insufficient_disk_space"}
 
@@ -1140,31 +1113,48 @@ def _has_active_part_files(root: Path) -> bool:
     return False
 
 
-def _is_build_complete_on_disk(root: Path) -> tuple[bool, dict]:
-    fg_reports = root / "ImageNet-Instance-Foreground" / "reports"
-    repro_path = fg_reports / "REPRODUCIBILITY_MANIFEST.json"
-    integrity_path = fg_reports / "DATASET_INTEGRITY_REPORT.md"
-    if not repro_path.is_file() or not integrity_path.is_file():
-        return False, {}
-    repro = _read_json_safe(repro_path, {})
-    if not isinstance(repro, dict) or repro.get("smoke") is not False:
-        return False, {}
-    counts = repro.get("counts") or {}
-    if int(counts.get("failed", 0) or 0) != 0:
-        return False, {}
-    try:
-        first_line = ""
-        for ln in integrity_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if ln.strip():
-                first_line = ln.strip()
-                break
-        if not first_line.startswith("# Production — checks passed"):
-            return False, {}
-    except OSError:
-        return False, {}
+def _is_build_complete_on_disk(root: Path, expected_signature=None, *, deep=True) -> tuple[bool, dict]:
     if is_lock_held(root / WRITER_LOCK_NAME):
         return False, {}
+    try:
+        _, repro = read_construction(root, expected_signature, deep=deep)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, {}
+    if repro.get("counts", {}).get("failed", 0) != 0 or is_lock_held(root / WRITER_LOCK_NAME):
+        return False, {}
     return True, repro
+
+
+def _verification_current(root, report_path, run_id):
+    report = _read_json_safe(report_path, {})
+    try:
+        return (isinstance(report, dict) and report.get("passed") is True
+                and report.get("smoke") is False and report.get("run_id") == run_id
+                and report.get("status") == "PRODUCTION_COMPLETE_AND_VERIFIED"
+                and report.get("integrity_checks", {}).get("mode") == "full"
+                and report.get("construction_receipt_sha256") == _sha256_file(root / CONSTRUCTION_RECEIPT)
+                and report.get("verifier_sha256") == _sha256_file(REPO_ROOT / "scripts/verify_constructed_datasets.py"))
+    except OSError:
+        return False
+
+
+def _geometry_completion(root, analysis_output, run_id):
+    return {
+        "run_id": run_id,
+        "construction_receipt_sha256": _sha256_file(root / CONSTRUCTION_RECEIPT),
+        "verification_sha256": _sha256_file(analysis_output / "post_build_verification.json"),
+        "geometry_sha256": _sha256_file(analysis_output / "geometry_analysis_summary.json"),
+        "geometry_script_sha256": _sha256_file(REPO_ROOT / "scripts/analyze_geometry.py"),
+    }
+
+
+def _post_completion_current(root, analysis_output, run_id):
+    if not _verification_current(root, analysis_output / "post_build_verification.json", run_id):
+        return False
+    try:
+        return _read_json_safe(analysis_output / "post_build_complete.json", {}) == _geometry_completion(root, analysis_output, run_id)
+    except OSError:
+        return False
 
 
 def _latest_child_logs(logs_dir: Path) -> tuple[Path | None, Path | None]:
@@ -1572,7 +1562,7 @@ class BuildSupervisor:
             prev_out = (self.state.get("paths") or {}).get("build_log_out")
             out_p = Path(prev_out) if prev_out else None
         markers = _parse_build_stdout_markers(out_p)
-        complete_on_disk, repro = _is_build_complete_on_disk(self.root)
+        complete_on_disk, repro = _is_build_complete_on_disk(self.root, self._expected_sig, deep=False)
 
         if phase is None:
             phase, _, _ = _infer_phase_and_exemption(
@@ -2220,6 +2210,12 @@ class BuildSupervisor:
 
         post = dict(self.state.get("post_extraction") or {})
         verify_json_path = self.analysis_output / "post_build_verification.json"
+        # The entry points validate the full artifact snapshot before invoking
+        # this pipeline; repeat the full check after geometry publication.
+        complete, repro = _is_build_complete_on_disk(self.root, self._expected_sig, deep=False)
+        if not complete:
+            return False
+        run_id = repro["run_id"]
         post.setdefault("verify_status", "not_started")
         post["verify_output_json"] = str(verify_json_path)
         post.setdefault("geometry_analysis_status", "not_started")
@@ -2252,7 +2248,11 @@ class BuildSupervisor:
             return True
 
         # 1. Full constructed dataset verification
-        if post.get("verify_status") != "complete":
+        verify_current = _verification_current(self.root, verify_json_path, run_id)
+        if not verify_current:
+            (self.analysis_output / "post_build_complete.json").unlink(missing_ok=True)
+            verify_json_path.unlink(missing_ok=True)
+            post["geometry_analysis_status"] = "not_started"
             self._log("info", "Post-extraction step 1/2: running verify_constructed_datasets.py --full-pixel-check")
             post["verify_status"] = "running"
             _save_post(last_error=None)
@@ -2271,7 +2271,7 @@ class BuildSupervisor:
                 str(verify_json_path),
             ]
             outcome, rc_v, tail_v = self._run_interruptible_command(
-                cmd_verify, log_path=verify_log, timeout=28800.0
+                cmd_verify, log_path=verify_log, timeout=86400.0
             )
             if outcome == "stopped":
                 post["verify_status"] = "paused"
@@ -2285,8 +2285,7 @@ class BuildSupervisor:
                     "post_build_verify_failed",
                     f"verify_constructed_datasets.py failed (outcome={outcome}, rc={rc_v}): {tail_v}",
                 )
-            v_report = _read_json_safe(verify_json_path, {})
-            if not isinstance(v_report, dict) or v_report.get("passed") is not True:
+            if not _verification_current(self.root, verify_json_path, run_id):
                 post["verify_status"] = "failed"
                 return _fail_post(
                     "post_build_verify_failed",
@@ -2294,6 +2293,8 @@ class BuildSupervisor:
                 )
             post["verify_status"] = "complete"
             _save_post(last_error=None)
+        else:
+            post["verify_status"] = "complete"
 
         if self._is_stop_or_shutdown_pending():
             if not self._check_user_stop_intent():
@@ -2301,7 +2302,8 @@ class BuildSupervisor:
             return False
 
         # 2. Descriptive geometry analysis (final_buckets_fitted=false, class_noise_atlases_published=false)
-        if post.get("geometry_analysis_status") != "complete":
+        if not _post_completion_current(self.root, self.analysis_output, run_id):
+            (self.analysis_output / "geometry_analysis_summary.json").unlink(missing_ok=True)
             self._log("info", "Post-extraction step 2/2: running analyze_geometry.py --reuse-cached-parquet")
             post["geometry_analysis_status"] = "running"
             _save_post(last_error=None)
@@ -2352,8 +2354,13 @@ class BuildSupervisor:
                     "post_build_geometry_failed",
                     f"geometry_analysis_summary.json missing or unexpected final_buckets_fitted / class_noise_atlases_published at {summary_path}",
                 )
+            if not _is_build_complete_on_disk(self.root, self._expected_sig)[0] or not _verification_current(self.root, verify_json_path, run_id):
+                return _fail_post("post_build_verify_failed", "Construction or verification evidence changed during geometry analysis")
+            _save_json_atomic(self.analysis_output / "post_build_complete.json", _geometry_completion(self.root, self.analysis_output, run_id))
             post["geometry_analysis_status"] = "complete"
             _save_post(last_error=None)
+        else:
+            post["geometry_analysis_status"] = "complete"
 
         self.state["post_extraction"] = post
         self._persist_all(
@@ -2367,6 +2374,8 @@ class BuildSupervisor:
             refresh_task=True,
         )
         self._log("info", "All post-extraction verification and geometry analysis gates PASSED")
+        if self.use_scheduler:
+            set_scheduled_task_enabled(self.task_name, False)
         return True
 
     def _run_readiness_preflight(self) -> tuple[bool, str | None, bool]:
@@ -2539,7 +2548,7 @@ class BuildSupervisor:
                     self._log("info", "User stop marker detected; staying USER_PAUSED")
                     return 0
 
-                complete_on_disk, _ = _is_build_complete_on_disk(self.root)
+                complete_on_disk, _ = _is_build_complete_on_disk(self.root, self._expected_sig)
                 if complete_on_disk:
                     self._log("info", "Production extraction complete on disk; checking post-extraction pipeline")
                     ok = self.run_post_extraction_pipeline()
@@ -2777,7 +2786,7 @@ class BuildSupervisor:
                     self._log("info", "Supervisor shutdown requested after child exit")
                     return 0
 
-                complete_on_disk, _ = _is_build_complete_on_disk(self.root)
+                complete_on_disk, _ = _is_build_complete_on_disk(self.root, self._expected_sig)
                 if complete_on_disk:
                     self._log("info", "build.py completed production extraction; starting post-extraction verification")
                     ok = self.run_post_extraction_pipeline()
@@ -2951,7 +2960,7 @@ def collect_live_status(
     resolved_root = _resolve_root_from_config(config_path, root)
     cfg = _load_yaml_safe(config_path)
     totals = _load_expected_totals(cfg, audit_summary_path)
-    _, expected_run_id = _derive_expected_signature_and_run_id(cfg, config_path, resolved_root)
+    expected_signature, expected_run_id = _derive_expected_signature_and_run_id(cfg, config_path, resolved_root)
 
     state_path = resolved_root / SUPERVISOR_STATE_NAME
     progress_path = resolved_root / BUILD_PROGRESS_NAME
@@ -2972,7 +2981,7 @@ def collect_live_status(
     out_log_str = (state.get("paths") or {}).get("build_log_out")
     out_log_p = Path(out_log_str) if out_log_str else _latest_child_logs(resolved_root / "logs")[0]
     markers = _parse_build_stdout_markers(out_log_p)
-    complete_on_disk, repro = _is_build_complete_on_disk(resolved_root)
+    complete_on_disk, repro = _is_build_complete_on_disk(resolved_root, expected_signature)
 
     sup_lock_held = is_lock_held(supervisor_lock_path)
     writer_lock_held = is_lock_held(writer_lock_path)
@@ -3028,10 +3037,7 @@ def collect_live_status(
     if stop_requested or external_stop:
         effective_status = STATE_USER_PAUSED
     elif complete_on_disk:
-        if raw_sup_status == STATE_COMPLETE or (
-            post.get("verify_status") in ("complete", "skipped")
-            and post.get("geometry_analysis_status") in ("complete", "skipped")
-        ):
+        if _post_completion_current(resolved_root, Path(analysis_output), repro.get("run_id")):
             effective_status = STATE_COMPLETE
         elif raw_sup_status == STATE_BLOCKED:
             effective_status = STATE_BLOCKED
@@ -3553,6 +3559,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.skip_post_build:
+        parser.error("Production completion requires full post-build verification")
 
     if args.action == "status":
         st = collect_live_status(
@@ -3605,7 +3613,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             if sup._check_user_stop_intent():
                 return 0
-            complete, _ = _is_build_complete_on_disk(sup.root)
+            complete, _ = _is_build_complete_on_disk(sup.root, sup._expected_sig)
             if not complete:
                 sup._log("error", "Production build is not complete on disk; refusing post-check")
                 return 1

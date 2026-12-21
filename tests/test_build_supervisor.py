@@ -170,6 +170,7 @@ def main():
                 fg_ann = root / "ImageNet-Instance-Foreground" / "annotations"
                 fg_ann.mkdir(parents=True, exist_ok=True)
                 (fg_ann / "metadata.parquet").write_bytes(b"stub")
+                (root / "construction_complete.json").write_text("stub construction receipt", encoding="utf8")
         finally:
             conn.close()
     finally:
@@ -182,6 +183,7 @@ if __name__ == "__main__":
 
 
 _STUB_POST_SCRIPT = r"""
+import hashlib
 import json
 import os
 import sys
@@ -194,7 +196,13 @@ def main():
         out = Path(cfg["verify_out"])
         out.parent.mkdir(parents=True, exist_ok=True)
         if cfg.get("verify_write", True):
-            out.write_text(json.dumps({"passed": cfg.get("verify_passed", True)}), encoding="utf-8")
+            root = Path(cfg["root"])
+            repro = json.loads((root / "ImageNet-Instance-Foreground/reports/REPRODUCIBILITY_MANIFEST.json").read_text(encoding="utf8"))
+            out.write_text(json.dumps({"passed": cfg.get("verify_passed", True), "smoke": False,
+                "status": "PRODUCTION_COMPLETE_AND_VERIFIED", "run_id": repro["run_id"],
+                "integrity_checks": {"mode": "full"},
+                "construction_receipt_sha256": hashlib.sha256((root / "construction_complete.json").read_bytes()).hexdigest(),
+                "verifier_sha256": hashlib.sha256(Path(cfg["verifier"]).read_bytes()).hexdigest()}), encoding="utf-8")
         return int(cfg.get("verify_rc", 0))
     if mode == "geometry":
         out_dir = Path(cfg["geom_dir"])
@@ -587,6 +595,17 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         self._orig_query_task = build_supervisor.query_scheduled_task
         self._orig_set_task = build_supervisor.set_scheduled_task_enabled
         self._orig_start_task = build_supervisor.start_scheduled_task
+        self._orig_complete = build_supervisor._is_build_complete_on_disk
+
+        # This lifecycle suite simulates child processes. Receipt correctness is
+        # independently tested against real temporary files in test_completion.
+        def stub_complete(root, expected_signature=None, *, deep=True):
+            receipt = root / "construction_complete.json"
+            repro_path = root / "ImageNet-Instance-Foreground/reports/REPRODUCIBILITY_MANIFEST.json"
+            if receipt.is_file() and repro_path.is_file() and not build_supervisor.is_lock_held(root / "writer.lock"):
+                return True, json.loads(repro_path.read_text(encoding="utf8"))
+            return False, {}
+        build_supervisor._is_build_complete_on_disk = stub_complete
 
         build_supervisor.BACKOFF_STEPS_SECONDS = (0.05, 0.05, 0.05, 0.05, 0.05)
 
@@ -622,6 +641,7 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         build_supervisor.query_scheduled_task = self._orig_query_task
         build_supervisor.set_scheduled_task_enabled = self._orig_set_task
         build_supervisor.start_scheduled_task = self._orig_start_task
+        build_supervisor._is_build_complete_on_disk = self._orig_complete
         os.environ.pop("OSR_TEST_SCENARIO_JSON", None)
         os.environ.pop("OSR_TEST_POST_JSON", None)
 
@@ -632,11 +652,10 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         os.environ["OSR_TEST_SCENARIO_JSON"] = str(self.scenario_path)
         self.post_cfg_path.write_text(
             json.dumps(
-                post_cfg
-                or {
+                {**(post_cfg or {
                     "verify_out": str(self.analysis_dir / "post_build_verification.json"),
                     "geom_dir": str(self.analysis_dir),
-                }
+                }), "root": str(self.root), "verifier": str(build_supervisor.REPO_ROOT / "scripts/verify_constructed_datasets.py")}
             ),
             encoding="utf-8",
         )
@@ -1163,7 +1182,9 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
 
         # Tampered final_buckets_fitted: true must fail closed into BLOCKED + disable task + exit 2
         self.task_enabled = True
-        (self.root / "supervisor_state.json").unlink()
+        # Keep prior COMPLETE statuses; invalidating the durable receipt must
+        # nevertheless force geometry to run again.
+        (self.analysis_dir / "post_build_complete.json").unlink()
         self._install_stub_popen(
             [],
             post_cfg={
@@ -1183,6 +1204,7 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         # Failed verify_constructed_datasets.py must also block and disable task
         self.task_enabled = True
         (self.root / "supervisor_state.json").unlink()
+        (self.analysis_dir / "post_build_verification.json").unlink()
         self._install_stub_popen(
             [],
             post_cfg={

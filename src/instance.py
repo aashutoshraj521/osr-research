@@ -265,6 +265,7 @@ def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = No
             raise ValueError("C0 requires component_filtered_mask_area_px == raw_mask_area_px")
         if "SIMILARITY_UNCERTAIN" in (m.get("qc_flags") or []):
             raise ValueError("C0 forbids SIMILARITY_UNCERTAIN QC flag")
+        validate_c0_metadata(m, rec["parts"])
     elif strategy == "C2":
         if m.get("preprocessing_version") != "1.2":
             raise ValueError(f"C2 requires preprocessing_version='1.2', got {m.get('preprocessing_version')!r}")
@@ -282,6 +283,39 @@ def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = No
         missing = [f.name for f in target_schema if row.get(f.name) is None and not f.nullable]
         raise ValueError(f"Missing required field(s): {missing}")
     pa.Table.from_pylist([row], schema=target_schema).validate(full=True)
+
+
+def validate_c0_metadata(m, parts):
+    """Validate retained-component and boundary accounting without storing raw masks."""
+    raw = int(m["raw_mask_area_px"])
+    filtered = int(m["component_filtered_mask_area_px"])
+    expanded = int(m["expanded_mask_area_px"])
+    radius = int(raw >= 4096) + int(raw >= 32768)
+    if not (
+        0 <= raw == filtered <= expanded <= int(m["orig_width"]) * int(m["orig_height"])
+        and expanded == int(m["foreground_pixel_count"])
+        and int(m["boundary_expansion_radius_px"]) == radius
+        and int(m["additional_retained_px"]) == expanded - raw
+        and (radius != 0 or expanded == raw)
+        and 0 <= int(m["pixels_extending_outside_bbox"]) <= expanded
+    ):
+        raise ValueError("C0 area/dilation accounting mismatch")
+    ids = [part["id"] for part in parts]
+    expected_ids = [f"{m['instance_id']}__comp_{i:03d}" for i in range(1, len(parts) + 1)]
+    areas = [int(part["area"]) for part in parts]
+    if not (
+        ids == expected_ids == list(m["accepted_component_ids"])
+        and len(parts) == int(m["connected_component_count"])
+        and (ids[0] if ids else None) == m["reference_component_id"]
+        and ids[1:] == list(m["secondary_component_ids"])
+        and sum(areas) == raw
+        and all(area > 0 for area in areas)
+        and int(m["largest_component_area_px"]) == (areas[0] if areas else 0)
+        and np.isclose(float(m["largest_component_fraction"]), (areas[0] / raw if areas else 0), rtol=1e-6, atol=1e-8)
+        and all(part["keep"] is True and part["score"] is None
+                and part["reason"] == "PASS_C0_RAW_MASK_ALL_COMPONENTS" for part in parts)
+    ):
+        raise ValueError("C0 component retention metadata mismatch")
 
 
 def extract(

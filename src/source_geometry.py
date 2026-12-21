@@ -27,6 +27,8 @@ def decode(data):
 
 def project(box, size, xml_size, orientation):
     width, height = size
+    if box[2] <= box[0] or box[3] <= box[1]:
+        raise ValueError("NONPOSITIVE_BOX")
     if orientation not in range(1, 9) or (
         orientation >= 5 and width != height and xml_size == (height, width)
     ):

@@ -19,7 +19,9 @@ import csv
 import hashlib
 import json
 import os
+import tarfile
 from collections import Counter
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ import torch  # noqa: F401 — import torch before numpy/pyarrow on Windows (pre
 import numpy as np
 import pyarrow.parquet as pq
 import yaml
+from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 import sys
@@ -35,7 +38,11 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from storage import decode, load_instance_rgb_and_mask  # noqa: E402
+from storage import (decode, inventory, load_instance_rgb_and_mask, load_schema,
+                     official_class_mapping, parse, source_sha, tar_images)  # noqa: E402
+from instance import validate_c0_metadata  # noqa: E402
+from completion import (CONSTRUCTION_RECEIPT, atomic_json, digest_file, read_construction)  # noqa: E402
+from vision import HASH, SAM  # noqa: E402
 
 EXPECTED_TRAIN_SOURCES = 523_115
 EXPECTED_TRAIN_BOXES = 592_214
@@ -118,6 +125,77 @@ def _stream_parquet_column_set(path: Path, col_name: str, batch_size: int = 8192
     return out
 
 
+def _requested_method(cfg):
+    sv = str(cfg.get("schema_version", "1.2.0"))
+    pv = str(cfg.get("preprocessing_version", "1.3" if sv == "1.3.0" else "1.2"))
+    return sv, pv, str(cfg.get("component_filtering_strategy", "C0" if pv == "1.3" else "C2")), str(cfg.get("boundary_expansion_strategy", "D_adapt"))
+
+
+def _production_provenance(cfg, config_path, root, repro):
+    # Use the same expected run derivation as the independent supervisor. Its
+    # smoke proof binds the current source hashes, schema, config and weights.
+    from build_supervisor import (_derive_expected_signature_and_run_id,
+                                  _validate_c0_config, _validate_c0_smoke_proof_and_regression)
+    from readiness import preflight
+    from build import git
+
+    _validate_c0_config(cfg, root)
+    verified = preflight(cfg)
+    issues = _validate_c0_smoke_proof_and_regression(cfg, config_path, root)
+    if issues:
+        raise ValueError("; ".join(issues))
+    signature, run_id = _derive_expected_signature_and_run_id(cfg, config_path, root)
+    receipt, bound_repro = read_construction(root, signature, deep=False)
+    if bound_repro != repro or receipt["run_id"] != run_id:
+        raise ValueError("Production run identity mismatch")
+    if digest_file(root / "ImageNet-Instance-Foreground/annotations/metadata_schema.json") != repro["schema_sha256"]:
+        raise ValueError("Published metadata schema fingerprint mismatch")
+    if digest_file(Path(cfg["weights"]) / SAM) != HASH[SAM]:
+        raise ValueError("Checkpoint SHA-256 mismatch")
+    if git(Path(cfg["repo"]), "rev-parse", "HEAD") != repro["hq_revision"] or git(Path(cfg["repo"]), "status", "--porcelain", "-uno"):
+        raise ValueError("HQ source mismatch")
+    for name in ("meta.mat", "ILSVRC2012_validation_ground_truth.txt"):
+        if digest_file(Path(cfg["devkit"]) / name) != verified["sha256"][name]:
+            raise ValueError(f"Devkit mismatch: {name}")
+    return signature, digest_file(root / CONSTRUCTION_RECEIPT)
+
+
+def _box_identity(row):
+    return (row["source_image_id"], row["split"], row["wnid"], row["idx"], row["ordinal"],
+            tuple(row["raw"]), tuple(row["xy"]), row["corrected"], row["truncated"])
+
+
+def _component_groups(path):
+    with path.open("r", encoding="utf8", newline="") as stream:
+        for iid, rows in groupby(csv.DictReader(stream), key=lambda row: row["instance"]):
+            yield iid, [{"id": row["id"], "area": int(row["area"]), "keep": row["keep"] == "True",
+                         "score": None if row["score"] == "" else float(row["score"]),
+                         "reason": row["reason"]} for row in rows]
+
+
+def _canonical_copy_errors(cfg, src_info):
+    """Compare the copied source bytes with canonical archive members, without a new acquisition audit."""
+    errors = 0
+    for split in ("train", "validation"):
+        expected = {sid for sid, info in src_info.items() if info[0] == split}
+        seen_images, seen_xml = set(), set()
+        for member in tar_images(Path(cfg[f"{split}_archive"]), split):
+            if member.stem in expected:
+                if member.stem in seen_images or source_sha(member) != src_info[member.stem][4]:
+                    errors += 1
+                seen_images.add(member.stem)
+        with tarfile.open(cfg[f"{split}_xml"], "r:*") as archive:
+            for member in archive:
+                archive.members.clear()
+                sid = Path(member.name).stem
+                if member.isfile() and member.name.lower().endswith(".xml") and sid in expected:
+                    if sid in seen_xml or hashlib.sha256(archive.extractfile(member).read()).hexdigest() != src_info[sid][5]:
+                        errors += 1
+                    seen_xml.add(sid)
+        errors += len(expected - seen_images) + len(expected - seen_xml)
+    return errors
+
+
 def verify_constructed_datasets(
     *,
     config_path: Path | str = Path("D:/osr_v13.yaml"),
@@ -147,6 +225,8 @@ def verify_constructed_datasets(
     bbox_dir = root / "ImageNet-BBox"
     fg_dir = root / "ImageNet-Instance-Foreground"
     errors: list[str] = []
+    requested = _requested_method(cfg)
+    schemas, _ = load_schema(schema_version=requested[0])
 
     src_pq_path = bbox_dir / "metadata" / "source_manifest.parquet"
     box_pq_path = bbox_dir / "metadata" / "bounding_box_manifest.parquet"
@@ -159,7 +239,12 @@ def verify_constructed_datasets(
         fg_pq_path,
         fg_dir / "reports" / "REPRODUCIBILITY_MANIFEST.json",
         fg_dir / "reports" / "CENTRING_VERIFICATION.csv",
+        fg_dir / "reports" / "FAILED_INSTANCES.csv",
+        fg_dir / "splits" / "train.csv",
+        fg_dir / "splits" / "validation.csv",
     ]
+    if requested[2] == "C0":
+        required_files.append(fg_dir / "components/metadata/components.csv")
     for req in required_files:
         if not req.is_file():
             errors.append(f"Missing required artifact: {req}")
@@ -173,7 +258,19 @@ def verify_constructed_datasets(
             "errors": errors,
         }
 
+    if not smoke and requested != ("1.3.0", "1.3", "C0", "D_adapt"):
+        errors.append(f"Unsupported production verification methodology: {requested}")
     repro = json.loads((fg_dir / "reports" / "REPRODUCIBILITY_MANIFEST.json").read_text(encoding="utf-8"))
+    if _requested_method(repro) != requested:
+        errors.append("Reproducibility manifest methodology differs from requested configuration")
+    signature = receipt_sha = None
+    if not smoke:
+        try:
+            signature, receipt_sha = _production_provenance(cfg, cfg_path, root, repro)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            errors.append(f"Production provenance verification failed: {exc}")
+        if not full_pixel_check:
+            errors.append("Production verification requires full pixel checks")
     centring_rows = _read_csv_rows(fg_dir / "reports" / "CENTRING_VERIFICATION.csv")
     rect_csv_path = fg_dir / "reports" / "RECTANGULAR_CROP_VERIFICATION.csv"
     rect_rows = _read_csv_rows(rect_csv_path) if rect_csv_path.is_file() else None
@@ -183,6 +280,26 @@ def verify_constructed_datasets(
     split_train = _read_csv_rows(fg_dir / "splits" / "train.csv")
     split_val = _read_csv_rows(fg_dir / "splits" / "validation.csv")
 
+    classes = json.loads((bbox_dir / "metadata" / "class_mapping.json").read_text(encoding="utf8"))
+    canonical_labels = None
+    if not smoke:
+        try:
+            official_classes, canonical_labels = official_class_mapping(cfg["devkit"])
+            if classes != official_classes:
+                errors.append("Class mapping differs from official devkit")
+            classes = official_classes
+        except (ValueError, OSError, KeyError) as exc:
+            errors.append(f"Official class mapping unavailable: {exc}")
+    elif cfg.get("smoke_ids") and cfg.get("smoke_labels"):
+        official_classes, items = inventory(cfg, True)
+        if classes != official_classes:
+            errors.append("Smoke class mapping differs from pinned metadata")
+        classes = official_classes
+        canonical_labels = {item[0]: item[2] for item in items}
+    fg_mapping = fg_dir / "annotations" / "class_mapping.json"
+    if fg_mapping.exists() and json.loads(fg_mapping.read_text(encoding="utf8")) != classes:
+        errors.append("Foreground class mapping differs from source class mapping")
+
     # 1. Stream source_manifest.parquet
     # Keep compact tuple per source: (split, wnid, image_rel, xml_rel, sha, xml_sha)
     src_info: dict[str, tuple[str, str, str, str, str, str]] = {}
@@ -191,7 +308,16 @@ def verify_constructed_datasets(
     quarantined_sources = 0
     src_dup_ids = 0
     missing_src_files = 0
+    canonical_source_errors = 0
+    annotation_errors = 0
+    expected_box_info = {}
+    expected_source_dimensions = {}
+    repeated_prompts = set()
+    digest_splits = {}
+    crossing_digests = set()
     with pq.ParquetFile(src_pq_path) as pf_src:
+        if not pf_src.schema_arrow.equals(schemas["bbox_source_manifest"]):
+            errors.append("Source manifest Arrow schema mismatch")
         for batch in pf_src.iter_batches(
             batch_size=8192,
             columns=["source_image_id", "split", "wnid", "image", "xml", "sha", "xml_sha", "error"],
@@ -204,15 +330,53 @@ def verify_constructed_datasets(
                 sp = r["split"]
                 src_split_counts[sp] += 1
                 src_info[sid] = (sp, r["wnid"], r["image"], r["xml"], r["sha"], r["xml_sha"])
+                if digest_splits.setdefault(r["sha"], sp) != sp:
+                    crossing_digests.add(r["sha"])
                 if r.get("error"):
                     quarantined_sources += 1
-                if not (bbox_dir / r["image"]).is_file() or not (bbox_dir / r["xml"]).is_file():
+                img_path, xml_path = bbox_dir / r["image"], bbox_dir / r["xml"]
+                if not img_path.is_file() or not xml_path.is_file():
                     missing_src_files += 1
+                    continue
+                expected_wnid = r["wnid"]
+                if isinstance(canonical_labels, dict):
+                    expected_wnid = canonical_labels.get(sid)
+                elif canonical_labels is not None:
+                    if sp == "train":
+                        expected_wnid = sid.split("_")[0]
+                    elif sp == "validation" and sid.startswith("ILSVRC2012_val_") and sid[-8:].isdigit() and 1 <= int(sid[-8:]) <= len(canonical_labels):
+                        expected_wnid = canonical_labels[int(sid[-8:]) - 1]
+                    else:
+                        expected_wnid = None
+                if (expected_wnid != r["wnid"] or expected_wnid not in classes or sp not in ("train", "validation")
+                        or r["image"] != f"images/{sp}/{r['wnid']}/{sid}.JPEG"
+                        or r["xml"] != f"annotations/{sp}/{sid}.xml" or r.get("error")):
+                    canonical_source_errors += 1
+                try:
+                    xml_data = xml_path.read_bytes()
+                    if digest_file(img_path) != r["sha"] or hashlib.sha256(xml_data).hexdigest() != r["xml_sha"]:
+                        canonical_source_errors += 1
+                    with Image.open(img_path) as image:
+                        size, orientation = image.size, image.getexif().get(274, 1)
+                    boxes, _ = parse(xml_data, sid, r["wnid"], size, orientation)
+                    if not boxes:
+                        annotation_errors += 1
+                    expected_source_dimensions[sid] = (size, orientation, len(boxes))
+                    prompt_counts = Counter((tuple(box["raw"]), tuple(box["xy"])) for box in boxes)
+                    repeated_prompts.update((sid, *prompt) for prompt, count in prompt_counts.items() if count > 1)
+                    for box in boxes:
+                        expected_box_info[box["instance_id"]] = _box_identity(dict(box, split=sp))
+                except (ValueError, OSError, KeyError, SyntaxError):
+                    annotation_errors += 1
 
     if src_dup_ids:
         errors.append(f"Duplicate source_image_id ({src_dup_ids}) in ImageNet-BBox source_manifest.parquet")
     if missing_src_files:
         errors.append(f"{missing_src_files} source_manifest entries missing JPEG or XML files in ImageNet-BBox")
+    if not smoke and signature is not None:
+        canonical_source_errors += _canonical_copy_errors(cfg, src_info)
+    if canonical_source_errors or annotation_errors:
+        errors.append(f"Canonical source/annotation errors: source={canonical_source_errors}, annotation={annotation_errors}")
 
     # 2. Stream bounding_box_manifest.parquet
     box_ids: set[str] = set()
@@ -222,9 +386,10 @@ def verify_constructed_datasets(
     src_box_counts: Counter[str] = Counter()
     box_fk_mismatches = 0
     with pq.ParquetFile(box_pq_path) as pf_box:
+        if not pf_box.schema_arrow.equals(schemas["bbox_bounding_box_manifest"]):
+            errors.append("Bounding box manifest Arrow schema mismatch")
         for batch in pf_box.iter_batches(
             batch_size=8192,
-            columns=["instance_id", "source_image_id", "split", "wnid"],
         ):
             for r in batch.to_pylist():
                 box_total_rows += 1
@@ -238,11 +403,15 @@ def verify_constructed_datasets(
                 s_rec = src_info.get(sid)
                 if s_rec is None or s_rec[0] != r["split"] or s_rec[1] != r["wnid"]:
                     box_fk_mismatches += 1
+                if expected_box_info.get(iid) != _box_identity(r):
+                    box_fk_mismatches += 1
 
     if box_dup_ids:
         errors.append(f"Duplicate instance_id ({box_dup_ids}) in ImageNet-BBox bounding_box_manifest.parquet")
     if box_fk_mismatches:
         errors.append(f"{box_fk_mismatches} bounding_box_manifest FK/split/WNID mismatches")
+    if box_ids != set(expected_box_info):
+        errors.append("Bounding box IDs differ from independently parsed source annotations")
 
     # All-failed-instances source preservation check: every source in source_manifest must have >=1 box
     sources_without_boxes = [sid for sid in src_info if src_box_counts[sid] < 1]
@@ -269,17 +438,25 @@ def verify_constructed_datasets(
     duplicate_candidates = 0
     nonempty_count = 0
     empty_or_rejected = 0
-    failed_count = 0
+    empty_ids = set()
     v13_metadata_errors = 0
     c0_invariant_errors = 0
     empty_invariant_errors = 0
+    identity_errors = 0
+    method_errors = 0
+    disposition_errors = 0
+    repeated_masks = {}
 
     active_expected: dict[str, tuple[str, str, str]] = {}
     centring_expected: dict[str, tuple[str, int]] = {}
     rect_expected: dict[str, tuple[int, int, int, int, int]] = {}
     source_nonempty_counts: Counter[str] = Counter()
+    component_groups = _component_groups(fg_dir / "components/metadata/components.csv") if requested[2] == "C0" else iter(())
+    component_group = next(component_groups, None)
 
     with pq.ParquetFile(fg_pq_path) as pf_meta:
+        if not pf_meta.schema_arrow.equals(schemas["metadata"]):
+            errors.append("Foreground metadata Arrow schema mismatch")
         meta_schema_names = set(pf_meta.schema_arrow.names)
         has_storage_layout_col = "storage_layout" in meta_schema_names
         has_stored_dims_cols = "stored_height" in meta_schema_names and "stored_width" in meta_schema_names
@@ -313,6 +490,28 @@ def verify_constructed_datasets(
                 preprocessing_versions_seen.add(pv)
                 strat = str(r.get("component_filtering_strategy") or ("C0" if pv == "1.3" else "C2"))
                 filtering_strategies_seen.add(strat)
+                if ((sv, pv, strat, r.get("boundary_expansion_strategy")) != requested
+                        or (not smoke and (r.get("run_id") != repro.get("run_id")
+                                            or r.get("segmentation_checkpoint") != SAM
+                                            or r.get("segmentation_checkpoint_sha256") != HASH[SAM]
+                                            or r.get("segmentation_model") != "hq_sam2"))):
+                    method_errors += 1
+                b_expected = expected_box_info.get(iid)
+                class_info = classes.get(r["wnid"])
+                source_geometry = expected_source_dimensions.get(sid)
+                if b_expected is None or class_info is None or source_geometry is None:
+                    identity_errors += 1
+                else:
+                    size, orientation, box_count = source_geometry
+                    oriented_size = size[::-1] if orientation >= 5 else size
+                    observed = (sid, r["source_split"], r["wnid"], r["box_idx"], r["xml_ordinal"],
+                                tuple(r["original_bbox_xyxy"]), tuple(r["corrected_bbox_xyxy"]),
+                                r["bbox_dim_corrected"])
+                    if (observed != b_expected[:-1] or [r["class_id"], r["class_name"]] != class_info
+                            or r["num_target_boxes_in_image"] != box_count
+                            or (r["orig_width"], r["orig_height"]) != oriented_size
+                            or r["exif_orientation_corrected"] != (orientation != 1)):
+                        identity_errors += 1
                 if has_storage_layout_col:
                     storage_layouts_seen.add(str(r.get("storage_layout")))
 
@@ -334,6 +533,14 @@ def verify_constructed_datasets(
                         or "SIMILARITY_UNCERTAIN" in flags_list
                     ):
                         c0_invariant_errors += 1
+                    parts = []
+                    if component_group is not None and component_group[0] == iid:
+                        parts = component_group[1]
+                        component_group = next(component_groups, None)
+                    try:
+                        validate_c0_metadata(r, parts)
+                    except (ValueError, KeyError, TypeError):
+                        c0_invariant_errors += 1
                 elif pv == "1.2":
                     if r.get("component_filtering_strategy") not in (None, "C2"):
                         c0_invariant_errors += 1
@@ -346,9 +553,6 @@ def verify_constructed_datasets(
                     duplicate_candidates += 1
                 for flag in (r.get("qc_flags") or []):
                     qc_flag_counts[str(flag)] += 1
-                if r.get("extraction_failure_reason"):
-                    failed_count += 1
-
                 is_nonempty = bool(r.get("final_image_path")) and int(r.get("expanded_mask_area_px", 0)) > 0
                 if is_nonempty:
                     nonempty_count += 1
@@ -382,20 +586,33 @@ def verify_constructed_datasets(
                         centring_expected[iid] = (str(cs), fg_px)
 
                     is_active = bool(r.get("active_membership"))
+                    if r.get("extraction_failure_reason") is not None or disp not in ("PASS", "FLAGGED_FOR_REVIEW", "duplicate", "quarantine"):
+                        v13_metadata_errors += 1
+                    source_crosses = s_rec is not None and s_rec[4] in crossing_digests
+                    expected_disposition = "quarantine" if source_crosses else r.get("qc_status")
+                    prompt_key = (sid, tuple(r["original_bbox_xyxy"]), tuple(r["corrected_bbox_xyxy"]))
+                    if prompt_key in repeated_prompts:
+                        mask_key = (*prompt_key, tuple(r["crop_bbox_xyxy"]), r["mask_packed_sha256"])
+                        repeated_masks.setdefault(mask_key, []).append((int(r["box_idx"]), disp, expected_disposition))
+                    elif disp != expected_disposition:
+                        disposition_errors += 1
                     if disp in ("PASS", "FLAGGED_FOR_REVIEW"):
-                        if not is_active:
+                        if not is_active or r.get("qc_status") != disp:
                             v13_metadata_errors += 1
                         active_expected[iid] = (r["source_split"], r["wnid"], r["final_image_path"])
                     elif is_active:
                         v13_metadata_errors += 1
                 else:
                     empty_or_rejected += 1
+                    empty_ids.add(iid)
                     if (
                         disp != "REJECTED"
                         or str(r.get("qc_status")) != "REJECTED"
                         or bool(r.get("active_membership"))
                         or int(r.get("foreground_pixel_count", 0)) != 0
                         or int(r.get("background_pixel_count", 0)) != 0
+                        or int(r.get("expanded_mask_area_px", 0)) != 0
+                        or r.get("extraction_failure_reason") != "EMPTY_MASK"
                     ):
                         empty_invariant_errors += 1
                     if sv == "1.3.0":
@@ -405,6 +622,19 @@ def verify_constructed_datasets(
                             or any(r.get(k) is not None for k in _NULL_EMPTY_FIELDS_V13)
                         ):
                             empty_invariant_errors += 1
+
+    if component_group is not None:
+        c0_invariant_errors += 1
+    for rows in repeated_masks.values():
+        for pos, (_, actual, expected) in enumerate(sorted(rows)):
+            if actual != ("duplicate" if pos else expected):
+                disposition_errors += 1
+    if disposition_errors:
+        errors.append(f"{disposition_errors} duplicate/quarantine disposition mismatches")
+    if identity_errors:
+        errors.append(f"{identity_errors} foreground instance/class/annotation identity mismatches")
+    if method_errors:
+        errors.append(f"{method_errors} foreground rows differ from requested methodology/run/checkpoint")
 
     if fg_dup_ids:
         errors.append(f"Duplicate instance_id ({fg_dup_ids}) in ImageNet-Instance-Foreground metadata.parquet")
@@ -420,6 +650,12 @@ def verify_constructed_datasets(
 
     missing_in_fg = box_ids - fg_ids
     extra_in_fg = fg_ids - box_ids
+    failed_count = len(missing_in_fg)
+    expected_failed = {iid: "EMPTY_MASK" for iid in empty_ids}
+    expected_failed.update({iid: "missing result; see error_history" for iid in missing_in_fg})
+    observed_failed = {row.get("id"): row.get("reason") for row in failed_rows}
+    if len(observed_failed) != len(failed_rows) or observed_failed != expected_failed:
+        errors.append("Failed/rejected instance CSV differs from reconciled metadata and missing results")
     if missing_in_fg:
         errors.append(f"{len(missing_in_fg)} bounding boxes missing in foreground metadata")
     if extra_in_fg:
@@ -498,8 +734,8 @@ def verify_constructed_datasets(
             errors.append(
                 f"Box accounting mismatch: valid_boxes={box_total_rows} != extracted({nonempty_count}) + empty({empty_or_rejected}) + failed({failed_count})"
             )
-        if failed_count != 0 or len(failed_rows) != 0:
-            errors.append(f"Non-zero failed instances: metadata={failed_count}, FAILED_INSTANCES.csv={len(failed_rows)}")
+        if failed_count != 0:
+            errors.append(f"Non-zero missing extraction results: {failed_count}")
         if nonempty_count != active_train_cnt + active_val_cnt + dup_disp_cnt + quar_disp_cnt:
             errors.append(
                 f"Extracted disposition mismatch: extracted={nonempty_count} != "
@@ -524,14 +760,14 @@ def verify_constructed_datasets(
             aud_train_box = _stream_parquet_column_set(audited_files["train_boxes"], "instance_id")
             aud_val_box = _stream_parquet_column_set(audited_files["val_boxes"], "instance_id")
 
-            actual_all_src = set(src_info.keys())
-            aud_all_src = aud_train_src | aud_val_src
-            aud_all_box = aud_train_box | aud_val_box
-
-            missing_src_id = len(aud_all_src - actual_all_src)
-            extra_src_id = len(actual_all_src - aud_all_src)
-            missing_box_id = len(aud_all_box - box_ids)
-            extra_box_id = len(box_ids - aud_all_box)
+            actual_train_src = {sid for sid, info in src_info.items() if info[0] == "train"}
+            actual_val_src = {sid for sid, info in src_info.items() if info[0] == "validation"}
+            actual_train_box = {iid for iid, info in expected_box_info.items() if info[1] == "train"}
+            actual_val_box = {iid for iid, info in expected_box_info.items() if info[1] == "validation"}
+            missing_src_id = len(aud_train_src - actual_train_src) + len(aud_val_src - actual_val_src)
+            extra_src_id = len(actual_train_src - aud_train_src) + len(actual_val_src - aud_val_src)
+            missing_box_id = len(aud_train_box - actual_train_box) + len(aud_val_box - actual_val_box)
+            extra_box_id = len(actual_train_box - aud_train_box) + len(actual_val_box - aud_val_box)
             if missing_src_id or extra_src_id or missing_box_id or extra_box_id:
                 errors.append(
                     f"Audited eligible identity mismatch: missing_src={missing_src_id}, extra_src={extra_src_id}, "
@@ -545,7 +781,9 @@ def verify_constructed_datasets(
                 "missing_boxes": missing_box_id,
                 "extra_boxes": extra_box_id,
             }
-        elif source_stats_rows:
+        else:
+            errors.append("Independent audited eligible source and box manifests are required")
+        if source_stats_rows:
             stat_eligible = {r["id"]: int(r["valid_boxes"]) for r in source_stats_rows if not r.get("exclusion")}
             stat_excluded = {r["id"] for r in source_stats_rows if r.get("exclusion")}
             excl_csv_ids = {r["id"] for r in excluded_rows}
@@ -558,13 +796,13 @@ def verify_constructed_datasets(
                     f"SOURCE_DATASET_STATISTICS reconciliation mismatch: missing_src={missing_src_id}, "
                     f"extra_src={extra_src_id}, excluded_diff={excl_diff}, box_sum_diff={box_sum_diff}"
                 )
-            identity_reconciliation = {
-                "mode": "source_dataset_statistics_csv",
-                "missing_sources": missing_src_id,
-                "extra_sources": extra_src_id,
-                "excluded_diff": excl_diff,
-                "box_sum_diff": box_sum_diff,
-            }
+            if (len(stat_eligible) + len(stat_excluded) != len(source_stats_rows)
+                    or set(stat_eligible) & stat_excluded or len(excl_csv_ids) != len(excluded_rows)):
+                errors.append("Duplicate or overlapping source-statistics/exclusion IDs")
+            if any(stat_eligible.get(sid) != src_box_counts[sid] for sid in src_info):
+                errors.append("Source statistics per-source valid-box counts mismatch")
+        else:
+            errors.append("Production source statistics missing")
 
     # 7. Streaming bounded-memory pixel, source-relative RGB reconstruction, tight-bounds, and mask checks
     target_check_count = nonempty_count if (full_pixel_check or sample_check_limit is None) else min(nonempty_count, sample_check_limit)
@@ -583,12 +821,12 @@ def verify_constructed_datasets(
 
     with pq.ParquetFile(fg_pq_path) as pf_stream:
         for batch in pf_stream.iter_batches(batch_size=256):
-            if checked_instances >= target_check_count:
-                break
             for r in batch.to_pylist():
-                if checked_instances >= target_check_count:
-                    break
                 if not (r.get("final_image_path") and int(r.get("expanded_mask_area_px", 0)) > 0):
+                    if r.get("mask_packed") is not None or r.get("mask_encoding_version") != "packbits_v1" or r.get("mask_bit_order") != "big":
+                        integrity_errors += 1
+                    continue
+                if checked_instances >= target_check_count:
                     continue
 
                 checked_instances += 1
@@ -670,6 +908,13 @@ def verify_constructed_datasets(
                     fg_rect_rgb = rgb if sv == "1.3.0" else rgb[int(r["pad_top"]) : int(r["pad_top"]) + ch, int(r["pad_left"]) : int(r["pad_left"]) + cw]
                     if not np.array_equal(fg_rect_rgb[tight_mask], orig_crop[tight_mask]):
                         source_rgb_errors += 1
+                    if r.get("component_filtering_strategy") == "C0":
+                        x, y, u, v = r["corrected_bbox_xyxy"]
+                        x0, x1 = max(0, x - cx0), min(cw, u - cx0)
+                        y0, y1 = max(0, y - cy0), min(ch, v - cy0)
+                        overlap = int(tight_mask[y0:y1, x0:x1].sum()) if x1 > x0 and y1 > y0 else 0
+                        if int(r["pixels_extending_outside_bbox"]) != int(mask.sum()) - overlap:
+                            integrity_errors += 1
 
     last_rgb = None
 
@@ -698,6 +943,8 @@ def verify_constructed_datasets(
             seen_rect: set[str] = set()
             for row in rect_rows:
                 iid = row.get("id", "")
+                if iid in seen_rect:
+                    rect_csv_bad += 1
                 seen_rect.add(iid)
                 exp_r = rect_expected.get(iid)
                 if (
@@ -728,6 +975,13 @@ def verify_constructed_datasets(
     throughput_boxes_s = (fg_total_rows / duration_s) if duration_s > 0 else None
 
     cls_counts_vals = list(class_counts.values())
+    if not smoke and signature is not None:
+        try:
+            read_construction(root, signature)
+            if digest_file(root / CONSTRUCTION_RECEIPT) != receipt_sha:
+                errors.append("Construction receipt changed during verification")
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            errors.append(f"Construction changed during verification: {exc}")
     passed = len(errors) == 0
     return {
         "status": (
@@ -743,6 +997,8 @@ def verify_constructed_datasets(
         "storage_layouts": sorted(storage_layouts_seen) if storage_layouts_seen else ["centered_square_v1.2"],
         "dataset_root": str(root),
         "run_id": repro.get("run_id"),
+        "construction_receipt_sha256": receipt_sha,
+        "verifier_sha256": digest_file(Path(__file__)),
         "expected_eligible_sources": expected_sources,
         "stored_original_sources": src_total_rows,
         "expected_eligible_boxes": expected_boxes,
@@ -750,7 +1006,7 @@ def verify_constructed_datasets(
         "foreground_metadata_rows": fg_total_rows,
         "successful_nonempty_foreground_instances": nonempty_count,
         "empty_or_rejected_foreground_instances": empty_or_rejected,
-        "failed_instances": max(failed_count, len(failed_rows)),
+        "failed_instances": failed_count,
         "excluded_images_csv_rows": len(excluded_rows),
         "all_failed_source_count": len(all_failed_source_ids),
         "per_split_counts": {
@@ -795,6 +1051,10 @@ def verify_constructed_datasets(
             "c0_invariant_errors": c0_invariant_errors,
             "empty_invariant_errors": empty_invariant_errors,
             "fk_mismatches": fk_mismatches,
+            "annotation_identity_errors": identity_errors + annotation_errors + box_fk_mismatches,
+            "canonical_source_errors": canonical_source_errors,
+            "methodology_errors": method_errors,
+            "disposition_errors": disposition_errors,
         },
         "storage_bytes": {
             "imagenet_bbox_bytes": bbox_bytes,
@@ -833,8 +1093,7 @@ def main(argv: list[str] | None = None) -> None:
     payload = json.dumps(result, indent=2)
     print(payload)
     if args.output_json is not None:
-        args.output_json.parent.mkdir(parents=True, exist_ok=True)
-        args.output_json.write_text(payload + "\n", encoding="utf-8")
+        atomic_json(args.output_json, result)
     if not result["passed"]:
         raise SystemExit(1)
 

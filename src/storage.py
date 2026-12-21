@@ -902,6 +902,17 @@ def source_sha(path):
     return sha(path)
 
 
+def official_class_mapping(dev):
+    dev = Path(dev)
+    meta = loadmat(dev / "meta.mat", squeeze_me=True, struct_as_record=False)["synsets"]
+    classes = {s.WNID: [int(s.ILSVRC2012_ID), s.words] for s in meta if s.num_children == 0}
+    ids = {i: w for w, (i, _) in classes.items()}
+    labels = (dev / "ILSVRC2012_validation_ground_truth.txt").read_text().split()
+    if len(classes) != 1000 or set(ids) != set(range(1, 1001)) or len(labels) != 50000:
+        raise ValueError("Incomplete devkit")
+    return classes, [ids[int(label)] for label in labels]
+
+
 def inventory(cfg, smoke):
     if smoke:
         import timm
@@ -913,13 +924,7 @@ def inventory(cfg, smoke):
         items = [(sid, "validation", known[sid], Path(cfg["smoke_images"]) / (sid + ".JPEG"),
                   Path(cfg.get("smoke_xml", cfg["validation_xml"])) / (sid + ".xml")) for sid in cfg["smoke_ids"]]
     else:
-        dev = Path(cfg["devkit"])
-        meta = loadmat(dev / "meta.mat", squeeze_me=True, struct_as_record=False)["synsets"]
-        classes = {s.WNID: [int(s.ILSVRC2012_ID), s.words] for s in meta if s.num_children == 0}
-        ids = {i: w for w, (i, _) in classes.items()}
-        labels = (dev / "ILSVRC2012_validation_ground_truth.txt").read_text().split()
-        if len(labels) != 50000 or len(ids) != 1000:
-            raise ValueError("Incomplete devkit")
+        classes, labels = official_class_mapping(cfg["devkit"])
         items = []
         split_specs = [
             ("train", int(cfg.get("train_expected_images", 1281167)), int(cfg.get("train_expected_xml", 544546)), False),
@@ -963,7 +968,7 @@ def inventory(cfg, smoke):
                 else:
                     if not re.fullmatch(r"ILSVRC2012_val_\d{8}", sid) or not 1 <= int(sid[-8:]) <= expected_images:
                         raise ValueError(sid)
-                    w = ids[int(labels[int(sid[-8:]) - 1])]
+                    w = labels[int(sid[-8:]) - 1]
                 items.append((sid, split, w, p, xml.pop(sid, None)))
             if xml:
                 raise ValueError(f"Missing images for XML e.g. {next(iter(xml))}")

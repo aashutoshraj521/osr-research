@@ -5,6 +5,7 @@ from vision import ARCH, DINO, HASH, SAM, Models, expected_hashes, initialize, s
 from storage import source_sha, decode, estimate_storage, ingest, inventory, load_schema, parse, write
 from instance import DEFAULT_SCHEMA_PATH, diagnose_instance, extract, review, verify
 from reports import MaskRehydrator, audit
+from completion import CONSTRUCTION_RECEIPT, publish_construction, provenance_signature
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -618,9 +619,7 @@ def main():
         peer_gt="unavailable",
         root=str(root),
     )
-    signature = hashlib.sha256(
-        json.dumps({k: v for k, v in provenance.items() if k != "git"}, sort_keys=True).encode("utf8")
-    ).hexdigest()
+    signature = provenance_signature(provenance)
     provenance["run_id"] = f"run_{'smoke' if args.smoke else 'prod'}_{signature[:12]}"
 
     root.mkdir(parents=True, exist_ok=True)
@@ -683,10 +682,14 @@ def main():
                 raise ValueError("Run signature changed; use a fresh destination")
             if args.smoke:
                 (root / "passed.json").unlink(missing_ok=True)
+            else:
+                (root / CONSTRUCTION_RECEIPT).unlink(missing_ok=True)
             write(b / "config.yaml", args.config.read_bytes())
             run(cfg, args.smoke, root, a, b, db, provenance)
         finally:
             db.close()
+        if not args.smoke:
+            publish_construction(root, signature, expected_counts=(573036, 672578))
 
 
 if __name__ == "__main__":
