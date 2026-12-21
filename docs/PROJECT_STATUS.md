@@ -1,5 +1,21 @@
 # Project status
 
+## Production ingestion reached duplicate-index interval (2026-12-21)
+
+- **Last updated** 2026-12-21 23:07 UTC.
+- **Current research phase** Original-image ingestion / duplicate indexing for `run_prod_c992530a1e9c`; the foreground extraction and final verification stages are pending.
+- **Approved tasks** Preserve the active C0 + D_adapt production writer, monitor construction and recovery, and publish aggregate results after matching full-verification and descriptive-geometry completion receipts.
+- **Completed implementation** Read-only monitoring confirmed the final logged ingestion checkpoint and continuing database growth during the expected duplicate-index interval. Updated existing BUG-005 with sustained contention evidence and its possible interaction with the watchdog. No process, scheduler, source code or dataset changes made.
+- **Files created or modified** `docs/PROJECT_STATUS.md`, `docs/BUG_TRACKER.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Git identity/status/fetch comparison, startup document reads, task and process inspection, log and progress snapshot reads, read-only SQLite count attempted, database size and disk reserve inspection, duplicate-index and watchdog code inspection, documentation diff and Git synchronization checks.
+- **Actual measured results** Builder stdout recorded `Inventory 1331167` and `Ingest 1331000` at approximately 22:19 UTC (99.99% of enumerated sources, post-commit marker). The same writer (launcher 48832, worker 52368) and supervisor (60712) remained running. Database size increased from 951,451,648 B at 22:07 UTC to 1,229,221,888 B at 23:07 UTC, with continued worker CPU activity. The live SQLite read returned `database is locked`, so the exact final source and duplicate-pair totals remain unverified. No foreground checkpoint has been reported. D: free 761,014,370,304 B. No new watchdog restarts or consecutive failures were reported; the six-hour threshold remains active.
+- **Software verification status** Existing repaired-source and readiness verification remains valid. No regression tests or full verifier rerun during active construction. Production verification remains pending.
+- **Known errors and limitations** BUG-005 now manifests over successive polls during the apparent duplicate-index transaction, causing a zero-count dashboard and potentially obscuring its stall exemption. BUG-017 continues to affect ingestion display accounting. See the bug register for evidence and recommended remediation.
+- **Pending implementation tasks** Continue monitoring healthy database writes and watchdog behavior, confirm committed source and duplicate counts when readable, then monitor foreground extraction and matching final verification/geometry receipts. Publish verified aggregates at completion.
+- **Research decisions requiring approval** None for approved production continuation; downstream experimental decisions remain under the existing review gates.
+- **Paths to supporting files** [Bug register](BUG_TRACKER.md), `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `logs/build_supervisor_20261221-152603.out.log`, `logs/supervisor.log`, scheduled task `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Prior ingestion checkpoint `1a0db7c033e60652e323f9f36d3147bbe572ebeb`; repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. Current documentation checkpoint is identified by its history entry.
+
 ## Production annotation staging completed and source ingestion active (2026-12-21)
 
 - **Last updated** 2026-12-21 13:03 UTC.

@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-21 — Recorded the final logged ingestion checkpoint (1,331,000 of 1,331,167 enumerated sources), ongoing duplicate-index database growth and sustained SQLite read contention (BUG-005 follow-up). Same production writer and supervisor remain active, with exact final ingestion and duplicate totals pending a readable committed snapshot.
+
 - 2026-12-21 — Confirmed same-run staging recovery and initial original-image ingestion: both XML archives fully staged (594,546 XMLs), actual full inventory 1,331,167 images and 66,000 persisted source rows; no new stalls/retries. Logged BUG-017 (XML-count-based ingestion display denominator) and verified BUG-016 mitigation through staging. Production writer preserved; extraction and final verification pending.
 
 - 2026-12-21 — Recorded production staging recovery: the default 30-minute watchdog falsely classified pre-Inventory staging as a stall (BUG-016). Verified current same-run supervisor is already operating with a six-hour stall threshold, 124,559 staged train XML files preserved, SQLite signature unchanged, writer active; full source ingestion and final verification pending. No live process or code changes by this inspection.
