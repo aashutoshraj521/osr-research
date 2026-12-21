@@ -4,6 +4,7 @@ This document consolidates all approved operational policies, safety rules, veri
 
 - Scientific preprocessing specifications, mathematical operations, thresholds, and metadata schemas belong exclusively in [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) (currently frozen at v1.3, `C0 + D_adapt`).
 - Approved training/evaluation experimental conditions, hypotheses, and pending-review parameters belong exclusively in [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md).
+- Research questions, historical alternatives, experimental evidence, rationale and the record of researcher decisions belong in [`RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md).
 - Centralized bug, defect, and operational-constraint tracking belongs exclusively in [`BUG_TRACKER.md`](BUG_TRACKER.md).
 - Current milestone progress and blockers belong in [`PROJECT_STATUS.md`](PROJECT_STATUS.md), and point-in-time recovery audit evidence belongs in [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md).
 
@@ -25,7 +26,7 @@ Every session and task must begin by executing the **11-step mandatory startup p
 3. Check remote synchronization (`git fetch origin` and compare `HEAD` vs `origin/main`), applying the **GitHub-unavailable fallback** if GitHub cannot be reached (record exact error, preserve local Git inspection against last fetched refs, never fabricate remote sync, and proceed only with safe local verification/commits while reporting the sync blocker).
 4. Inspect any uncommitted, untracked, or unpushed local changes before editing.
 5. Read `AGENTS.md` and `docs/AGENT_WORKFLOW.md`.
-6. Read `docs/IMPLEMENTATION_RECORD.md` and `docs/EXPERIMENT_PLAN.md`.
+6. Read `docs/IMPLEMENTATION_RECORD.md`, `docs/EXPERIMENT_PLAN.md`, and the relevant entries in `docs/RESEARCH_DECISIONS.md`.
 7. Read `docs/BUG_TRACKER.md`, `docs/PROJECT_STATUS.md`, `docs/RECOVERY_AUDIT.md`, and `docs/DOWNLOADS.md`.
 8. Inspect relevant `configs/` and `scripts/` / `src/` / `tests/` files for the requested scope.
 9. Inspect active processes (`Win32_Process` / Python), lock files (`D:/OSR-Datasets/downloads/writer.lock`), drive capacity (`Get-PSDrive`), and external download/dataset state without mutating healthy ongoing processes or data.
@@ -58,6 +59,7 @@ Before starting implementation or audit work, read the authoritative documents f
 - [`BUG_TRACKER.md`](BUG_TRACKER.md) — centralized project-wide bug, defect, and operational-constraint register.
 - [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) — frozen v1.3 preprocessing methodology (`C0 + D_adapt`), architectures, checkpoints, schemas, and reproducibility policy.
 - [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md) — approved 5-condition experimental design and pending-review boundaries.
+- [`RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md) — question-level evidence, limitations, alternatives, answers, recommendations and researcher-approved decision history.
 - [`PROJECT_STATUS.md`](PROJECT_STATUS.md) — latest milestone state, measured results, blockers, and continuation commands.
 - [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md) — latest point-in-time session recovery audit and task/byte matrix.
 - [`DOWNLOADS.md`](DOWNLOADS.md) — acquisition plans, verified provider probes, PowerShell controls, and offline inventory gates.
@@ -179,6 +181,7 @@ All agents and contributors must follow this permanent defect-tracking workflow 
 4. Never mark an issue `Verified resolved` without recorded verification proof; record explicit rationale for `Deferred` or `Closed — not a defect`, and keep [`PROJECT_STATUS.md`](PROJECT_STATUS.md) focused on milestones, measured results, and blockers rather than duplicating per-bug root-cause logs.
 
 ### Other Documentation Rules
+- [`RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md): Maintain the centralized research-question record whenever a question is investigated, answered or finalized. Give each stable ID a date, problem and motivation, research relevance, alternatives with comparative rationale, experiments and supporting evidence, quantitative results where available, selected solution or recommendation, limitations and open questions, and links to reports/commits. Use `Open`, `Under investigation`, `Answered` or `Approved`. Preserve superseded decisions. Mark approval only when the researcher explicitly authorizes it; distinguish measured experimental evidence from assumptions and untested hypotheses. Record the actual frozen specification or experimental scope in its authoritative document and link to it. Evidence from `test-research` requires clean-repository approval before adoption. Do not claim a downstream OSR improvement before the corresponding approved training and evaluation establish it.
 - [`BUG_TRACKER.md`](BUG_TRACKER.md): Maintain the centralized project-wide bug index and per-issue records using only factual, evidence-backed statuses and severities.
 - [`CHANGELOG.md`](CHANGELOG.md): Add a concise chronological summary entry after every completed task/milestone.
 - [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md): Update **only** when the researcher approves a new methodological decision; maintain version number and revision history; remove or replace superseded methodology instructions so the record remains unambiguous; never include pending work or future hypotheses.
@@ -194,6 +197,7 @@ All agents and contributors must follow this permanent defect-tracking workflow 
 | `docs/BUG_TRACKER.md` | Centralized project-wide bug, defect, and operational-constraint register (`Critical`/`High`/`Medium`/`Low`, 7 allowed statuses, reproduction & verification proof). | Milestone progress logs (→ `PROJECT_STATUS.md`), permanent workflow manuals (→ `AGENT_WORKFLOW.md`), science specs (→ `IMPLEMENTATION_RECORD.md`). |
 | `docs/IMPLEMENTATION_RECORD.md` | Finalized v1.3 (`C0 + D_adapt`) preprocessing methodology, architectures, checkpoints, math, schema (`1.3.0`), and reproducibility policy. | Future work, pending tasks, experimental training conditions, operational logs. |
 | `docs/EXPERIMENT_PLAN.md` | Approved 5-condition experimental plan (`E1`–`E5`), hypothesis, 6 comparisons, 10 controls, capacity/shortcut notes, diagnostic allowance, provenance preservation, pending-review markers. | Preprocessing pipeline implementation details (→ `IMPLEMENTATION_RECORD.md`), execution status (→ `PROJECT_STATUS.md`). |
+| `docs/RESEARCH_DECISIONS.md` | Stable dated research-question record, alternative solutions and rationale, experimental findings and limitations, recommendations, approval provenance and open questions. | Authoritative finalized specs (→ `IMPLEMENTATION_RECORD.md`), experimental scope (→ `EXPERIMENT_PLAN.md`), software defect logs (→ `BUG_TRACKER.md`), task progress (→ `PROJECT_STATUS.md`). |
 | `docs/PROJECT_STATUS.md` | Chronological milestone status with all 13 required fields, measured results, continuation steps, and commit IDs. | Detailed per-bug diagnostics (→ `BUG_TRACKER.md`), deep audit taxonomy (→ `RECOVERY_AUDIT.md`), permanent workflow rules (→ `AGENT_WORKFLOW.md`). |
 | `docs/RECOVERY_AUDIT.md` | Point-in-time session recovery and Phase 2 audit with 6-label task matrix, download/byte/allocation distinction, test/archive outputs, and recovered-code defects. | General workflow rules, finalized science specs. |
 | `docs/DOWNLOADS.md` | Acquisition plans, verified provider probes, exact PowerShell launch/status/stop/recheck/verify commands, and offline inventory instructions. | Experimental design, training workflow, historical changelog. |

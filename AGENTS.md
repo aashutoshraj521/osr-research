@@ -22,7 +22,7 @@ Execute these steps in order at the start of every task and session before editi
    - *GitHub-unavailable fallback*: If GitHub is temporarily unreachable, record the exact network/remote error, inspect local Git state against the last fetched refs without fabricating remote sync, proceed only with safe local verification/commits, and report the synchronization blocker.
 4. **Inspect uncommitted and unpushed work**: Review any local modifications, untracked files, or unpushed commits before editing. Record discovered defects in [`docs/BUG_TRACKER.md`](docs/BUG_TRACKER.md) (and [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md) during recovery audits) rather than silently altering recovered code to force passes.
 5. **Read operational workflow**: Read `AGENTS.md` and [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md).
-6. **Read scientific & experimental boundaries**: Read [`docs/IMPLEMENTATION_RECORD.md`](docs/IMPLEMENTATION_RECORD.md) (frozen v1.3 `C0 + D_adapt` methodology) and [`docs/EXPERIMENT_PLAN.md`](docs/EXPERIMENT_PLAN.md) (approved 5-condition scope and pending-review boundaries).
+6. **Read scientific & experimental boundaries**: Read [`docs/IMPLEMENTATION_RECORD.md`](docs/IMPLEMENTATION_RECORD.md) (frozen v1.3 `C0 + D_adapt` methodology), [`docs/EXPERIMENT_PLAN.md`](docs/EXPERIMENT_PLAN.md) (approved 5-condition scope and pending-review boundaries), and relevant research questions and decisions in [`docs/RESEARCH_DECISIONS.md`](docs/RESEARCH_DECISIONS.md).
 7. **Read current state, bugs & acquisition context**: Read [`docs/BUG_TRACKER.md`](docs/BUG_TRACKER.md), [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md), [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md), and [`docs/DOWNLOADS.md`](docs/DOWNLOADS.md).
 8. **Inspect task-relevant code & configs**: Read relevant `configs/`, `src/`, `scripts/`, and `tests/` files for the requested scope.
 9. **Inspect runtime & external disk state**: Check active Python processes (`Win32_Process`), `D:/OSR-Datasets/downloads/writer.lock`, `Get-PSDrive D`, and manifest/partial state without mutating healthy ongoing processes or data.
@@ -39,6 +39,7 @@ Each file holds a single authoritative responsibility (zero competing sources of
 | [`docs/BUG_TRACKER.md`](docs/BUG_TRACKER.md) | Centralized project-wide bug, defect, and operational-constraint register (severities, statuses, root causes, and verification proof). |
 | [`docs/IMPLEMENTATION_RECORD.md`](docs/IMPLEMENTATION_RECORD.md) | Frozen v1.3 preprocessing methodology (`C0 + D_adapt`, pinned HQ-SAM 2 checkpoint, zero DINOv2 extraction, math, QC, schema `1.3.0`, reproducibility, and recognition/scoring specs). Update only on researcher approval with version bump. |
 | [`docs/EXPERIMENT_PLAN.md`](docs/EXPERIMENT_PLAN.md) | Approved 5-condition experimental design (`E1`–`E5`), hypothesis, 6 comparisons, 10 controls, and items pending final methodological review. |
+| [`docs/RESEARCH_DECISIONS.md`](docs/RESEARCH_DECISIONS.md) | Stable research-question IDs, dated investigations, alternatives, evidence and measured results, recommendations, approvals, rationale and unresolved scientific questions. |
 | [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) | Chronological milestone status (all 13 required fields), measured results, continuation steps, and Git commit IDs (referencing `BUG_TRACKER.md` for per-bug tracking). |
 | [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md) | Point-in-time session recovery and Phase 2 audit (6-label task matrix, 4-way byte/allocation table, test/archive evidence, defects). |
 | [`docs/DOWNLOADS.md`](docs/DOWNLOADS.md) | Acquisition plans, provider probes, exact standalone PowerShell controls, and offline inventory gates. |
@@ -56,10 +57,13 @@ Each file holds a single authoritative responsibility (zero competing sources of
 
 Report unresolved specification conflicts to the researcher before altering methodology, parameters, or scope.
 
+`docs/RESEARCH_DECISIONS.md` records the history and evidence behind decisions. Methodological authority remains with the researcher's approval, `IMPLEMENTATION_RECORD.md` and `EXPERIMENT_PLAN.md`.
+
 ## Mandatory Compliance & Standing Authorization
 
 - Every rule in `AGENTS.md` and [`docs/AGENT_WORKFLOW.md`](docs/AGENT_WORKFLOW.md) is mandatory across every milestone, checkpoint, and session.
 - **Permanent bug-tracking policy**: Read [`docs/BUG_TRACKER.md`](docs/BUG_TRACKER.md) before starting any implementation or audit task; log newly discovered defects immediately as `Suspected` or `Confirmed` with exact reproduction evidence, file paths, and severity; update status to `In progress` -> `Fixed — awaiting verification` after code edits; mark `Verified resolved` **only after** recorded test/command verification passes (keeping [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md) focused on milestones, measured results, and blockers).
+- **Permanent research-decision policy**: Update [`docs/RESEARCH_DECISIONS.md`](docs/RESEARCH_DECISIONS.md) whenever a research question is investigated, answered or finalized. Record its stable ID, date, problem/relevance, alternatives, evidence and quantitative findings, rationale, limitations, open questions, status and supporting reports/commits. Distinguish experimental findings, untested hypotheses and explicit researcher approval. Preserve prior decisions and their provenance when superseded. Record final methodology and experimental scope in their authoritative documents.
 - Never stage or commit datasets, partial downloads, `.torrent` files, model weights, credentials/tokens, or local caches.
 - Never force-push or overwrite unrelated work; checkpoint incrementally before long transfers or substantial edits.
 - **Standing CLS-LOC Acquisition Authorization (2026-12-08)**: The researcher authorized acquisition of all necessary ImageNet-1K ILSVRC2012 CLS-LOC inputs across phases (annotation-first, excluding unrelated variants and the full ImageNet database).
