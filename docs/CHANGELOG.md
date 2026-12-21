@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-21 — Refreshed the invalidated C0 proofs against repaired source `e1e8dcc`: five-source/seven-instance smoke, 7/7 regression, strengthened full-pixel verification and supervisor readiness `run_prod_c992530a1e9c` all passed. Original QC approval receipt and measured resource projection verified; all authorized launch preconditions satisfied.
+
 - 2026-12-21 — Implemented and verified authorized BUG-010–015 pre-extraction repairs: exact annotation/source/methodology and C0 metadata checks, valid-empty accounting, raw-geometry validation and durable run-bound completion/recovery receipts. Targeted 59-test suite and three final affected checks passed. Existing 84-instance manual QC explicitly approved and production launch conditionally authorized, with invalidated readiness proof refresh pending.
 
 - 2026-12-21 — Completed the focused pre-extraction review at `243acfa`: reused prior C0 verification, confirmed six previously unregistered defects in independent final verification, recovery completion and XML geometry validation (`BUG-010`–`BUG-015`), updated unresolved issue dispositions and retained the production hold. Created [`RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md) (RD-001–010), documented approved decisions and the open OSR hypothesis, and made its maintenance permanent in `AGENTS.md` and `AGENT_WORKFLOW.md`. Documentation-only milestone. No extraction or recognition training executed.

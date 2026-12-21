@@ -7,8 +7,8 @@
   "zero_dinov2": true,
   "matched": 7,
   "total": 7,
-  "run_id": "run_smoke_140bdb312243",
-  "commit": "aa3d10cf828497fef037c8fcc45e901116404802",
+  "run_id": "run_smoke_e66c6d7cd486",
+  "commit": "e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3",
   "sources": 5,
   "diagnostics_checked": 7,
   "sam_determinism_baseline_dir": "D:\\OSR-Datasets-v1.3\\smoke-v1.3",
@@ -38,7 +38,7 @@
     }
   ],
   "p1_experimental_provenance": {
-    "report_path": "C:/Users/Aashutosh Raj/Desktop/test research/docs/FOREGROUND_FILTERING_REPORT.md",
+    "report_path": "https://github.com/aashutoshraj521/test-research/blob/b81bb69d6576aa0dab419d838a53258abc260dcb/docs/FOREGROUND_FILTERING_REPORT.md",
     "miou": 0.867695,
     "boundary_f1": 0.892546,
     "foreground_recall": 0.937303,
@@ -47,7 +47,7 @@
     "projected_runtime_hours": 64.4,
     "speedup_vs_c2_dinov2": 4.92
   },
-  "v13_c0_bytes": 2473452,
+  "v13_c0_bytes": 2473546,
   "v13_c0_fg_png_bytes": 739872,
   "tight_rect_pixels": 537484,
   "square_canvas_pixels": 965015,

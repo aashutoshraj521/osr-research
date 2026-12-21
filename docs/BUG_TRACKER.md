@@ -43,6 +43,8 @@ This document is the single authoritative register for all known bugs, defects, 
 
 ### Pre-extraction review disposition (2026-12-21)
 
+**Resolution checkpoint (2026-12-21)**: BUG-010–015 are verified resolved. The repaired-code smoke `run_smoke_e66c6d7cd486`, all seven C0 regression cases, strengthened full-pixel smoke verification and prospective production supervisor readiness `run_prod_c992530a1e9c` passed. Researcher-approved QC and current budget/reserve checks also passed. Full production verification remains a separate measured milestone.
+
 The review at `243acfa66b85df75d72759a37b08fe0300a11a9c` retains all prior verified resolutions. `BUG-010`, `BUG-011`, `BUG-012`, `BUG-014` and `BUG-015` should be resolved and verified before production launch because the final integrity/recovery gate must reliably accept valid data and reject inconsistent artifacts. `BUG-013` is a confirmed input-validation edge case requiring targeted assessment against the audited input cohort and a reviewed repair. At the review the production destination contained only the existing smoke directory. There was no observed production corruption. On 2026-12-21 the researcher authorized BUG-010–015 repairs and explicitly approved visual QC and conditional production launch (BUG-008). The repair gate remains active until targeted verification and refreshed readiness proof succeed.
 
 ---
