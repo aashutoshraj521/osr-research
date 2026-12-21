@@ -1,7 +1,7 @@
-"""Persistent, self-recovering build supervisor for OSR ImageNet-1K v1.3 construction.
+"""Persistent, self-recovering build supervisor for OSR ImageNet-1K v1.3 (C0 + D_adapt) construction.
 
-Wraps ``src/build.py --config D:/osr_v13.yaml`` independently of any AI session or
-interactive terminal via Windows Task Scheduler (``OSR-ImageNet-Build-v13-Supervisor``).
+Wraps ``src/build.py --config D:/osr_c0_v13.yaml`` independently of any AI session or
+interactive terminal via Windows Task Scheduler (``OSR-ImageNet-Build-v13-C0-Supervisor``).
 Enforces single-instance ``supervisor.lock``, adopts active ``writer.lock`` holders via
 ``Win32_Process`` + ``GetProcessTimes`` verification without ever auto-clearing locks,
 handles cooperative ``STOP_EXIT_CODE = 75`` and transient OS-shutdown ``STOP`` cleanup,
@@ -39,12 +39,12 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
-DEFAULT_CONFIG = Path("D:/osr_v13.yaml")
-DEFAULT_ROOT = Path("D:/OSR-Datasets-v1.3")
-DEFAULT_ANALYSIS_OUTPUT = Path("D:/OSR-Datasets-v1.3-analysis")
+DEFAULT_CONFIG = Path("D:/osr_c0_v13.yaml")
+DEFAULT_ROOT = Path("D:/OSR-Datasets-v1.3-c0")
+DEFAULT_ANALYSIS_OUTPUT = Path("D:/OSR-Datasets-v1.3-c0-analysis")
 DEFAULT_V12_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
 DEFAULT_AUDIT_SUMMARY = Path("D:/OSR-Datasets/inventory/dataset-audit/summary.json")
-DEFAULT_TASK_NAME = "OSR-ImageNet-Build-v13-Supervisor"
+DEFAULT_TASK_NAME = "OSR-ImageNet-Build-v13-C0-Supervisor"
 DEFAULT_VENV_PYTHON = REPO_ROOT.parent / "test research" / ".venv" / "Scripts" / "python.exe"
 
 STOP_EXIT_CODE = 75
@@ -100,6 +100,11 @@ CANONICAL_EXPECTED_ELIGIBLE_SOURCES = 573_036
 CANONICAL_EXPECTED_ELIGIBLE_INSTANCES = 672_578
 
 EXPECTED_HQ_REVISION = "e696978d60352dc9a26b12631cd91781502c6546"
+EXPECTED_SAM_NAME = "sam2.1_hq_hiera_large.pt"
+EXPECTED_DINO_NAME = "vit_giant_patch14_dinov2.safetensors"
+EXPECTED_SAM_HASHES = {
+    EXPECTED_SAM_NAME: "03b8be4b4f282c3d7365715a033918d9ac67cbc597660ccc274448aa1c8cdb05",
+}
 EXPECTED_WEIGHT_HASHES = {
     "sam2.1_hq_hiera_large.pt": "03b8be4b4f282c3d7365715a033918d9ac67cbc597660ccc274448aa1c8cdb05",
     "vit_giant_patch14_dinov2.safetensors": "949077749c7a414f3443a007cf021d085bc11deb0b08959a6e32e170b1e8e359",
@@ -108,6 +113,13 @@ PROVENANCE_SIGNATURE_KEYS = (
     "smoke",
     "schema_version",
     "preprocessing_version",
+    "component_filtering_strategy",
+    "boundary_expansion_strategy",
+    "feature_extractor_architecture",
+    "feature_extractor_checkpoint",
+    "similarity_threshold",
+    "methodology",
+    "methodology_sha256",
     "parquet_compression",
     "inventory_sha256",
     "schema_sha256",
@@ -133,6 +145,13 @@ STORAGE_RECOVERABLE_BLOCKERS = {"drive_inaccessible", "insufficient_disk_space"}
 
 PERMANENT_BLOCKER_MARKERS = (
     "Unsupported storage configuration",
+    "Production runs require C0 + D_adapt",
+    "Unsupported component_filtering_strategy",
+    "Unsupported boundary_expansion_strategy",
+    "C2 smoke proof rejected",
+    "C0 requires",
+    "Smoke proof weights mismatch",
+    "Smoke proof methodology_sha256 mismatch",
     "Invalid schema path",
     "Master seed",
     "HQ source mismatch",
@@ -706,13 +725,170 @@ def compute_retry_delay(
     return round(delay, 3)
 
 
+def _expected_c0_methodology() -> tuple[dict, str]:
+    methodology = {
+        "schema_version": "1.3.0",
+        "preprocessing_version": "1.3",
+        "component_filtering_strategy": "C0",
+        "boundary_expansion_strategy": "D_adapt",
+        "segmentation_model": EXPECTED_SAM_NAME,
+        "segmentation_checkpoint_sha256": EXPECTED_SAM_HASHES[EXPECTED_SAM_NAME],
+        "feature_extractor_architecture": "none",
+        "feature_extractor_checkpoint": "none",
+        "similarity_threshold": None,
+    }
+    digest = hashlib.sha256(
+        json.dumps(methodology, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf8")
+    ).hexdigest()
+    return methodology, digest
+
+
+def _validate_c0_config(cfg: dict, root: Path) -> None:
+    schema_version = str(cfg.get("schema_version"))
+    preprocessing_version = str(cfg.get("preprocessing_version"))
+    parquet_compression = str(cfg.get("parquet_compression"))
+    smoke_dir_name = str(cfg.get("smoke_dir"))
+    source_link_mode = str(cfg.get("source_link_mode"))
+    filtering_strategy = str(cfg.get("component_filtering_strategy") or "")
+    expansion_strategy = str(cfg.get("boundary_expansion_strategy") or "")
+    active_tuple = (
+        schema_version,
+        preprocessing_version,
+        parquet_compression,
+        smoke_dir_name,
+        source_link_mode,
+        filtering_strategy,
+        expansion_strategy,
+    )
+    expected_tuple = ("1.3.0", "1.3", "zstd", "smoke-v1.3-c0", "copy", "C0", "D_adapt")
+    if active_tuple != expected_tuple:
+        raise ValueError(
+            f"Production runs require C0 + D_adapt {expected_tuple!r}; got {active_tuple!r}"
+        )
+    if (cfg.get("reproducibility") or {}).get("master_seed") != 42:
+        raise ValueError("Master seed must be 42")
+    if root.is_relative_to(REPO_ROOT):
+        raise ValueError("Unsafe destination inside repository")
+
+
+def _validate_c0_smoke_proof_and_regression(
+    cfg: dict,
+    config_path: Path,
+    root: Path,
+    *,
+    python_exe: Path | None = None,
+) -> list[str]:
+    issues: list[str] = []
+    smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3-c0"))
+    if smoke_dir_name == "smoke-v1.3":
+        issues.append("C2 smoke proof rejected: smoke_dir cannot be 'smoke-v1.3' for C0 builds")
+        return issues
+
+    smoke_root = root / smoke_dir_name
+    proof_path = smoke_root / "passed.json"
+    reg_path = smoke_root / "regression.json"
+    _, expected_meth_sha = _expected_c0_methodology()
+
+    proof: dict = {}
+    if not proof_path.is_file():
+        issues.append(f"Smoke verification required before production: missing {proof_path}")
+    else:
+        proof = _read_json_safe(proof_path, {})
+        if not isinstance(proof, dict) or proof.get("smoke") is not True:
+            issues.append(f"Invalid smoke proof: {proof_path}")
+        else:
+            proof_pv = proof.get("preprocessing_version")
+            proof_strat = proof.get("component_filtering_strategy")
+            proof_weights = proof.get("weights")
+            proof_root_str = str(proof.get("root", "")).rstrip("/\\")
+            if (
+                proof_pv == "1.2"
+                or proof_strat == "C2"
+                or (isinstance(proof_weights, dict) and EXPECTED_DINO_NAME in proof_weights)
+                or proof_root_str.endswith("smoke-v1.3")
+            ):
+                issues.append(
+                    f"C2 smoke proof rejected under C0 production config: {proof_path} "
+                    f"(preprocessing_version={proof_pv!r}, component_filtering_strategy={proof_strat!r})"
+                )
+            schema_raw = cfg.get("schema_path", "configs/METADATA_SCHEMA.json")
+            schema_p = Path(schema_raw)
+            if not schema_p.is_absolute():
+                schema_p = REPO_ROOT / schema_p
+            cur_source = {
+                str(p.relative_to(REPO_ROOT)): _sha256_file(p)
+                for p in sorted((REPO_ROOT / "src").glob("*.py"))
+            }
+            if proof.get("schema_version") != "1.3.0":
+                issues.append(f"C0 requires schema_version=='1.3.0' in smoke proof, got {proof.get('schema_version')!r}")
+            if proof_pv != "1.3":
+                issues.append(f"C0 requires preprocessing_version=='1.3' in smoke proof, got {proof_pv!r}")
+            if proof_strat != "C0":
+                issues.append(f"C0 requires component_filtering_strategy=='C0' in smoke proof, got {proof_strat!r}")
+            if proof.get("boundary_expansion_strategy") != "D_adapt":
+                issues.append(
+                    f"C0 requires boundary_expansion_strategy=='D_adapt' in smoke proof, "
+                    f"got {proof.get('boundary_expansion_strategy')!r}"
+                )
+            if proof.get("feature_extractor_architecture") != "none" or proof.get("feature_extractor_checkpoint") != "none":
+                issues.append("C0 requires feature_extractor_architecture=='none' and feature_extractor_checkpoint=='none'")
+            if proof.get("similarity_threshold") is not None:
+                issues.append("C0 requires similarity_threshold=None in smoke proof")
+            if proof.get("methodology_sha256") != expected_meth_sha:
+                issues.append("Smoke proof methodology_sha256 mismatch")
+            if proof.get("source") != cur_source:
+                issues.append("Smoke proof source hashes do not match current src/*.py")
+            if not schema_p.is_file() or proof.get("schema_sha256") != _sha256_file(schema_p):
+                issues.append("Smoke proof schema_sha256 mismatch")
+            if proof.get("config_sha256") != _sha256_file(config_path):
+                issues.append("Smoke proof config_sha256 mismatch")
+            if proof.get("hq_revision") != EXPECTED_HQ_REVISION:
+                issues.append("Smoke proof hq_revision mismatch")
+            if proof_weights != EXPECTED_SAM_HASHES:
+                issues.append("Smoke proof weights mismatch (expected SAM-only weights under C0)")
+            if isinstance(proof.get("packages"), dict) and (
+                python_exe is None or python_exe.resolve() == Path(sys.executable).resolve()
+            ):
+                cur_pkgs = {d.name: d.version for d in metadata.distributions() if d.name}
+                if proof["packages"] != cur_pkgs:
+                    issues.append("Smoke proof packages mismatch with current Python environment")
+
+    if not reg_path.is_file():
+        issues.append(f"Smoke regression required: missing {reg_path}")
+    else:
+        reg = _read_json_safe(reg_path, {})
+        if not isinstance(reg, dict):
+            issues.append(f"Invalid smoke regression report: {reg_path}")
+        else:
+            reg_strat = reg.get("component_filtering_strategy")
+            reg_pv = reg.get("preprocessing_version")
+            if reg_strat == "C2" or reg_pv == "1.2":
+                issues.append(
+                    f"C2 smoke proof rejected in regression report {reg_path} "
+                    f"(component_filtering_strategy={reg_strat!r}, preprocessing_version={reg_pv!r})"
+                )
+            if reg_strat != "C0":
+                issues.append(f"C0 requires component_filtering_strategy=='C0' in regression.json, got {reg_strat!r}")
+            if reg_pv != "1.3":
+                issues.append(f"C0 requires preprocessing_version=='1.3' in regression.json, got {reg_pv!r}")
+            if reg.get("zero_dinov2") is not True:
+                issues.append("C0 requires zero_dinov2==true in regression.json")
+            if reg.get("matched") != 7:
+                issues.append(f"Invalid smoke regression report (matched={reg.get('matched')})")
+            if proof and reg.get("run_id") != proof.get("run_id"):
+                issues.append(
+                    f"Smoke regression run_id mismatch: {reg.get('run_id')!r} != {proof.get('run_id')!r}"
+                )
+    return issues
+
+
 def _derive_expected_signature_and_run_id(
     cfg: dict,
     config_path: Path,
     root: Path,
 ) -> tuple[str | None, str | None]:
     """Derive production signature & run_id cleanly without importing torch."""
-    smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3"))
+    smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3-c0"))
     smoke_root = root / smoke_dir_name
     proof = _read_json_safe(smoke_root / "passed.json", {})
     if not isinstance(proof, dict) or not proof:
@@ -2129,7 +2305,7 @@ class BuildSupervisor:
             self._log("info", "Post-extraction step 2/2: running analyze_geometry.py --reuse-cached-parquet")
             post["geometry_analysis_status"] = "running"
             _save_post(last_error=None)
-            smoke_dir_name = str(self.cfg.get("smoke_dir", "smoke-v1.3"))
+            smoke_dir_name = str(self.cfg.get("smoke_dir", "smoke-v1.3-c0"))
             fg_parquet = self.root / "ImageNet-Instance-Foreground" / "annotations" / "metadata.parquet"
             smoke_parquet = (
                 self.root / smoke_dir_name / "ImageNet-Instance-Foreground" / "annotations" / "metadata.parquet"
@@ -2194,7 +2370,7 @@ class BuildSupervisor:
         return True
 
     def _run_readiness_preflight(self) -> tuple[bool, str | None, bool]:
-        """Validate config, smoke, readiness, and fresh-start reserve without importing torch/pyarrow in daemon."""
+        """Validate config, C0 smoke proof, readiness, and fresh-start reserve without importing torch/pyarrow in daemon."""
         if not self.config_path.is_file():
             return False, f"Missing config file: {self.config_path}", False
         cfg = _load_yaml_safe(self.config_path)
@@ -2202,18 +2378,20 @@ class BuildSupervisor:
             return False, f"Invalid or empty YAML config: {self.config_path}", False
         self.cfg = cfg
 
-        if str(cfg.get("schema_version")) != "1.3.0":
-            return False, f"Unsupported storage configuration: schema_version={cfg.get('schema_version')!r}", False
-        if (cfg.get("reproducibility") or {}).get("master_seed") != 42:
-            return False, "Master seed must be 42", False
+        try:
+            _validate_c0_config(cfg, self.root)
+        except ValueError as exc:
+            return False, str(exc), False
 
         if not self.state_sqlite_path.exists():
-            smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3"))
-            smoke_root = self.root / smoke_dir_name
-            if not (smoke_root / "passed.json").is_file():
-                return False, f"Smoke verification required before production: missing {smoke_root / 'passed.json'}", False
-            if not (smoke_root / "regression.json").is_file():
-                return False, f"Smoke regression required: missing {smoke_root / 'regression.json'}", False
+            smoke_issues = _validate_c0_smoke_proof_and_regression(
+                cfg,
+                self.config_path,
+                self.root,
+                python_exe=self.python_exe,
+            )
+            if smoke_issues:
+                return False, "; ".join(smoke_issues), False
 
         # Run readiness.preflight + capacity check in a short-lived child python so daemon keeps zero torch/pyarrow imports
         probe_code = (
@@ -3211,72 +3389,20 @@ def _cmd_verify(args) -> int:
 
     config_valid = True
     try:
-        if (
-            str(cfg.get("schema_version")),
-            str(cfg.get("preprocessing_version")),
-            str(cfg.get("parquet_compression")),
-            str(cfg.get("smoke_dir")),
-            str(cfg.get("source_link_mode")),
-        ) not in {("1.3.0", "1.2", "zstd", "smoke-v1.3", "copy")}:
-            raise ValueError("Unsupported storage configuration for v1.3 build")
-        if (cfg.get("reproducibility") or {}).get("master_seed") != 42:
-            raise ValueError("Master seed must be 42")
-        if root.is_relative_to(REPO_ROOT):
-            raise ValueError("Unsafe destination inside repository")
+        _validate_c0_config(cfg, root)
     except Exception as exc:
         config_valid = False
         issues.append(f"Config validation failed: {exc}")
 
-    # Smoke passed.json & regression.json
-    smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3"))
-    smoke_root = root / smoke_dir_name
-    proof_path = smoke_root / "passed.json"
-    reg_path = smoke_root / "regression.json"
-    smoke_valid = True
-    proof: dict = {}
-    if not proof_path.is_file():
-        smoke_valid = False
-        issues.append(f"Missing smoke proof: {proof_path}")
-    else:
-        proof = _read_json_safe(proof_path, {})
-        if not isinstance(proof, dict) or proof.get("smoke") is not True:
-            smoke_valid = False
-            issues.append(f"Invalid smoke proof: {proof_path}")
-        else:
-            schema_raw = cfg.get("schema_path", "configs/METADATA_SCHEMA.json")
-            schema_p = Path(schema_raw)
-            if not schema_p.is_absolute():
-                schema_p = REPO_ROOT / schema_p
-            cur_source = {str(p.relative_to(REPO_ROOT)): _sha256_file(p) for p in sorted((REPO_ROOT / "src").glob("*.py"))}
-            if proof.get("source") != cur_source:
-                smoke_valid = False
-                issues.append("Smoke proof source hashes do not match current src/*.py")
-            if not schema_p.is_file() or proof.get("schema_sha256") != _sha256_file(schema_p):
-                smoke_valid = False
-                issues.append("Smoke proof schema_sha256 mismatch")
-            if proof.get("config_sha256") != _sha256_file(config_path):
-                smoke_valid = False
-                issues.append("Smoke proof config_sha256 mismatch")
-            if proof.get("hq_revision") != EXPECTED_HQ_REVISION:
-                smoke_valid = False
-                issues.append("Smoke proof hq_revision mismatch")
-            if proof.get("weights") != EXPECTED_WEIGHT_HASHES:
-                smoke_valid = False
-                issues.append("Smoke proof weights mismatch")
-            if isinstance(proof.get("packages"), dict) and python_exe.resolve() == Path(sys.executable).resolve():
-                cur_pkgs = {d.name: d.version for d in metadata.distributions() if d.name}
-                if proof["packages"] != cur_pkgs:
-                    smoke_valid = False
-                    issues.append("Smoke proof packages mismatch with current Python environment")
-
-    if not reg_path.is_file():
-        smoke_valid = False
-        issues.append(f"Missing smoke regression report: {reg_path}")
-    else:
-        reg = _read_json_safe(reg_path, {})
-        if not isinstance(reg, dict) or reg.get("matched") != 7 or (proof and reg.get("run_id") != proof.get("run_id")):
-            smoke_valid = False
-            issues.append(f"Invalid smoke regression report (matched={reg.get('matched') if isinstance(reg, dict) else None})")
+    # Smoke passed.json & regression.json (strict C0 provenance; reject C2 proofs)
+    smoke_issues = _validate_c0_smoke_proof_and_regression(
+        cfg,
+        config_path,
+        root,
+        python_exe=python_exe,
+    )
+    smoke_valid = len(smoke_issues) == 0
+    issues.extend(smoke_issues)
 
     # readiness.preflight(cfg)
     preflight_ok = True

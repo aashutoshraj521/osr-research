@@ -124,12 +124,16 @@ class ProductionApprovalTests(unittest.TestCase):
                 check=False,
             )
 
-        for schema_version in ("1.2.0", "1.3.0"):
-            with self.subTest(schema_version=schema_version):
+        for fixture_kwargs in (
+            {"schema_version": "1.2.0", "preprocessing_version": "1.2", "component_filtering_strategy": "C2"},
+            {"schema_version": "1.3.0", "preprocessing_version": "1.2", "component_filtering_strategy": "C2"},
+            {"schema_version": "1.3.0", "preprocessing_version": "1.3", "component_filtering_strategy": "C0"},
+        ):
+            with self.subTest(**fixture_kwargs):
                 fixture = vit_fixtures.PairedDataTests()
                 self.addCleanup(fixture.doCleanups)
                 fixture.setUp()
-                spec, inventory, references, _ = fixture.production_fixture(schema_version=schema_version)
+                spec, inventory, references, _ = fixture.production_fixture(**fixture_kwargs)
                 spec_data = json.loads(spec.read_text(encoding="utf-8"))
                 write_json(spec, {**spec_data, "sampling": "matched_instance_exposures",
                                   "selection_condition": "original"})

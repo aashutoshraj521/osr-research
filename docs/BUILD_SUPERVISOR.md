@@ -1,13 +1,13 @@
-# Persistent ImageNet-1K v1.3 Build Supervisor
+# Persistent ImageNet-1K v1.3 (`C0 + D_adapt`) Build Supervisor
 
 ## Overview
 
-`scripts/build_supervisor.py` and `scripts/install_build_supervisor.ps1` implement a standalone, persistent, self-recovering supervisor for constructing the production v1.3 datasets (`ImageNet-BBox` and `ImageNet-Instance-Foreground` under schema `1.3.0`, `storage_layout = "native_tight_rect_v1"`, `C2 + D_adapt`) via `src/build.py --config D:/osr_v13.yaml`.
+`scripts/build_supervisor.py` and `scripts/install_build_supervisor.ps1` implement a standalone, persistent, self-recovering supervisor for constructing the production v1.3 datasets (`ImageNet-BBox` and `ImageNet-Instance-Foreground` under schema `1.3.0`, `preprocessing_version = "1.3"`, `storage_layout = "native_tight_rect_v1"`, **`C0 + D_adapt`**, zero DINOv2 during extraction) via `src/build.py --config D:/osr_c0_v13.yaml`.
 
-The supervisor runs independently of any AI agent session or interactive terminal through Windows Task Scheduler (`OSR-ImageNet-Build-v13-Supervisor`), targeting:
-- **Config**: `D:/osr_v13.yaml`
-- **Dataset Root**: `D:/OSR-Datasets-v1.3`
-- **Analysis Output**: `D:/OSR-Datasets-v1.3-analysis`
+The supervisor runs independently of any AI agent session or interactive terminal through Windows Task Scheduler (`OSR-ImageNet-Build-v13-C0-Supervisor`), targeting:
+- **Config**: `D:/osr_c0_v13.yaml`
+- **Dataset Root**: `D:/OSR-Datasets-v1.3-c0`
+- **Analysis Output**: `D:/OSR-Datasets-v1.3-c0-analysis`
 
 ---
 
@@ -17,15 +17,19 @@ The supervisor runs independently of any AI agent session or interactive termina
   - `build_supervisor.py` keeps top-level imports strictly lightweight (Python stdlib + `PyYAML`), avoiding `torch`, `pyarrow`, and `cv2` imports in the long-lived daemon process.
   - Child processes (`src/build.py`, `scripts/verify_constructed_datasets.py`, `scripts/analyze_geometry.py`) execute under the pinned virtual environment `..\test research\.venv\Scripts\python.exe` (with Task Scheduler running the daemon under sibling `pythonw.exe`, `WorkingDirectory = C:\Users\Aashutosh Raj\Desktop\osr-research`) and `PYTHONPATH` prepended with `src` so `vision`/`torch` always import before `pyarrow` on Windows.
 - **Single-Supervisor & Single-Writer Locking**:
-  - `D:/OSR-Datasets-v1.3/supervisor.lock`: non-blocking OS exclusive lock guaranteeing at most one supervisor daemon (`exits 0` idempotently if already held).
-  - `D:/OSR-Datasets-v1.3/writer.lock`: **never auto-cleared or overridden**. Before launching `src/build.py`, the supervisor checks both `writer.lock` and `Win32_Process` (`cmd_matches_script_and_config` with 8.3 short-path-safe resolution and `GetProcessTimes` creation timestamps), adopting and monitoring any active writer instead of spawning a duplicate.
+  - `D:/OSR-Datasets-v1.3-c0/supervisor.lock`: non-blocking OS exclusive lock guaranteeing at most one supervisor daemon (`exits 0` idempotently if already held).
+  - `D:/OSR-Datasets-v1.3-c0/writer.lock`: **never auto-cleared or overridden**. Before launching `src/build.py`, the supervisor checks both `writer.lock` and `Win32_Process` (`cmd_matches_script_and_config` with 8.3 short-path-safe resolution and `GetProcessTimes` creation timestamps), adopting and monitoring any active writer instead of spawning a duplicate.
+- **Strict C0 Provenance, SAM-Only Weights & C2 Proof Rejection**:
+  - Validates **only** `EXPECTED_SAM_HASHES` (`sam2.1_hq_hiera_large.pt` at `03b8be4b...`) under C0 — zero DINOv2 weight hashing or model loading occurs.
+  - Both `_run_readiness_preflight()` and `verify` enforce `("1.3.0", "1.3", "zstd", "smoke-v1.3-c0", "copy", "C0", "D_adapt")`, `master_seed == 42`, matching `methodology_sha256`, and matching `smoke-v1.3-c0/passed.json` + `smoke-v1.3-c0/regression.json` (`matched == 7`, `zero_dinov2: true`).
+  - Explicitly rejects any historical C2 config or smoke proof (`preprocessing_version == "1.2"`, `component_filtering_strategy == "C2"`, DINOv2 hash in `weights`, or `smoke-v1.3` path) as a permanent blocker (`PERMANENT_BLOCKER_MARKERS`).
 - **Read-Only Bounded SQLite Polling**:
-  - Polls `D:/OSR-Datasets-v1.3/state.sqlite` strictly via `?mode=ro` (`timeout=1.0`, catching transient `sqlite3.OperationalError`) using O(1)/bounded queries (`COUNT(*)`, `MAX(rowid)`, `ORDER BY rowid DESC LIMIT 10`, indexed `COUNT(DISTINCT sid)` cached across unchanged instance counts) — never performing full-table JSON parsing across 594k/672k rows on poll cycles.
+  - Polls `D:/OSR-Datasets-v1.3-c0/state.sqlite` strictly via `?mode=ro` (`timeout=1.0`, catching transient `sqlite3.OperationalError`) using O(1)/bounded queries (`COUNT(*)`, `MAX(rowid)`, `ORDER BY rowid DESC LIMIT 10`, indexed `COUNT(DISTINCT sid)` cached across unchanged instance counts) — never performing full-table JSON parsing across 594k/672k rows on poll cycles.
 - **Exact Count Distinction (`594,546` vs `573,036` vs `672,578`)**:
   - `total_inventoried_sources` (`594,546` from `verified.json` XML counts — matching `state.sqlite` `sources` rows including ~21.5k excluded sources).
   - `expected_eligible_sources` (`573,036` from `D:/OSR-Datasets/inventory/dataset-audit/summary.json`).
   - `expected_eligible_instances` (`672,578` from `D:/OSR-Datasets/inventory/dataset-audit/summary.json`).
-  - `run_id` (`run_prod_<12-char-hex>`) is populated from startup by reading `state.sqlite` (`signature` table) or computing the matching provenance signature from `smoke-v1.3/passed.json`, and reconciled with `REPRODUCIBILITY_MANIFEST.json`.
+  - `run_id` (`run_prod_<12-char-hex>`, e.g., `run_prod_717ff824eb8d`) is populated from startup by reading `state.sqlite` (`signature` table) or computing the matching provenance signature (including `component_filtering_strategy`, `boundary_expansion_strategy`, and `methodology_sha256`) from `smoke-v1.3-c0/passed.json`, and reconciled with `REPRODUCIBILITY_MANIFEST.json`.
 
 ---
 
@@ -35,9 +39,9 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 | State | Meaning |
 | --- | --- |
-| `READINESS` | Validating `D:/osr_v13.yaml`, `smoke-v1.3/passed.json`, `smoke-v1.3/regression.json`, `readiness.preflight`, and disk reserve before launching `src/build.py`. |
+| `READINESS` | Validating `D:/osr_c0_v13.yaml`, `smoke-v1.3-c0/passed.json`, `smoke-v1.3-c0/regression.json` (strict C0 provenance; rejecting C2 proofs), `readiness.preflight`, and disk reserve before launching `src/build.py`. |
 | `INGESTING` | `src/build.py` is alive and holding `writer.lock` during `original_image_ingestion` (`sources` ingestion and `duplicate_index`). |
-| `EXTRACTING` | `src/build.py` is alive and holding `writer.lock` during `foreground_extraction` (HQ-SAM 2 + DINOv2 `C2 + D_adapt`, `ExtractVerify`, `review()`, `audit()`, or SQLite compaction). |
+| `EXTRACTING` | `src/build.py` is alive and holding `writer.lock` during `foreground_extraction` (HQ-SAM 2 `C0 + D_adapt`, zero DINOv2, `ExtractVerify`, `review()`, `audit()`, or SQLite compaction). |
 | `VERIFYING` | Extraction is complete on disk (`REPRODUCIBILITY_MANIFEST.json` with `smoke: false` and `counts.failed == 0`, `DATASET_INTEGRITY_REPORT.md` `# Production — checks passed`); running post-extraction verification and geometry analysis. |
 | `RETRYING` | Recoverable failure or stall restart waiting for jittered exponential backoff (`15s` → `30s` → `60s` → `120s` → `300s`). |
 | `USER_PAUSED` | Persistent user stop marker (`SUPERVISOR_STOP`) is active; supervisor and scheduled task remain disabled until explicit `resume`. |
@@ -62,9 +66,9 @@ The supervisor runs independently of any AI agent session or interactive termina
 - **Progress reset**: Resets `consecutive_failures = 0` whenever `ingested_sources_total` or `extracted_instances_total` advances.
 - **Cooperative exit (`STOP_EXIT_CODE = 75`)**: Recognized as a clean checkpointed pause/shutdown, **not** a failure (does not increment `consecutive_failures`).
 - **Permanent blockers (halt immediately to `BLOCKED`, disable task, exit `2`)**:
-  - `Unsupported storage configuration`, `Invalid schema path`, `Master seed`, `HQ source mismatch`, `Smoke verification required before production`, `Repeat smoke with current configuration`, `Smoke regression required`, `Input mismatch`, `Devkit mismatch`, `Run signature changed`, `Unmanaged dataset at destination`, `Unsafe destination`, `Noncanonical validation archive`, `Unexpected XML inventory`, `Checkpoint SHA-256 mismatch` / weight mismatch.
+  - `Unsupported storage configuration`, `Production runs require C0 + D_adapt`, `Unsupported component_filtering_strategy`, `Unsupported boundary_expansion_strategy`, `C2 smoke proof rejected`, `C0 requires`, `Smoke proof weights mismatch`, `Smoke proof methodology_sha256 mismatch`, `Invalid schema path`, `Master seed`, `HQ source mismatch`, `Smoke verification required before production`, `Repeat smoke with current configuration`, `Smoke regression required`, `Input mismatch`, `Devkit mismatch`, `Run signature changed`, `Unmanaged dataset at destination`, `Unsafe destination`, `Noncanonical validation archive`, `Unexpected XML inventory`, `Final inventory required`, `Checkpoint SHA-256 mismatch`, `Wrong SAM package`.
 - **Temporary storage blockers**: `drive_inaccessible` and `insufficient_disk_space` enter `BLOCKED` (`blocker_recoverable: true`) and recheck every `60s`.
-- **Bounded retries**: Unexpected failures increment `consecutive_failures`. Once `consecutive_failures > 5` (`--max-consecutive-failures`), the supervisor halts in `FAILED` (`blocker_kind = "retries_exhausted"`), disables `OSR-ImageNet-Build-v13-Supervisor`, updates all progress files, and exits `2` (refusing auto-relaunch until explicit `resume`).
+- **Bounded retries**: Unexpected failures increment `consecutive_failures`. Once `consecutive_failures > 5` (`--max-consecutive-failures`), the supervisor halts in `FAILED` (`blocker_kind = "retries_exhausted"`), disables `OSR-ImageNet-Build-v13-C0-Supervisor`, updates all progress files, and exits `2` (refusing auto-relaunch until explicit `resume`).
 
 ### Stall Detection & Exemptions
 
@@ -74,7 +78,7 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 ### Cooperative Stop & OS Shutdown Signal Safety
 
-- **User stop (`stop`)**: Atomically writes `SUPERVISOR_STOP`, touches `STOP`, disables `OSR-ImageNet-Build-v13-Supervisor`, waits up to `stop_timeout` (+ `12s` grace) for `src/build.py` to exit `75` and release `writer.lock`, and records `USER_PAUSED`. Any external `STOP` without `stall_stop_active` is promoted to `SUPERVISOR_STOP` + `USER_PAUSED`.
+- **User stop (`stop`)**: Atomically writes `SUPERVISOR_STOP`, touches `STOP`, disables `OSR-ImageNet-Build-v13-C0-Supervisor`, waits up to `stop_timeout` (+ `12s` grace) for `src/build.py` to exit `75` and release `writer.lock`, and records `USER_PAUSED`. Any external `STOP` without `stall_stop_active` is promoted to `SUPERVISOR_STOP` + `USER_PAUSED`.
 - **OS shutdown / logoff (`SIGINT` / `SIGTERM` / `SIGBREAK`)**: Touches `STOP` only transiently so `src/build.py` commits its SQLite checkpoint and exits `75`, waits for `writer.lock` release, and **deletes the internal `STOP` sentinel** (provided `SUPERVISOR_STOP` does not exist) before exiting `0`. Task Scheduler (`AtLogOn` + 5-minute trigger) then resumes automatically on next logon/reboot without falsely locking out as `USER_PAUSED`.
 
 ---
@@ -83,16 +87,16 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 Once `REPRODUCIBILITY_MANIFEST.json` (`smoke: false`, `counts.failed == 0`) and `DATASET_INTEGRITY_REPORT.md` (`# Production — checks passed`) exist and `writer.lock` is free, `build_supervisor.py` executes sequentially (interruptible on `SUPERVISOR_STOP` / `STOP`):
 
-1. `scripts/verify_constructed_datasets.py --config D:/osr_v13.yaml --full-pixel-check --analysis-dir D:/OSR-Datasets-v1.2-analysis --output-json D:/OSR-Datasets-v1.3-analysis/post_build_verification.json`
+1. `scripts/verify_constructed_datasets.py --config D:/osr_c0_v13.yaml --full-pixel-check --analysis-dir D:/OSR-Datasets-v1.2-analysis --output-json D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
    - Verifies `returncode == 0` and `"passed": true`.
-2. `scripts/analyze_geometry.py --reuse-cached-parquet --foreground-parquet D:/OSR-Datasets-v1.3/ImageNet-Instance-Foreground/annotations/metadata.parquet --smoke-parquet D:/OSR-Datasets-v1.3/smoke-v1.3/ImageNet-Instance-Foreground/annotations/metadata.parquet --output-dir D:/OSR-Datasets-v1.3-analysis`
+2. `scripts/analyze_geometry.py --reuse-cached-parquet --foreground-parquet D:/OSR-Datasets-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --smoke-parquet D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --output-dir D:/OSR-Datasets-v1.3-c0-analysis`
    - Verifies `returncode == 0` and `geometry_analysis_summary.json` has `final_buckets_fitted: false` and `class_noise_atlases_published: false`.
 
 ---
 
 ## Windows Task Scheduler Settings
 
-- **Task Name**: `OSR-ImageNet-Build-v13-Supervisor`
+- **Task Name**: `OSR-ImageNet-Build-v13-C0-Supervisor`
 - **Executable**: `C:\Users\Aashutosh Raj\Desktop\test research\.venv\Scripts\pythonw.exe`
 - **Working Directory**: `C:\Users\Aashutosh Raj\Desktop\osr-research`
 - **Principal**: Current user (`Interactive`, `Limited` / least privilege)
@@ -151,11 +155,11 @@ powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -A
 
 ## Output & Progress File Locations
 
-- **Supervisor state**: `D:/OSR-Datasets-v1.3/supervisor_state.json`
-- **Machine-readable build progress**: `D:/OSR-Datasets-v1.3/build_progress.json`
-- **Human-readable progress report**: `D:/OSR-Datasets-v1.3/PROGRESS_REPORT.md`
-- **Supervisor rotating logs**: `D:/OSR-Datasets-v1.3/logs/supervisor.log` (`.1`–`.5` rotations, 5 MiB each)
-- **Managed `src/build.py` logs**: `D:/OSR-Datasets-v1.3/logs/build_supervisor_<timestamp>.{out,err}.log`
+- **Supervisor state**: `D:/OSR-Datasets-v1.3-c0/supervisor_state.json`
+- **Machine-readable build progress**: `D:/OSR-Datasets-v1.3-c0/build_progress.json`
+- **Human-readable progress report**: `D:/OSR-Datasets-v1.3-c0/PROGRESS_REPORT.md`
+- **Supervisor rotating logs**: `D:/OSR-Datasets-v1.3-c0/logs/supervisor.log` (`.1`–`.5` rotations, 5 MiB each)
+- **Managed `src/build.py` logs**: `D:/OSR-Datasets-v1.3-c0/logs/build_supervisor_<timestamp>.{out,err}.log`
 - **Post-extraction outputs**:
-  - `D:/OSR-Datasets-v1.3-analysis/post_build_verification.json`
-  - `D:/OSR-Datasets-v1.3-analysis/geometry_analysis_summary.json`
+  - `D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
+  - `D:/OSR-Datasets-v1.3-c0-analysis/geometry_analysis_summary.json`

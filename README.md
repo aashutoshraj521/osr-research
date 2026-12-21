@@ -1,10 +1,12 @@
 # osr-research
-ImageNet-1K instance foreground construction, v1.2
+ImageNet-1K instance foreground construction, v1.3 (`C0 + D_adapt`)
 
-The v1.2 builder implements independent HQ-SAM 2 box prompts, DINOv2 C2 filtering, guarded adaptive dilation and legacy square RGB serialization. The approved rectangular reader and dynamic ResNet-50 input conditions are documented separately. [Project status](docs/PROJECT_STATUS.md) · [Dynamic preprocessing](docs/RESNET50_DYNAMIC_PREPROCESSING.md)
+The v1.3 builder implements independent HQ-SAM 2 box prompts, `C0` all-component pass-through (`filtered_mask == raw_mask`, zero DINOv2 during extraction), guarded adaptive dilation (`D_adapt`), and native tight rectangular RGB + `packbits_v1` mask serialization (`schema_version = "1.3.0"`, `preprocessing_version = "1.3"`), while preserving read compatibility with historical `1.2.0` / `C2` baselines. The approved dynamic ResNet-50 `E1`–`E5` input conditions and six recognition architectures are documented separately. [Project status](docs/PROJECT_STATUS.md) · [Bug tracker](docs/BUG_TRACKER.md) · [Dynamic preprocessing](docs/RESNET50_DYNAMIC_PREPROCESSING.md)
 
 - [Implementation record](docs/IMPLEMENTATION_RECORD.md)
 - [Project status](docs/PROJECT_STATUS.md)
+- [Centralized bug tracker](docs/BUG_TRACKER.md)
+- [Build supervisor runbook](docs/BUILD_SUPERVISOR.md)
 - [Six-architecture integration and dataset-independent readiness audit](docs/ARCHITECTURE_INTEGRATION_AUDIT.md)
 - [Change log](docs/CHANGELOG.md)
 - [Repository instructions](AGENTS.md)
@@ -19,30 +21,31 @@ The v1.2 builder implements independent HQ-SAM 2 box prompts, DINOv2 C2 filterin
 
 ## Running the pipeline
 
-Use Python 3.12.10 with CUDA 12.8, Git on PATH and the [pinned packages](requirements.txt). The HQ-SAM 2 source must be the sam-hq2 directory of SysCV/sam-hq at e696978d60352dc9a26b12631cd91781502c6546. Both checkpoint hashes are enforced. Run from this checkout.
+Use Python 3.12.10 with CUDA 12.8, Git on PATH and the [pinned packages](requirements.txt). The HQ-SAM 2 source must be the `sam-hq2` directory of `SysCV/sam-hq` at `e696978d60352dc9a26b12631cd91781502c6546`. Active `C0 + D_adapt` extraction verifies and loads only the pinned HQ-SAM 2 checkpoint (`sam2.1_hq_hiera_large.pt`) and never instantiates or hashes DINOv2 (historical `C2` weights remain on disk for legacy compatibility only). Run from this checkout.
 
 See [acquisition and restart instructions](docs/DOWNLOADS.md), [storage evidence](docs/storage/README.md) and the [Arrow contract](configs/METADATA_SCHEMA.json). Keep all data, weights and credentials outside Git.
 
 ~~~powershell
-python -m unittest discover -s tests -v
-python src/build.py --estimate-storage
-python src/build.py --smoke
-python scripts/regression.py
+$env:PYTHONPATH = "src;tests"
+python -B -m unittest discover -s tests -v
+python -B src/build.py --config D:/osr_c0_v13.yaml --estimate-storage
+python -B src/build.py --config D:/osr_c0_v13.yaml --smoke
+python -B scripts/regression.py --config D:/osr_c0_v13.yaml
 ~~~
 
-Smoke uses five validation images, an audited CSV and local XML. Class indices are diagnostic only. Compare smoke-v1.2 to preserved smoke-v1.1 under the same destination. For temporary diagnostic regeneration substitute a real instance ID below.
+Smoke uses five validation images, an audited CSV and local XML (`D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0`). Class indices are diagnostic only. Method-aware C0 regression verifies SAM determinism against `D:/OSR-Datasets-v1.3/smoke-v1.3`, `raw_mask == filtered_mask`, `D_adapt` expansion, `packbits_v1` masks, tight-rect RGB fidelity, and zero DINOv2. For temporary diagnostic regeneration substitute a real instance ID below.
 
 ~~~powershell
-python src/build.py --smoke --diagnose-instance ID --diagnose-out D:/OSR-Diagnostics
+python -B src/build.py --config D:/osr_c0_v13.yaml --smoke --diagnose-instance ID --diagnose-out D:/OSR-Diagnostics
 ~~~
 
-Acquisition of required CLS-LOC inputs is authorized across phases. After acquisition and [inventory verification](docs/DOWNLOADS.md), use one external configuration throughout. Production uses official one-based devkit IDs and validation labels.
+Acquisition of required CLS-LOC inputs is complete and verified across all canonical archives. Production `v1.3` (`C0 + D_adapt`) readiness, integrity, benchmark, QC, and supervisor verification use external `D:/osr_c0_v13.yaml` (`D:/OSR-Datasets-v1.3-c0`), with full production launch managed via the persistent [build supervisor](docs/BUILD_SUPERVISOR.md) once manual visual QC approval is granted.
 
 ~~~powershell
-python src/build.py --config D:/osr.yaml --smoke
-python scripts/regression.py --config D:/osr.yaml
-python src/build.py --config D:/osr.yaml --estimate-storage
-python src/build.py --config D:/osr.yaml
+python -B scripts/verify_constructed_datasets.py --config D:/osr_c0_v13.yaml --smoke --full-pixel-check
+python -B scripts/benchmark_v13.py --config D:/osr_c0_v13.yaml --output D:/OSR-Datasets-v1.3-c0-analysis/resource_recalc_v13_c0.json
+python -B scripts/qc_sample_v13.py --config D:/osr_c0_v13.yaml --output-dir D:/OSR-Datasets-v1.3-c0-analysis/qc_sample
+python -B scripts/build_supervisor.py verify --config D:/osr_c0_v13.yaml --no-scheduler --json
 ~~~
 
 Use one writer. Repeat the same build command to resume. SQLite tracks sources and instances. The pipeline validates PNGs and packed masks, rehydrates compacted records from Parquet and rebuilds reports. Use a fresh destination for changed inputs, configuration, pipeline code or environment. Inspect warnings, audit results, duplicate candidates and active split lists before use.

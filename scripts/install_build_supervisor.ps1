@@ -5,10 +5,10 @@ param(
 
     [switch]$StartNow,
 
-    [string]$TaskName = 'OSR-ImageNet-Build-v13-Supervisor',
-    [string]$ConfigPath = 'D:/osr_v13.yaml',
-    [string]$DatasetRoot = 'D:/OSR-Datasets-v1.3',
-    [string]$AnalysisOutput = 'D:/OSR-Datasets-v1.3-analysis',
+    [string]$TaskName = 'OSR-ImageNet-Build-v13-C0-Supervisor',
+    [string]$ConfigPath = 'D:/osr_c0_v13.yaml',
+    [string]$DatasetRoot = 'D:/OSR-Datasets-v1.3-c0',
+    [string]$AnalysisOutput = 'D:/OSR-Datasets-v1.3-c0-analysis',
     [string]$PythonExe = '',
     [string]$PythonWExe = '',
     [int]$PollSeconds = 30,
@@ -182,7 +182,7 @@ switch ($Action) {
                 -Trigger @($logonTrigger, $periodicTrigger) `
                 -Principal $principal `
                 -Settings $settings `
-                -Description "Persistent self-recovering ImageNet-1K v1.3 foreground extraction supervisor (OSR Research)." `
+                -Description "Persistent self-recovering ImageNet-1K v1.3 (C0 + D_adapt) foreground extraction supervisor (OSR Research)." `
                 -Force | Out-Null
         } catch {
             Write-Error "Failed to register Scheduled Task '$TaskName': $_"

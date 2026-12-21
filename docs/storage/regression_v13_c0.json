@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.3.0",
+  "preprocessing_version": "1.3",
+  "component_filtering_strategy": "C0",
+  "boundary_expansion_strategy": "D_adapt",
+  "storage_layout": "native_tight_rect_v1",
+  "zero_dinov2": true,
+  "matched": 7,
+  "total": 7,
+  "run_id": "run_smoke_140bdb312243",
+  "commit": "aa3d10cf828497fef037c8fcc45e901116404802",
+  "sources": 5,
+  "diagnostics_checked": 7,
+  "sam_determinism_baseline_dir": "D:\\OSR-Datasets-v1.3\\smoke-v1.3",
+  "sam_determinism_matched_instances": 7,
+  "c2_rejected_component_instances_recovered": [
+    {
+      "instance_id": "ILSVRC2012_val_00000293__box_00",
+      "c2_rejected_component_ids": [
+        "ILSVRC2012_val_00000293__box_00__comp_002"
+      ],
+      "c2_raw_mask_area_px": 17723,
+      "c2_filtered_mask_area_px": 17717,
+      "c0_filtered_mask_area_px": 17723,
+      "c2_expanded_mask_area_px": 18515,
+      "c0_expanded_mask_area_px": 18531
+    },
+    {
+      "instance_id": "ILSVRC2012_val_00008496__box_00",
+      "c2_rejected_component_ids": [
+        "ILSVRC2012_val_00008496__box_00__comp_003"
+      ],
+      "c2_raw_mask_area_px": 177564,
+      "c2_filtered_mask_area_px": 177563,
+      "c0_filtered_mask_area_px": 177564,
+      "c2_expanded_mask_area_px": 179309,
+      "c0_expanded_mask_area_px": 179322
+    }
+  ],
+  "p1_experimental_provenance": {
+    "report_path": "C:/Users/Aashutosh Raj/Desktop/test research/docs/FOREGROUND_FILTERING_REPORT.md",
+    "miou": 0.867695,
+    "boundary_f1": 0.892546,
+    "foreground_recall": 0.937303,
+    "foreground_precision": 0.924336,
+    "failure_rate_pct": 3.85,
+    "projected_runtime_hours": 64.4,
+    "speedup_vs_c2_dinov2": 4.92
+  },
+  "v13_c0_bytes": 2473452,
+  "v13_c0_fg_png_bytes": 739872,
+  "tight_rect_pixels": 537484,
+  "square_canvas_pixels": 965015,
+  "square_padding_pixels_saved": 427531,
+  "square_padding_pixel_savings_percent": 44.3
+}

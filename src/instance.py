@@ -84,6 +84,18 @@ _SQUARE_ONLY_FIELDS = (
 )
 
 
+def _resolve_strategy_and_pv(filtering_strategy: str, preprocessing_version: str | None) -> tuple[str, str]:
+    strategy = str(filtering_strategy)
+    if strategy not in ("C0", "C2"):
+        raise ValueError(f"Unsupported filtering_strategy: {filtering_strategy!r}")
+    pv = ("1.3" if strategy == "C0" else "1.2") if preprocessing_version is None else str(preprocessing_version)
+    if (strategy, pv) not in (("C0", "1.3"), ("C2", "1.2")):
+        raise ValueError(
+            f"Incompatible filtering_strategy={strategy!r} and preprocessing_version={pv!r}"
+        )
+    return strategy, pv
+
+
 def schema(schema_version: str = "1.3.0") -> pa.Schema:
     """Return the canonical PyArrow metadata schema for the requested version."""
     sv = str(schema_version)
@@ -233,6 +245,36 @@ def verify(root: Path | str, rec: dict[str, Any], mask_packed: bytes | None = No
             if m.get("qc_status") != "REJECTED" or m.get("disposition") != "REJECTED":
                 raise ValueError("Empty mask must have qc_status == REJECTED and disposition == REJECTED")
 
+    strategy = m.get("component_filtering_strategy")
+    if strategy == "C0":
+        if m.get("preprocessing_version") != "1.3":
+            raise ValueError(f"C0 requires preprocessing_version='1.3', got {m.get('preprocessing_version')!r}")
+        if m.get("feature_extractor_architecture") != "none":
+            raise ValueError(f"C0 requires feature_extractor_architecture='none', got {m.get('feature_extractor_architecture')!r}")
+        if m.get("feature_extractor_checkpoint") != "none":
+            raise ValueError(f"C0 requires feature_extractor_checkpoint='none', got {m.get('feature_extractor_checkpoint')!r}")
+        if m.get("similarity_threshold") is not None:
+            raise ValueError(f"C0 requires similarity_threshold=None, got {m.get('similarity_threshold')!r}")
+        if len(m.get("component_similarity_scores") or {}) != 0:
+            raise ValueError("C0 requires empty component_similarity_scores")
+        if len(m.get("component_rejection_reasons") or {}) != 0:
+            raise ValueError("C0 requires empty component_rejection_reasons")
+        if len(m.get("rejected_component_ids") or []) != 0:
+            raise ValueError("C0 requires empty rejected_component_ids")
+        if int(m["component_filtered_mask_area_px"]) != int(m["raw_mask_area_px"]):
+            raise ValueError("C0 requires component_filtered_mask_area_px == raw_mask_area_px")
+        if "SIMILARITY_UNCERTAIN" in (m.get("qc_flags") or []):
+            raise ValueError("C0 forbids SIMILARITY_UNCERTAIN QC flag")
+    elif strategy == "C2":
+        if m.get("preprocessing_version") != "1.2":
+            raise ValueError(f"C2 requires preprocessing_version='1.2', got {m.get('preprocessing_version')!r}")
+        if m.get("feature_extractor_architecture") != ARCH:
+            raise ValueError(f"C2 requires feature_extractor_architecture={ARCH!r}, got {m.get('feature_extractor_architecture')!r}")
+        if m.get("feature_extractor_checkpoint") != f"{DINO}:{HASH[DINO]}":
+            raise ValueError("C2 feature_extractor_checkpoint mismatch")
+    else:
+        raise ValueError(f"Unsupported component_filtering_strategy: {strategy!r}")
+
     row = {**m, "mask_packed": mask_packed}
     if set(row) != set(target_schema.names):
         raise ValueError("Metadata field mismatch")
@@ -250,13 +292,20 @@ def extract(
     b: dict[str, Any],
     classes: dict[str, list[Any]],
     *,
-    run_id: str = "",
+    run_id: str = "smoke",
     schema_version: str = "1.3.0",
+    preprocessing_version: str | None = None,
+    filtering_strategy: str = "C0",
 ) -> tuple[dict[str, Any], bytes | None]:
-    """Run HQ-SAM 2, C2 filtering, and D_adapt in memory, persist only final RGB PNG, and return (rec, mask_packed)."""
+    """Run HQ-SAM 2, component filtering (C0 or legacy C2), and D_adapt in memory; return (rec, mask_packed)."""
     sv = str(schema_version)
     if sv not in ("1.3.0", "1.2.0"):
         raise ValueError(f"Unsupported schema_version: {schema_version!r}")
+    strategy, pv = _resolve_strategy_and_pv(filtering_strategy, preprocessing_version)
+    if strategy == "C0":
+        assert getattr(models, "net", None) is None, "DINOv2 model must be None under C0"
+        if getattr(models, "filtering_strategy", "C0") != "C0":
+            raise ValueError(f"Models filtering_strategy={models.filtering_strategy!r} incompatible with C0")
 
     root_path = Path(root)
     sid, split, w = source["source_image_id"], source["split"], source["wnid"]
@@ -275,14 +324,29 @@ def extract(
     if source["warning"]:
         flags.append("CORRUPT_JPEG_DECODE")
 
-    f, parts, vectors = filter_mask(rgb, raw, box, peers, iid, models.features, flags)
+    f, parts, vectors = filter_mask(
+        rgb,
+        raw,
+        box,
+        peers,
+        iid,
+        None if strategy == "C0" else models.features,
+        flags,
+        filtering_strategy=strategy,
+    )
     f = np.asarray(f, dtype=bool)
     if (f & ~raw).any():
         raise ValueError("Filtered pixels outside raw mask")
+    if strategy == "C0":
+        if not np.array_equal(f, raw):
+            raise ValueError("C0 requires component-filtered mask to equal raw mask")
+        rejected_mask = np.zeros_like(raw, dtype=bool)
+    else:
+        rejected_mask = raw & ~f
 
-    e, radius = expand(f, raw & ~f)
+    e, radius = expand(f, rejected_mask)
     e = np.asarray(e, dtype=bool)
-    if (e & (raw & ~f)).any() or (f & ~e).any():
+    if (e & rejected_mask).any() or (f & ~e).any():
         raise ValueError("Expansion invariant failure")
 
     files: dict[str, str] = {}
@@ -462,14 +526,14 @@ def extract(
         "largest_component_area_px": area,
         "largest_component_fraction": float(area / max(1, raw_area)),
         "secondary_component_ids": ids[1:],
-        "component_similarity_scores": {a["id"]: float(a["score"]) for a in parts[1:]},
-        "similarity_threshold": 0.3 if vectors else None,
+        "component_similarity_scores": {} if strategy == "C0" else {a["id"]: float(a["score"]) for a in parts[1:]},
+        "similarity_threshold": None if strategy == "C0" else (0.3 if vectors else None),
         "accepted_component_ids": accepted,
-        "rejected_component_ids": list(rejected),
-        "component_rejection_reasons": rejected,
-        "component_filtering_strategy": "C2",
-        "feature_extractor_architecture": ARCH,
-        "feature_extractor_checkpoint": f"{DINO}:{HASH[DINO]}",
+        "rejected_component_ids": [] if strategy == "C0" else list(rejected),
+        "component_rejection_reasons": {} if strategy == "C0" else rejected,
+        "component_filtering_strategy": strategy,
+        "feature_extractor_architecture": "none" if strategy == "C0" else ARCH,
+        "feature_extractor_checkpoint": "none" if strategy == "C0" else f"{DINO}:{HASH[DINO]}",
         "boundary_expansion_strategy": "D_adapt",
         "boundary_expansion_radius_px": int(radius),
         "additional_retained_px": expanded_area - filtered_area,
@@ -508,7 +572,7 @@ def extract(
         "mask_packed_sha256": mask_sha,
         "disposition": disposition,
         "schema_version": sv,
-        "preprocessing_version": "1.2",
+        "preprocessing_version": pv,
         "run_id": str(run_id),
         "bbox_image_path": source.get("image", ""),
         "bbox_annotation_path": source.get("xml", ""),
@@ -656,11 +720,18 @@ def diagnose_instance(
     *,
     run_id: str = "",
     schema_version: str = "1.3.0",
+    preprocessing_version: str | None = None,
+    filtering_strategy: str = "C0",
 ) -> Path:
-    """Regenerate intermediate masks, foregrounds, component metadata, and embeddings for a single instance."""
+    """Regenerate intermediate masks, foregrounds, component metadata, and (under C2) embeddings for a single instance."""
     sv = str(schema_version)
     if sv not in ("1.3.0", "1.2.0"):
         raise ValueError(f"Unsupported schema_version: {schema_version!r}")
+    strategy, pv = _resolve_strategy_and_pv(filtering_strategy, preprocessing_version)
+    if strategy == "C0":
+        assert getattr(models, "net", None) is None, "DINOv2 model must be None under C0"
+        if getattr(models, "filtering_strategy", "C0") != "C0":
+            raise ValueError(f"Models filtering_strategy={models.filtering_strategy!r} incompatible with C0")
 
     sid = source_row["source_image_id"]
     split = source_row.get("split", source_row.get("source_split"))
@@ -681,14 +752,29 @@ def diagnose_instance(
     if source_row.get("warning"):
         flags.append("CORRUPT_JPEG_DECODE")
 
-    f, parts, vectors = filter_mask(source_rgb, raw, xy, peers, iid, models.features, flags)
+    f, parts, vectors = filter_mask(
+        source_rgb,
+        raw,
+        xy,
+        peers,
+        iid,
+        None if strategy == "C0" else models.features,
+        flags,
+        filtering_strategy=strategy,
+    )
     f = np.asarray(f, dtype=bool)
     if (f & ~raw).any():
         raise ValueError("Filtered pixels outside raw mask")
+    if strategy == "C0":
+        if not np.array_equal(f, raw):
+            raise ValueError("C0 requires component-filtered mask to equal raw mask")
+        rejected_mask = np.zeros_like(raw, dtype=bool)
+    else:
+        rejected_mask = raw & ~f
 
-    e, radius = expand(f, raw & ~f)
+    e, radius = expand(f, rejected_mask)
     e = np.asarray(e, dtype=bool)
-    if (e & (raw & ~f)).any() or (f & ~e).any():
+    if (e & rejected_mask).any() or (f & ~e).any():
         raise ValueError("Expansion invariant failure")
 
     inst_dir = Path(out_dir) / iid
@@ -699,6 +785,10 @@ def diagnose_instance(
         if m.any():
             _, rgba = crop(source_rgb, m)
             png(inst_dir / "foregrounds" / f"{name}.png", rgba)
+    if strategy == "C0":
+        with Image.open(inst_dir / "masks" / "raw.png") as raw_im, Image.open(inst_dir / "masks" / "component_filtered.png") as filt_im:
+            if not np.array_equal(np.asarray(raw_im), np.asarray(filt_im)):
+                raise ValueError("C0 raw.png and component_filtered.png pixel mismatch")
 
     if e.any():
         if sv == "1.3.0":
@@ -728,14 +818,19 @@ def diagnose_instance(
         text.flush()
         text.detach()
 
-    if vectors:
+    if vectors and strategy != "C0":
         with atomic(inst_dir / "components" / "embeddings.npz") as stream:
             np.savez_compressed(stream, **vectors)
 
     class_id, class_name = classes[w]
     summary = {
         "schema_version": sv,
-        "preprocessing_version": "1.2",
+        "preprocessing_version": pv,
+        "component_filtering_strategy": strategy,
+        "boundary_expansion_strategy": "D_adapt",
+        "feature_extractor_architecture": "none" if strategy == "C0" else ARCH,
+        "feature_extractor_checkpoint": "none" if strategy == "C0" else f"{DINO}:{HASH[DINO]}",
+        "zero_dinov2": strategy == "C0",
         "run_id": str(run_id or "diagnostic"),
         "instance_id": iid,
         "source_image_id": sid,

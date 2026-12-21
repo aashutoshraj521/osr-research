@@ -1,10 +1,10 @@
 """Two-stage deterministic seeded stratified QC sampling & real extraction under schema 1.3.0.
 
 Samples from real audited ImageNet-1K CLS-LOC metadata and official TAR/XML archives,
-runs C2 + D_adapt v1.3.0 extraction in an isolated temporary workspace, and writes
-quantitative summaries plus representative visual contact sheets strictly to
-``D:/OSR-Datasets-v1.3-analysis/qc_sample/`` without auto-excluding flagged instances
-or claiming unperformed manual review.
+runs C0 + D_adapt (or legacy C2) v1.3.0 extraction in an isolated temporary workspace,
+and writes quantitative summaries plus 4-panel representative visual contact sheets
+strictly to an external analysis directory (default ``D:/OSR-Datasets-v1.3-c0-analysis/qc_sample/``)
+without auto-excluding flagged instances or claiming unperformed manual review.
 """
 
 from __future__ import annotations
@@ -39,12 +39,15 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from build import resolve_methodology  # noqa: E402
 from instance import extract, review  # noqa: E402
-from storage import decode, ingest, load_instance_rgb_and_mask, write  # noqa: E402
-from vision import HASH, Models, initialize, seed, sha  # noqa: E402
+from storage import decode, ingest, load_instance_rgb_and_mask, pack_mask, unpack_mask, write  # noqa: E402
+from vision import Models, expected_hashes, initialize, seed, sha  # noqa: E402
 
 DEFAULT_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
-DEFAULT_OUTPUT_DIR = Path("D:/OSR-Datasets-v1.3-analysis/qc_sample")
+DEFAULT_C0_OUTPUT_DIR = Path("D:/OSR-Datasets-v1.3-c0-analysis/qc_sample")
+DEFAULT_C2_OUTPUT_DIR = Path("D:/OSR-Datasets-v1.3-analysis/qc_sample")
+DEFAULT_OUTPUT_DIR = DEFAULT_C0_OUTPUT_DIR
 
 
 def _check_safe_output_dir(out_dir: Path) -> None:
@@ -54,6 +57,7 @@ def _check_safe_output_dir(out_dir: Path) -> None:
         Path("D:/OSR-Datasets").resolve(),
         Path("D:/OSR-Datasets-v1.2").resolve(),
         Path("D:/OSR-Datasets-v1.3").resolve(),
+        Path("D:/OSR-Datasets-v1.3-c0").resolve(),
     ]
     for fp in forbidden:
         if resolved == fp or resolved.is_relative_to(fp):
@@ -274,7 +278,13 @@ def _select_stage_a_pool(
     return pool, stratum_draw_counts
 
 
-def _classify_post_extraction_strata(meta: dict[str, Any], mask: np.ndarray | None, fg_rgb: np.ndarray | None) -> list[str]:
+def _classify_post_extraction_strata(
+    meta: dict[str, Any],
+    mask: np.ndarray | None,
+    fg_rgb: np.ndarray | None,
+    *,
+    filtering_strategy: str = "C0",
+) -> list[str]:
     tags: list[str] = []
     exp_area = int(meta["expanded_mask_area_px"])
     filt_area = int(meta["component_filtered_mask_area_px"])
@@ -318,16 +328,17 @@ def _classify_post_extraction_strata(meta: dict[str, Any], mask: np.ndarray | No
     if float(meta["hq_sam2_pred_iou"]) < 0.70 or "LOW_PRED_IOU" in qc_flags:
         tags.append("low_pred_iou")
 
-    scores = dict(meta.get("component_similarity_scores") or [])
-    if any(0.260 <= float(s) < 0.340 for s in scores.values()) or "SIMILARITY_UNCERTAIN" in qc_flags:
-        tags.append("ambiguous_sim")
+    if filtering_strategy != "C0":
+        scores = dict(meta.get("component_similarity_scores") or {})
+        if any(0.260 <= float(s) < 0.340 for s in scores.values()) or "SIMILARITY_UNCERTAIN" in qc_flags:
+            tags.append("ambiguous_sim")
+        if len(meta.get("rejected_component_ids") or []) > 0:
+            tags.append("guarded_rejected_components")
 
     r = int(meta["boundary_expansion_radius_px"])
     tags.append(f"dilation_r{r}")
     if (3072 <= filt_area <= 5120) or (28672 <= filt_area <= 36864):
         tags.append("dilation_boundary_area")
-    if len(meta.get("rejected_component_ids") or []) > 0:
-        tags.append("guarded_rejected_components")
 
     black_px = int((fg_rgb[mask] == 0).all(axis=1).sum())
     if black_px > 0:
@@ -336,23 +347,58 @@ def _classify_post_extraction_strata(meta: dict[str, Any], mask: np.ndarray | No
     return tags
 
 
+class _CapturePredictModels:
+    """Thin wrapper that captures raw HQ-SAM 2 masks during extract() with zero extra GPU calls."""
+
+    def __init__(self, inner: Models):
+        self._inner = inner
+        self.net = inner.net
+        self.filtering_strategy = inner.filtering_strategy
+        self.last_raw_mask: np.ndarray | None = None
+
+    def encode(self, rgb: np.ndarray) -> None:
+        self._inner.encode(rgb)
+
+    def predict(self, box):
+        raw, score, stability = self._inner.predict(box)
+        self.last_raw_mask = np.asarray(raw, dtype=bool).copy()
+        return raw, score, stability
+
+    def features(self, rgb, labels, order):
+        return self._inner.features(rgb, labels, order)
+
+
 def _render_qc_contact_sheets(
     selected_records: list[dict[str, Any]],
     source_rgb_cache: dict[str, np.ndarray],
     fg_dir: Path,
     visuals_dir: Path,
+    *,
+    filtering_strategy: str = "C0",
 ) -> list[str]:
     visuals_dir.mkdir(parents=True, exist_ok=True)
     sheet_paths: list[str] = []
     per_sheet = 10
-    tile_w, tile_h = 220, 170
-    row_h = 185
-    sheet_w = tile_w * 3 + 380
+    tile_w, tile_h = 210, 165
+    header_h = 24
+    row_h = 182
+    sheet_w = tile_w * 4 + 390
+
+    panel_titles = (
+        "orig+bbox",
+        "raw==filtered C0" if filtering_strategy == "C0" else "filtered C2",
+        "D_adapt boundary",
+        "final tight-rect RGB",
+    )
 
     for sheet_idx in range(0, len(selected_records), per_sheet):
         chunk = selected_records[sheet_idx : sheet_idx + per_sheet]
-        sheet = Image.new("RGB", (sheet_w, row_h * len(chunk)), "#1e1e1e")
+        sheet = Image.new("RGB", (sheet_w, header_h + row_h * len(chunk)), "#1e1e1e")
         draw_sheet = ImageDraw.Draw(sheet)
+
+        for col_i, title in enumerate(panel_titles):
+            draw_sheet.text((col_i * tile_w + 10, 4), title, fill="#a8d8ff")
+        draw_sheet.text((tile_w * 4 + 16, 4), "C0 QC Metadata & Strata", fill="#a8d8ff")
 
         for r_idx, item in enumerate(chunk):
             meta = item["meta"]
@@ -366,21 +412,39 @@ def _render_qc_contact_sheets(
 
             if meta["final_image_path"] and int(meta["expanded_mask_area_px"]) > 0:
                 fg_rgb, fg_mask = load_instance_rgb_and_mask(fg_dir, item["parquet_row"], verify_hashes=False)
-                mask_im = Image.fromarray(fg_mask.astype(np.uint8) * 255, mode="L").convert("RGB")
+                cx0, cy0, cx1, cy1 = [int(v) for v in meta["crop_bbox_xyxy"]]
+                raw_packed = item.get("raw_mask_packed")
+                if raw_packed is not None:
+                    raw_full = unpack_mask(
+                        raw_packed,
+                        int(meta["orig_height"]),
+                        int(meta["orig_width"]),
+                    )
+                    raw_crop = raw_full[cy0:cy1, cx0:cx1]
+                else:
+                    raw_crop = fg_mask
+                raw_im = Image.fromarray(raw_crop.astype(np.uint8) * 255, mode="L").convert("RGB")
+                boundary_vis = np.zeros((*fg_mask.shape, 3), dtype=np.uint8)
+                boundary_vis[:] = np.array([16, 16, 16], dtype=np.uint8)
+                boundary_vis[raw_crop] = np.array([110, 220, 120], dtype=np.uint8)
+                added_boundary = fg_mask & ~raw_crop
+                boundary_vis[added_boundary] = np.array([255, 215, 40], dtype=np.uint8)
+                boundary_im = Image.fromarray(boundary_vis, mode="RGB")
                 fg_im = Image.fromarray(fg_rgb, mode="RGB")
             else:
-                mask_im = Image.new("RGB", (128, 128), "#441111")
+                raw_im = Image.new("RGB", (128, 128), "#441111")
+                boundary_im = Image.new("RGB", (128, 128), "#441111")
                 fg_im = Image.new("RGB", (128, 128), "#441111")
-                ImageDraw.Draw(mask_im).text((12, 54), "EMPTY_MASK", fill="white")
-                ImageDraw.Draw(fg_im).text((12, 54), "EMPTY_MASK", fill="white")
+                for empty_tile in (raw_im, boundary_im, fg_im):
+                    ImageDraw.Draw(empty_tile).text((12, 54), "EMPTY_MASK", fill="white")
 
-            y0 = r_idx * row_h + 6
-            for col_i, tile in enumerate((orig_im, mask_im, fg_im)):
+            y0 = header_h + r_idx * row_h + 6
+            for col_i, tile in enumerate((orig_im, raw_im, boundary_im, fg_im)):
                 t = tile.copy()
                 t.thumbnail((tile_w - 10, tile_h))
                 sheet.paste(t, (col_i * tile_w + 8, y0))
 
-            text_x = tile_w * 3 + 16
+            text_x = tile_w * 4 + 16
             strata_str = ", ".join(item["strata"][:6])
             if len(item["strata"]) > 6:
                 strata_str += f" (+{len(item['strata']) - 6})"
@@ -388,9 +452,9 @@ def _render_qc_contact_sheets(
             lines = [
                 f"{meta['instance_id']} [{meta['source_split']}]",
                 f"wnid={meta['wnid']} ({meta['class_name'][:28]})",
-                f"crop={meta['crop_h']}x{meta['crop_w']} fg={meta['foreground_pixel_count']}px r={meta['boundary_expansion_radius_px']}",
-                f"pred_iou={meta['hq_sam2_pred_iou']:.3f} comp={meta['connected_component_count']} disp={meta['disposition']}",
-                f"black_fg={item['black_fg_px']}px rej_comp={len(meta.get('rejected_component_ids') or [])}",
+                f"crop={meta['crop_h']}x{meta['crop_w']} fg={meta['foreground_pixel_count']}px r={meta['boundary_expansion_radius_px']} (+{meta['additional_retained_px']}px)",
+                f"raw==filt={meta['raw_mask_area_px']==meta['component_filtered_mask_area_px']} ({meta['raw_mask_area_px']}) strat={meta.get('component_filtering_strategy')}",
+                f"pred_iou={meta['hq_sam2_pred_iou']:.3f} comp={meta['connected_component_count']} black_fg={item['black_fg_px']}px",
                 f"flags: {flags_str[:46]}",
                 f"strata: {strata_str[:46]}",
             ]
@@ -405,23 +469,32 @@ def _render_qc_contact_sheets(
 
 def run_qc_sample(
     *,
-    config_path: Path = Path("D:/osr_v13.yaml"),
+    config_path: Path = Path("D:/osr_c0_v13.yaml"),
     analysis_dir: Path = DEFAULT_ANALYSIS_DIR,
-    output_dir: Path = DEFAULT_OUTPUT_DIR,
+    output_dir: Path | None = DEFAULT_OUTPUT_DIR,
     pool_size: int = 200,
     target_sample_size: int = 84,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     if not (50 <= target_sample_size <= 100):
         raise ValueError(f"target_sample_size must be in [50, 100], got {target_sample_size}")
-    _check_safe_output_dir(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
     if cfg["reproducibility"]["master_seed"] != 42:
         raise ValueError("Master seed must be 42")
+
+    resolved_output_dir = (
+        Path(output_dir)
+        if output_dir is not None
+        else (DEFAULT_C0_OUTPUT_DIR if filtering_strategy == "C0" else DEFAULT_C2_OUTPUT_DIR)
+    )
+    _check_safe_output_dir(resolved_output_dir)
+    resolved_output_dir.mkdir(parents=True, exist_ok=True)
+    output_dir = resolved_output_dir
+
     initialize()
-    for name, digest in HASH.items():
+    for name, digest in expected_hashes(filtering_strategy).items():
         if sha(Path(cfg["weights"]) / name) != digest:
             raise ValueError(f"Checkpoint SHA-256 mismatch for {name}")
 
@@ -468,7 +541,14 @@ def run_qc_sample(
             )
             extracted_xmls.update(_extract_selected_xmls(Path(cfg[xml_key]), sp_stems, xml_stage / sp))
 
-        models = Models(Path(cfg["repo"]).resolve(), Path(cfg["weights"]))
+        raw_models = Models(
+            Path(cfg["repo"]).resolve(),
+            Path(cfg["weights"]),
+            filtering_strategy=filtering_strategy,
+        )
+        if filtering_strategy == "C0":
+            assert raw_models.net is None, "DINOv2 model must be None under C0"
+        models = _CapturePredictModels(raw_models)
         source_rgb_cache: dict[str, np.ndarray] = {}
         pool_instance_ids = {e["instance_id"] for e in pool_entries}
         stage_a_lookup = {e["instance_id"]: e["stage_a_strata"] for e in pool_entries}
@@ -485,15 +565,26 @@ def run_qc_sample(
             source_rgb_cache[sid] = rgb
             models.encode(rgb)
 
-            src_extracted: list[tuple[dict[str, Any], bytes | None]] = []
+            src_extracted: list[tuple[dict[str, Any], bytes | None, bytes | None]] = []
             for box in src_row["boxes"]:
                 rec, mask_packed = extract(
-                    models, fg_dir, rgb, src_row, box, classes, run_id="qc_sample_v13", schema_version="1.3.0"
+                    models,
+                    fg_dir,
+                    rgb,
+                    src_row,
+                    box,
+                    classes,
+                    run_id="qc_sample_v13",
+                    schema_version=schema_version,
+                    preprocessing_version=preprocessing_version,
+                    filtering_strategy=filtering_strategy,
                 )
-                src_extracted.append((rec, mask_packed))
+                raw_m = models.last_raw_mask
+                raw_packed = pack_mask(raw_m)["mask_packed"] if (raw_m is not None and raw_m.any()) else None
+                src_extracted.append((rec, mask_packed, raw_packed))
 
-            review(src_extracted, near=False, quarantine=False)
-            for rec, mask_packed in src_extracted:
+            review([(rec, mp) for rec, mp, _ in src_extracted], near=False, quarantine=False)
+            for rec, mask_packed, raw_packed in src_extracted:
                 meta = rec["meta"]
                 iid = meta["instance_id"]
                 if iid not in pool_instance_ids:
@@ -505,12 +596,15 @@ def run_qc_sample(
                 else:
                     fg_rgb, fg_mask = None, None
                     black_fg_px = 0
-                strata = _classify_post_extraction_strata(meta, fg_mask, fg_rgb)
+                strata = _classify_post_extraction_strata(
+                    meta, fg_mask, fg_rgb, filtering_strategy=filtering_strategy
+                )
                 pool_records.append(
                     {
                         "instance_id": iid,
                         "meta": meta,
                         "parquet_row": parquet_row,
+                        "raw_mask_packed": raw_packed,
                         "strata": strata,
                         "stage_a_strata": stage_a_lookup[iid],
                         "black_fg_px": black_fg_px,
@@ -575,7 +669,13 @@ def run_qc_sample(
             )
 
         selected_final.sort(key=lambda r: r["instance_id"])
-        visuals = _render_qc_contact_sheets(selected_final, source_rgb_cache, fg_dir, output_dir / "visuals")
+        visuals = _render_qc_contact_sheets(
+            selected_final,
+            source_rgb_cache,
+            fg_dir,
+            output_dir / "visuals",
+            filtering_strategy=filtering_strategy,
+        )
 
     # Build quantitative summaries & tabular exports
     pool_stratum_counts = Counter(st for r in pool_records for st in r["strata"])
@@ -621,6 +721,9 @@ def run_qc_sample(
             "wnid": m["wnid"],
             "class_name": m["class_name"],
             "schema_version": m["schema_version"],
+            "preprocessing_version": m["preprocessing_version"],
+            "component_filtering_strategy": m["component_filtering_strategy"],
+            "boundary_expansion_strategy": m["boundary_expansion_strategy"],
             "storage_layout": m["storage_layout"],
             "crop_h": ch,
             "crop_w": cw,
@@ -654,7 +757,11 @@ def run_qc_sample(
         writer.writerows(csv_rows)
 
     manifest = {
-        "schema_version": "1.3.0",
+        "schema_version": schema_version,
+        "preprocessing_version": preprocessing_version,
+        "component_filtering_strategy": filtering_strategy,
+        "boundary_expansion_strategy": expansion_strategy,
+        "zero_dinov2": filtering_strategy == "C0",
         "storage_layout": "native_tight_rect_v1",
         "master_seed": 42,
         "seed_algorithm": "sha256_seed_v1",
@@ -671,6 +778,11 @@ def run_qc_sample(
         "runtime_seconds": round(time.perf_counter() - t0, 2),
     }
     quant_summary = {
+        "schema_version": schema_version,
+        "preprocessing_version": preprocessing_version,
+        "component_filtering_strategy": filtering_strategy,
+        "boundary_expansion_strategy": expansion_strategy,
+        "zero_dinov2": filtering_strategy == "C0",
         "stage_a_pool": _summary_stats(pool_records),
         "stage_b_selected_sample": _summary_stats(selected_final),
         "observed_pool_stratum_counts": dict(sorted(pool_stratum_counts.items())),
@@ -686,9 +798,9 @@ def run_qc_sample(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
     parser.add_argument("--analysis-dir", type=Path, default=DEFAULT_ANALYSIS_DIR)
-    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--pool-size", type=int, default=200)
     parser.add_argument("--target-sample-size", type=int, default=84)
     args = parser.parse_args(argv)

@@ -15,17 +15,24 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
 from vision import (  # noqa: E402
+    ARCH,
     DINO,
     HASH,
     SAM,
+    SAM_HASH,
+    Models,
     centre,
     crop,
     expand,
+    expected_hashes,
     filter_mask,
     np,
     prepare,
     seed,
 )
+import vision  # noqa: E402
+import cv2  # noqa: E402
+from scipy.ndimage import distance_transform_edt  # noqa: E402
 import build  # noqa: E402
 from build import duplicate_index  # noqa: E402
 from instance import (  # noqa: E402
@@ -596,7 +603,14 @@ class Tests(unittest.TestCase):
                 corrected=False,
             )
             rec, mask_packed = extract(
-                FixtureMulti(), root, rgb, src, box, {"n01440764": [0, "tench"]}, run_id="run_mul"
+                FixtureMulti(),
+                root,
+                rgb,
+                src,
+                box,
+                {"n01440764": [0, "tench"]},
+                run_id="run_mul",
+                filtering_strategy="C2",
             )
             m = rec["meta"]
             self.assertEqual(m["connected_component_count"], 2)
@@ -624,7 +638,7 @@ class Tests(unittest.TestCase):
             # Explicit schema_version="1.2.0" legacy compatibility in extract & verify
             rec12, mask12 = extract(
                 FixtureMulti(), root / "v12", rgb, src, box, {"n01440764": [0, "tench"]},
-                run_id="run_mul12", schema_version="1.2.0",
+                run_id="run_mul12", schema_version="1.2.0", filtering_strategy="C2",
             )
             m12 = rec12["meta"]
             self.assertEqual(m12["schema_version"], "1.2.0")
@@ -959,9 +973,11 @@ class Tests(unittest.TestCase):
             src = dict(source_image_id="diag", split="validation", wnid="n01440764", boxes=[box], sha="9" * 64, dhash="a" * 16, warning=False, corrected=False)
             classes = {"n01440764": [0, "tench"]}
 
-            # Non-empty diagnostic output (default schema 1.3.0 tight rect)
+            # Non-empty diagnostic output (default schema 1.3.0 tight rect, explicit C2)
             out_dir = tmp / "diag_out"
-            inst_dir = diagnose_instance(FixtureMulti(), rgb, src, box, classes, out_dir)
+            inst_dir = diagnose_instance(
+                FixtureMulti(), rgb, src, box, classes, out_dir, filtering_strategy="C2"
+            )
             self.assertEqual(inst_dir, out_dir / "diag__box_00")
             for rel in (
                 "masks/raw.png",
@@ -987,7 +1003,9 @@ class Tests(unittest.TestCase):
 
             # Empty-mask diagnostic must succeed cleanly without Empty foreground crash
             rgb_empty = np.full((12, 12, 3), 100, np.uint8)
-            emp_dir = diagnose_instance(FixtureEmpty(), rgb_empty, src, box, classes, tmp / "diag_empty")
+            emp_dir = diagnose_instance(
+                FixtureEmpty(), rgb_empty, src, box, classes, tmp / "diag_empty", filtering_strategy="C2"
+            )
             for rel in (
                 "masks/raw.png",
                 "masks/component_filtered.png",
@@ -1000,12 +1018,14 @@ class Tests(unittest.TestCase):
             self.assertTrue(emp_summary["empty_mask"])
             self.assertFalse((emp_dir / "final_rgb.png").exists())
 
-            # Production config defaults
+            # Production config defaults (C0 + D_adapt, v1.3)
             prod_cfg = yaml.safe_load((REPO_ROOT / "configs" / "production.yaml").read_text(encoding="utf8"))
             self.assertFalse(prod_cfg["diagnostic_mode"])
             self.assertEqual(prod_cfg["schema_version"], "1.3.0")
-            self.assertEqual(prod_cfg["smoke_dir"], "smoke-v1.3")
-            self.assertEqual(prod_cfg["preprocessing_version"], "1.2")
+            self.assertEqual(prod_cfg["smoke_dir"], "smoke-v1.3-c0")
+            self.assertEqual(prod_cfg["preprocessing_version"], "1.3")
+            self.assertEqual(prod_cfg["component_filtering_strategy"], "C0")
+            self.assertEqual(prod_cfg["boundary_expansion_strategy"], "D_adapt")
             self.assertEqual(prod_cfg["parquet_compression"], "zstd")
 
             # Storage estimator works even when destination subdir does not exist yet
@@ -1390,6 +1410,457 @@ class Tests(unittest.TestCase):
                 written_est["existing_local_inventory"]["missing_selective_downloads"]["ILSVRC2012_img_val.tar"],
                 6_744_924_160,
             )
+
+    # ------------------------------------------------------------------
+    # C0 + D_adapt (v1.3) black-box acceptance & regression tests
+    # ------------------------------------------------------------------
+    def test_models_c0_skips_dinov2_and_hashes(self):
+        self.assertEqual(expected_hashes("C0"), SAM_HASH)
+        self.assertEqual(set(expected_hashes("C0")), {SAM})
+        self.assertEqual(expected_hashes("C2"), HASH)
+        with self.assertRaises(ValueError):
+            expected_hashes("C1")
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            repo = tmp / "fake_sam_repo"
+            pkg = repo / "sam2"
+            pkg.mkdir(parents=True)
+            (pkg / "__init__.py").write_text("", encoding="utf8")
+            (pkg / "build_sam.py").write_text(
+                "def build_sam2(cfg, ckpt, device='cuda', mode='eval', apply_postprocessing=True):\n"
+                "    return {'cfg': cfg, 'ckpt': ckpt, 'device': device}\n",
+                encoding="utf8",
+            )
+            (pkg / "sam2_image_predictor.py").write_text(
+                "class SAM2ImagePredictor:\n"
+                "    def __init__(self, model):\n"
+                "        self.model = model\n",
+                encoding="utf8",
+            )
+            weights = tmp / "weights"
+            weights.mkdir()
+            (weights / SAM).write_bytes(b"sam-placeholder")
+            # Intentionally do NOT create weights/DINO
+
+            orig_sys_path = list(sys.path)
+            try:
+                for mod in list(sys.modules):
+                    if mod == "sam2" or mod.startswith("sam2."):
+                        sys.modules.pop(mod, None)
+                with (
+                    patch.dict(sys.modules, {"timm": None}),
+                    patch.object(vision, "sha", side_effect=lambda p: HASH[SAM] if Path(p).name == SAM else "bad"),
+                ):
+                    m = Models(repo, weights, filtering_strategy="C0")
+                    self.assertEqual(m.filtering_strategy, "C0")
+                    self.assertIsNone(m.net)
+                    self.assertEqual(m.sam.model["ckpt"], str(weights / SAM))
+                    with self.assertRaises(RuntimeError):
+                        m.features(np.zeros((8, 8, 3), np.uint8), np.zeros((8, 8), int), [1])
+
+                    with self.assertRaises(ValueError):
+                        Models(repo, weights, filtering_strategy="INVALID")
+                    # C2 checks DINO hash and fails because weights/DINO is absent
+                    with self.assertRaises(ValueError):
+                        Models(repo, weights, filtering_strategy="C2")
+                # Without sha patch, C2 hits FileNotFoundError on missing DINO when SAM is bypassed or missing
+                (weights / SAM).unlink()
+                with self.assertRaises(FileNotFoundError):
+                    Models(repo, weights, filtering_strategy="C0")
+            finally:
+                sys.path[:] = orig_sys_path
+                for mod in list(sys.modules):
+                    if mod == "sam2" or mod.startswith("sam2."):
+                        sys.modules.pop(mod, None)
+
+    def test_filter_mask_c0_passthrough_and_cropped_edt_parity(self):
+        # Multi-component mask with peer overlap and disjoint components
+        raw = np.zeros((24, 30), bool)
+        raw[4:10, 5:12] = True       # ref inside target box [4, 3, 13, 11]
+        raw[1:3, 1:4] = True         # small component near top-left
+        raw[16:21, 20:26] = True     # component far bottom-right overlapping peer
+        raw[12, 15] = True           # 1-pixel component
+        rgb = np.full((24, 30, 3), 90, np.uint8)
+        box = [4, 3, 13, 11]
+        peers = [[18, 15, 28, 22]]
+
+        flags = []
+        filtered, rows, archive = filter_mask(rgb, raw, box, peers, "c0_iid", None, flags, filtering_strategy="C0")
+        np.testing.assert_array_equal(filtered, raw)
+        self.assertEqual(archive, {})
+        self.assertEqual(len(rows), 4)
+        self.assertNotIn("SIMILARITY_UNCERTAIN", flags)
+        self.assertIn("SMALL_COMPONENT", flags)
+        for row in rows:
+            self.assertTrue(row["keep"])
+            self.assertIsNone(row["score"])
+            self.assertEqual(row["reason"], "PASS_C0_RAW_MASK_ALL_COMPONENTS")
+
+        # Verify bit-exact parity of bbox-cropped CC diagnostics & cropped EDT vs full-image EDT
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(raw.astype(np.uint8), connectivity=8)
+        ref = rows[0]["label"]
+        full_edt = distance_transform_edt(lab != ref)
+        peer_mask = np.zeros_like(raw)
+        for pb in peers:
+            peer_mask[pb[1]:pb[3], pb[0]:pb[2]] = True
+        peer_mask[box[1]:box[3], box[0]:box[2]] = False
+
+        for j, row in enumerate(rows):
+            k = row["label"]
+            comp_full = lab == k
+            ys, xs = np.nonzero(comp_full)
+            expected_box = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
+            self.assertEqual(row["box"], expected_box)
+            self.assertEqual(row["peer"], int((peer_mask & comp_full).sum()))
+            expected_dist = float(full_edt[comp_full].min()) if j else 0.0
+            self.assertEqual(row["distance"], expected_dist)
+
+        # Single-component mask (n <= 2) skips EDT and returns distance 0.0
+        single = np.zeros((16, 16), bool)
+        single[3:8, 4:10] = True
+        f_single, rows_single, archive_single = filter_mask(
+            np.zeros((16, 16, 3), np.uint8), single, [4, 3, 10, 8], [], "single", None, [], filtering_strategy="C0"
+        )
+        np.testing.assert_array_equal(f_single, single)
+        self.assertEqual(archive_single, {})
+        self.assertEqual(len(rows_single), 1)
+        self.assertEqual(rows_single[0]["distance"], 0.0)
+        self.assertEqual(rows_single[0]["reason"], "PASS_C0_RAW_MASK_ALL_COMPONENTS")
+
+        # Passing features under explicit filtering_strategy="C0" must raise ValueError
+        with self.assertRaises(ValueError):
+            filter_mask(
+                rgb,
+                raw,
+                box,
+                peers,
+                "bad_c0",
+                lambda *args: np.zeros((4, 1536), np.float16),
+                [],
+                filtering_strategy="C0",
+            )
+
+    def test_c0_extract_verify_d_adapt_and_empty_mask(self):
+        class C0FixtureMulti:
+            filtering_strategy = "C0"
+            net = None
+
+            def predict(self, box):
+                mask = np.zeros((16, 16), bool)
+                x0, y0, x1, y1 = box
+                mask[y0:y1, x0:x1] = True
+                mask[0:2, 13:15] = True
+                return mask, 0.9, 0.9
+
+            def features(self, *args):
+                raise AssertionError("C0 extract must never invoke features()")
+
+        class C0FixtureSized:
+            filtering_strategy = "C0"
+            net = None
+
+            def __init__(self, h, w, area_box):
+                self.h = h
+                self.w = w
+                self.area_box = area_box
+
+            def predict(self, box):
+                mask = np.zeros((self.h, self.w), bool)
+                x0, y0, x1, y1 = self.area_box
+                mask[y0:y1, x0:x1] = True
+                return mask, 0.92, 0.95
+
+            def features(self, *args):
+                raise AssertionError("C0 extract must never invoke features()")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            rng = np.random.default_rng(123)
+            rgb = rng.integers(1, 255, size=(16, 16, 3), dtype=np.uint8)
+            rgb[5, 6] = 0  # genuine black pixel preserved in foreground
+            box = dict(
+                instance_id="c0mul__box_00",
+                idx=0,
+                raw=[4, 4, 10, 12],
+                xy=[4, 4, 10, 12],
+                corrected=False,
+                truncated=False,
+            )
+            src = dict(
+                source_image_id="c0mul",
+                split="validation",
+                wnid="n01440764",
+                boxes=[box],
+                sha="a" * 64,
+                dhash="b" * 16,
+                warning=False,
+                corrected=False,
+            )
+            rec, mask_packed = extract(
+                C0FixtureMulti(),
+                root,
+                rgb,
+                src,
+                box,
+                {"n01440764": [0, "tench"]},
+                run_id="run_c0_test",
+                filtering_strategy="C0",
+            )
+            m = rec["meta"]
+            self.assertEqual(m["component_filtering_strategy"], "C0")
+            self.assertEqual(m["preprocessing_version"], "1.3")
+            self.assertEqual(m["schema_version"], "1.3.0")
+            self.assertEqual(m["boundary_expansion_strategy"], "D_adapt")
+            self.assertEqual(m["feature_extractor_architecture"], "none")
+            self.assertEqual(m["feature_extractor_checkpoint"], "none")
+            self.assertIsNone(m["similarity_threshold"])
+            self.assertEqual(m["component_similarity_scores"], {})
+            self.assertEqual(m["component_rejection_reasons"], {})
+            self.assertEqual(m["rejected_component_ids"], [])
+            self.assertEqual(m["accepted_component_ids"], ["c0mul__box_00__comp_001", "c0mul__box_00__comp_002"])
+            self.assertNotIn("SIMILARITY_UNCERTAIN", m["qc_flags"])
+            self.assertEqual(m["raw_mask_area_px"], 48 + 4)
+            self.assertEqual(m["component_filtered_mask_area_px"], 48 + 4)
+            self.assertEqual(m["expanded_mask_area_px"], 48 + 4)
+            self.assertEqual(m["boundary_expansion_radius_px"], 0)
+            self.assertTrue(m["is_occluded"])
+            self.assertEqual(m["storage_layout"], "native_tight_rect_v1")
+            self.assertEqual((m["crop_x0"], m["crop_y0"], m["crop_w"], m["crop_h"]), (4, 0, 11, 12))
+            verify(root, rec, mask_packed)
+
+            # Check tight-rect PNG RGB preservation and packbits_v1 mask fidelity
+            loaded_rgb, loaded_mask = load_instance_rgb_and_mask(root, {**m, "mask_packed": mask_packed}, verify_hashes=True)
+            self.assertEqual(loaded_rgb.shape, (12, 11, 3))
+            self.assertFalse(loaded_rgb[~loaded_mask].any())
+            native = reconstruct_native_mask(loaded_mask, 16, 16, m["crop_y0"], m["crop_x0"], m["crop_h"], m["crop_w"], None, None)
+            np.testing.assert_array_equal(loaded_rgb[loaded_mask], rgb[native])
+
+            # Tampered C0 invariants must fail verify()
+            for bad_patch in (
+                {"similarity_threshold": 0.3},
+                {"feature_extractor_architecture": ARCH},
+                {"rejected_component_ids": ["c0mul__box_00__comp_002"]},
+                {"component_similarity_scores": {"c0mul__box_00__comp_002": 1.0}},
+                {"qc_flags": ["SIMILARITY_UNCERTAIN"]},
+                {"component_filtered_mask_area_px": 48},
+                {"preprocessing_version": "1.2"},
+            ):
+                bad_rec = {**rec, "meta": {**m, **bad_patch}}
+                with self.assertRaises(ValueError):
+                    verify(root, bad_rec, mask_packed)
+
+            # D_adapt radii 0 / 1 / 2 under C0 (Euclidean distance transform)
+            for idx, (h, w, area_box, exp_radius, exp_area) in enumerate(
+                [
+                    (80, 80, (10, 10, 70, 70), 0, 3600),       # 3600 < 4096 -> radius 0
+                    (120, 120, (10, 10, 110, 70), 1, 6320),    # 6000 in [4096, 32768) -> radius 1 (EDT <= 1)
+                    (220, 220, (10, 10, 210, 180), 2, 35484),  # 34000 >= 32768 -> radius 2 (EDT <= 2)
+                ]
+            ):
+                b_rad = dict(
+                    instance_id=f"rad_{idx}__box_00",
+                    idx=0,
+                    raw=list(area_box),
+                    xy=list(area_box),
+                    corrected=False,
+                    truncated=False,
+                )
+                s_rad = dict(
+                    source_image_id=f"rad_{idx}",
+                    split="validation",
+                    wnid="n01440764",
+                    boxes=[b_rad],
+                    sha="c" * 64,
+                    dhash="d" * 16,
+                    warning=False,
+                    corrected=False,
+                )
+                r_rad, mp_rad = extract(
+                    C0FixtureSized(h, w, area_box),
+                    root / f"rad_{idx}",
+                    np.full((h, w, 3), 55, np.uint8),
+                    s_rad,
+                    b_rad,
+                    {"n01440764": [0, "tench"]},
+                    run_id=f"run_rad_{idx}",
+                    filtering_strategy="C0",
+                )
+                self.assertEqual(r_rad["meta"]["boundary_expansion_radius_px"], exp_radius)
+                self.assertEqual(r_rad["meta"]["expanded_mask_area_px"], exp_area)
+                verify(root / f"rad_{idx}", r_rad, mp_rad)
+
+            # Empty mask under C0
+            emp_rec, emp_packed = extract(
+                FixtureEmpty(),
+                root / "emp_c0",
+                np.zeros((12, 12, 3), np.uint8),
+                src,
+                box,
+                {"n01440764": [0, "tench"]},
+                run_id="run_emp_c0",
+                filtering_strategy="C0",
+            )
+            self.assertIsNone(emp_packed)
+            self.assertEqual(emp_rec["meta"]["component_filtering_strategy"], "C0")
+            self.assertEqual(emp_rec["meta"]["preprocessing_version"], "1.3")
+            self.assertEqual(emp_rec["meta"]["qc_status"], "REJECTED")
+            self.assertEqual(emp_rec["meta"]["disposition"], "REJECTED")
+            self.assertFalse(emp_rec["meta"]["active_membership"])
+            self.assertEqual(emp_rec["meta"]["extraction_failure_reason"], "EMPTY_MASK")
+            verify(root / "emp_c0", emp_rec, None)
+
+            # Incompatible C0 + preprocessing_version="1.2" or Models with net != None rejected
+            with self.assertRaises(ValueError):
+                extract(
+                    C0FixtureMulti(),
+                    root,
+                    rgb,
+                    src,
+                    box,
+                    {"n01440764": [0, "tench"]},
+                    filtering_strategy="C0",
+                    preprocessing_version="1.2",
+                )
+
+            class BadModelsWithNet(C0FixtureMulti):
+                net = object()
+
+            with self.assertRaises(AssertionError):
+                extract(BadModelsWithNet(), root, rgb, src, box, {"n01440764": [0, "tench"]}, filtering_strategy="C0")
+
+    def test_c0_diagnose_instance_and_smoke_audit_v13(self):
+        class C0MockModels:
+            def __init__(self, *args, **kwargs):
+                self.calls = 0
+                self.net = None
+                self.filtering_strategy = kwargs.get("filtering_strategy", "C0")
+
+            def encode(self, rgb):
+                pass
+
+            def predict(self, box):
+                self.calls += 1
+                return FixtureMulti().predict(box)
+
+            def features(self, *args):
+                raise AssertionError("C0 build/diagnose must never call features()")
+
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            rgb = np.full((16, 16, 3), 130, np.uint8)
+            box = dict(instance_id="c0diag__box_00", idx=0, raw=[4, 4, 10, 12], xy=[4, 4, 10, 12], corrected=False, truncated=False)
+            src = dict(source_image_id="c0diag", split="validation", wnid="n01440764", boxes=[box], sha="e" * 64, dhash="f" * 16, warning=False, corrected=False)
+            classes = {"n01440764": [0, "tench"]}
+
+            inst_dir = diagnose_instance(C0MockModels(), rgb, src, box, classes, tmp / "diag_c0", filtering_strategy="C0")
+            self.assertFalse((inst_dir / "components" / "embeddings.npz").exists())
+            with Image.open(inst_dir / "masks" / "raw.png") as rim, Image.open(inst_dir / "masks" / "component_filtered.png") as fim:
+                np.testing.assert_array_equal(np.asarray(rim), np.asarray(fim))
+            summary = json.loads((inst_dir / "diagnostic_summary.json").read_text(encoding="utf8"))
+            self.assertTrue(summary["zero_dinov2"])
+            self.assertEqual(summary["component_filtering_strategy"], "C0")
+            self.assertEqual(summary["preprocessing_version"], "1.3")
+            self.assertEqual(summary["feature_extractor_architecture"], "none")
+            self.assertEqual(summary["feature_extractor_checkpoint"], "none")
+            self.assertEqual(summary["raw_mask_area_px"], summary["component_filtered_mask_area_px"])
+            with (inst_dir / "components" / "components.csv").open(newline="", encoding="utf8") as f:
+                comp_rows = list(csv.DictReader(f))
+            self.assertEqual(len(comp_rows), 2)
+            self.assertTrue(all(r["score"] == "" and r["reason"] == "PASS_C0_RAW_MASK_ALL_COMPONENTS" for r in comp_rows))
+
+            # Full C0 smoke build.run() & audit verification
+            src_img_dir = tmp / "src_imgs"
+            src_xml_dir = tmp / "src_xml"
+            smoke_labels = tmp / "labels.csv"
+            dest = tmp / "out"
+            smoke_root = dest / "smoke-v1.3-c0"
+            a = smoke_root / "ImageNet-BBox"
+            b = smoke_root / "ImageNet-Instance-Foreground"
+            wnid = "n01440764"
+            sids = ["ILSVRC2012_val_00000001"]
+            _write_test_jpeg_and_xml(src_img_dir / f"{sids[0]}.JPEG", src_xml_dir / f"{sids[0]}.xml", sids[0], wnid, rgb, [(4, 4, 10, 12)])
+            smoke_labels.write_text(f"image_id,wnid\n{sids[0]},{wnid}\n", encoding="utf8")
+
+            cfg = {
+                "destination": str(dest),
+                "train_images": str(tmp / "unused_tr_img"),
+                "train_xml": str(tmp / "unused_tr_xml"),
+                "validation_images": str(tmp / "unused_val_img"),
+                "validation_xml": str(src_xml_dir),
+                "devkit": str(tmp / "unused_devkit"),
+                "weights": str(tmp / "unused_weights"),
+                "repo": str(tmp / "unused_repo"),
+                "smoke_images": str(src_img_dir),
+                "smoke_labels": str(smoke_labels),
+                "smoke_ids": sids,
+                "smoke_dir": "smoke-v1.3-c0",
+                "schema_version": "1.3.0",
+                "preprocessing_version": "1.3",
+                "component_filtering_strategy": "C0",
+                "boundary_expansion_strategy": "D_adapt",
+                "schema_path": str(REPO_ROOT / "configs" / "METADATA_SCHEMA.json"),
+                "parquet_compression": "zstd",
+                "diagnostic_mode": False,
+                "reproducibility": {"master_seed": 42},
+            }
+            smoke_root.mkdir(parents=True, exist_ok=True)
+            db = _init_state_db(smoke_root / "state.sqlite")
+            try:
+                prov = {
+                    **_make_prov(smoke_root, run_id="run_smoke_c0_test", smoke=True),
+                    "schema_version": "1.3.0",
+                    "preprocessing_version": "1.3",
+                    "weights": SAM_HASH,
+                }
+                with patch.object(build, "Models", side_effect=lambda *args, **kwargs: C0MockModels(*args, **kwargs)):
+                    build.run(cfg, True, smoke_root, a, b, db, prov)
+
+                proof = json.loads((smoke_root / "passed.json").read_text(encoding="utf8"))
+                self.assertEqual(proof["component_filtering_strategy"], "C0")
+                self.assertEqual(proof["boundary_expansion_strategy"], "D_adapt")
+                self.assertEqual(proof["preprocessing_version"], "1.3")
+                self.assertEqual(proof["feature_extractor_architecture"], "none")
+                self.assertEqual(proof["feature_extractor_checkpoint"], "none")
+                self.assertEqual(proof["weights"], SAM_HASH)
+                self.assertTrue(proof["methodology_sha256"])
+
+                with (b / "quality_control" / "rejected_components.csv").open(newline="", encoding="utf8") as f:
+                    self.assertEqual(len(list(csv.reader(f))), 1)  # header only
+                with (b / "components" / "metadata" / "components.csv").open(newline="", encoding="utf8") as f:
+                    crows = list(csv.DictReader(f))
+                self.assertEqual(len(crows), 2)
+                self.assertTrue(all(r["reason"] == "PASS_C0_RAW_MASK_ALL_COMPONENTS" for r in crows))
+                self.assertIn("C0 pass-through", (b / "DATASET_CARD.md").read_text(encoding="utf8"))
+            finally:
+                db.close()
+
+    def test_storage_load_schema_supports_v12_and_v13(self):
+        with tempfile.TemporaryDirectory() as d:
+            tmp = Path(d)
+            base_raw = json.loads((REPO_ROOT / "configs" / "METADATA_SCHEMA.json").read_text(encoding="utf8"))
+            self.assertEqual(base_raw["preprocessing_version"], "1.3")
+
+            for pv in ("1.2", "1.3"):
+                spec_path = tmp / f"schema_{pv}.json"
+                spec = json.loads(json.dumps(base_raw))
+                spec["preprocessing_version"] = pv
+                spec_path.write_text(json.dumps(spec), encoding="utf8")
+
+                t13, s13 = load_schema(spec_path, schema_version="1.3.0")
+                self.assertEqual(s13["schema_version"], "1.3.0")
+                self.assertEqual(len(t13["metadata"]), 85)
+
+                t12, s12 = load_schema(spec_path, schema_version="1.2.0")
+                self.assertEqual(s12["schema_version"], "1.2.0")
+                self.assertEqual(len(t12["metadata"]), 82)
+
+            bad_path = tmp / "schema_bad.json"
+            bad_spec = json.loads(json.dumps(base_raw))
+            bad_spec["preprocessing_version"] = "1.4"
+            bad_path.write_text(json.dumps(bad_spec), encoding="utf8")
+            with self.assertRaises(ValueError):
+                load_schema(bad_path)
 
 
 if __name__ == "__main__":

@@ -11,8 +11,15 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from build import run, git, initialize  # Imports vision/torch before pyarrow on Windows
-from vision import seed, np, sha, HASH
+from build import (
+    build_methodology,
+    git,
+    initialize,
+    methodology_digest,
+    resolve_methodology,
+    run,
+)  # Imports vision/torch before pyarrow on Windows
+from vision import expected_hashes, np, seed, sha
 from storage import selective_extract_from_tar, write
 
 import pyarrow.parquet as pq
@@ -31,20 +38,40 @@ def sizes(root):
 
 
 def measure(
-    config_path: Path = Path("D:/osr_v13.yaml"),
-    output_path: Path = Path("docs/storage/sample_v13.json"),
+    config_path: Path = Path("D:/osr_c0_v13.yaml"),
+    output_path: Path | None = None,
     smoke_dir: Path | None = None,
 ):
-    historical_sample = (Path(__file__).resolve().parents[1] / "docs/storage/sample.json").resolve()
-    if output_path.resolve() == historical_sample:
-        raise ValueError(f"Refusing to overwrite historical {historical_sample}")
-
     cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    schema_version = str(cfg.get("schema_version", "1.2.0"))
-    preprocessing_version = str(cfg.get("preprocessing_version", "1.2"))
+    schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
+    methodology = build_methodology(schema_version, preprocessing_version, filtering_strategy, expansion_strategy)
+    methodology_sha = methodology_digest(methodology)
+    active_weights = expected_hashes(filtering_strategy)
+
+    if output_path is None:
+        if schema_version == "1.3.0" and filtering_strategy == "C0":
+            output_path = Path("docs/storage/sample_v13_c0.json")
+        elif schema_version == "1.3.0":
+            output_path = Path("docs/storage/sample_v13.json")
+        else:
+            output_path = Path("docs/storage/sample_v12.json")
+
+    repo_root = Path(__file__).resolve().parents[1]
+    protected_samples = [
+        (repo_root / "docs/storage/sample.json").resolve(),
+        (repo_root / "docs/storage/sample_v12.json").resolve(),
+        (repo_root / "docs/storage/sample_v13.json").resolve(),
+    ]
+    if output_path.resolve() in protected_samples:
+        raise ValueError(f"Refusing to overwrite historical {output_path.resolve()}")
+
     parquet_compression = str(cfg.get("parquet_compression", "zstd"))
     base = Path(cfg["destination"])
-    default_smoke_name = "smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2"
+    default_smoke_name = (
+        "smoke-v1.3-c0"
+        if (schema_version == "1.3.0" and filtering_strategy == "C0")
+        else ("smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2")
+    )
     smoke_root = smoke_dir.resolve() if smoke_dir is not None else (base / str(cfg.get("smoke_dir", default_smoke_name)))
 
     proof = json.loads((smoke_root / "passed.json").read_text(encoding="utf-8"))
@@ -94,13 +121,18 @@ def measure(
                 population.append((len(areas), w * h, max(areas), sid, label))
 
     # A randomized systematic draw in ordered strata. No knowledge of model output at selection.
-    derived = seed("capacity", run="v1.3" if schema_version == "1.3.0" else "v1.2", stream="validation")
+    run_tag = (
+        "v1.3-c0"
+        if (schema_version == "1.3.0" and filtering_strategy == "C0")
+        else ("v1.3" if schema_version == "1.3.0" else "v1.2")
+    )
+    derived = seed("capacity", run=run_tag, stream="validation")
     rng = np.random.Generator(np.random.PCG64(derived))
     population.sort(key=lambda r: (min(r[0], 4), r[1] // 50000, r[2] // 10000, r[3]))
     n = 128
     selected = [population[int((i + offset) * len(population) / n)] for offset in [rng.random()] for i in range(n)]
     ids = [r[3] for r in selected]
-    audit_name = "capacity-v1.3" if schema_version == "1.3.0" else "capacity-v1.2"
+    audit_name = f"capacity-{run_tag}"
     audit = base / audit_name
     audit.mkdir(parents=True, exist_ok=True)
     write(audit / "selection.json", json.dumps(dict(seed=derived, ids=ids), indent=2).encode())
@@ -154,10 +186,17 @@ def measure(
                     run_id=audit_name,
                     schema_version=schema_version,
                     preprocessing_version=preprocessing_version,
+                    component_filtering_strategy=filtering_strategy,
+                    boundary_expansion_strategy=expansion_strategy,
+                    feature_extractor_architecture=methodology["feature_extractor_architecture"],
+                    feature_extractor_checkpoint=methodology["feature_extractor_checkpoint"],
+                    similarity_threshold=methodology["similarity_threshold"],
+                    methodology=methodology,
+                    methodology_sha256=methodology_sha,
                     parquet_compression=parquet_compression,
                     master_seed=42,
                     derived_seed=derived,
-                    weights=HASH,
+                    weights=active_weights,
                     git=git(".", "rev-parse", "HEAD"),
                 ),
             )
@@ -218,13 +257,17 @@ def measure(
         )
         result = dict(
             schema_version=schema_version,
+            preprocessing_version=preprocessing_version,
+            component_filtering_strategy=filtering_strategy,
+            boundary_expansion_strategy=expansion_strategy,
+            zero_dinov2=(filtering_strategy == "C0"),
             storage_layout="native_tight_rect_v1" if is_v13 else "centered_square_v1.2",
             method="Systematic random start after sorting by count capped at four, source area bin 50000, largest box area bin 10000 and ID. Validation XML with one unique recognized WNID. Labels provisional.",
             master_seed=42,
             derived_seed=derived,
             rng="NumPy PCG64",
             operation="capacity",
-            run="v1.3" if is_v13 else "v1.2",
+            run=run_tag,
             stream="validation",
             selected_ids_sha256=sha(audit / "selection.json"),
             archive_images=len(images),
@@ -260,8 +303,8 @@ def measure(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_v13.yaml"))
-    parser.add_argument("--output", type=Path, default=Path("docs/storage/sample_v13.json"))
+    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
+    parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--smoke-dir", type=Path, default=None)
     args = parser.parse_args()
     measure(config_path=args.config, output_path=args.output, smoke_dir=args.smoke_dir)

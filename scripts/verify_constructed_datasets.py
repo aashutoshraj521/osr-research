@@ -134,7 +134,14 @@ def verify_constructed_datasets(
         root = Path(dataset_root).resolve()
     else:
         dest = Path(cfg["destination"]).resolve()
-        default_smoke_dir = "smoke-v1.3" if str(cfg.get("schema_version", "1.2.0")) == "1.3.0" else "smoke-v1.2"
+        pv = str(cfg.get("preprocessing_version", ""))
+        strat = str(cfg.get("component_filtering_strategy", ""))
+        if pv == "1.3" or strat == "C0":
+            default_smoke_dir = "smoke-v1.3-c0"
+        elif str(cfg.get("schema_version", "1.2.0")) == "1.3.0":
+            default_smoke_dir = "smoke-v1.3"
+        else:
+            default_smoke_dir = "smoke-v1.2"
         root = (dest / str(cfg.get("smoke_dir", default_smoke_dir))) if smoke else dest
 
     bbox_dir = root / "ImageNet-BBox"
@@ -256,12 +263,15 @@ def verify_constructed_datasets(
     qc_flag_counts: Counter[str] = Counter()
     disposition_counts: Counter[str] = Counter()
     schema_versions_seen: set[str] = set()
+    preprocessing_versions_seen: set[str] = set()
+    filtering_strategies_seen: set[str] = set()
     storage_layouts_seen: set[str] = set()
     duplicate_candidates = 0
     nonempty_count = 0
     empty_or_rejected = 0
     failed_count = 0
     v13_metadata_errors = 0
+    c0_invariant_errors = 0
     empty_invariant_errors = 0
 
     active_expected: dict[str, tuple[str, str, str]] = {}
@@ -299,8 +309,34 @@ def verify_constructed_datasets(
 
                 sv = str(r.get("schema_version", "1.2.0"))
                 schema_versions_seen.add(sv)
+                pv = str(r.get("preprocessing_version", "1.2"))
+                preprocessing_versions_seen.add(pv)
+                strat = str(r.get("component_filtering_strategy") or ("C0" if pv == "1.3" else "C2"))
+                filtering_strategies_seen.add(strat)
                 if has_storage_layout_col:
                     storage_layouts_seen.add(str(r.get("storage_layout")))
+
+                if pv == "1.3":
+                    sim_scores = dict(r.get("component_similarity_scores") or {})
+                    rej_reasons = dict(r.get("component_rejection_reasons") or {})
+                    rej_ids = list(r.get("rejected_component_ids") or [])
+                    flags_list = list(r.get("qc_flags") or [])
+                    if (
+                        r.get("component_filtering_strategy") != "C0"
+                        or r.get("boundary_expansion_strategy") != "D_adapt"
+                        or r.get("feature_extractor_architecture") != "none"
+                        or r.get("feature_extractor_checkpoint") != "none"
+                        or r.get("similarity_threshold") is not None
+                        or len(sim_scores) != 0
+                        or len(rej_reasons) != 0
+                        or len(rej_ids) != 0
+                        or int(r["component_filtered_mask_area_px"]) != int(r["raw_mask_area_px"])
+                        or "SIMILARITY_UNCERTAIN" in flags_list
+                    ):
+                        c0_invariant_errors += 1
+                elif pv == "1.2":
+                    if r.get("component_filtering_strategy") not in (None, "C2"):
+                        c0_invariant_errors += 1
 
                 class_counts[r["wnid"]] += 1
                 qc_status_counts[str(r.get("qc_status"))] += 1
@@ -377,6 +413,8 @@ def verify_constructed_datasets(
     detected_schema_version = next(iter(schema_versions_seen)) if schema_versions_seen else str(cfg.get("schema_version", "1.2.0"))
     if v13_metadata_errors:
         errors.append(f"{v13_metadata_errors} metadata rows violated schema {detected_schema_version} invariants")
+    if c0_invariant_errors:
+        errors.append(f"{c0_invariant_errors} metadata rows violated C0/preprocessing_version invariants")
     if empty_invariant_errors:
         errors.append(f"{empty_invariant_errors} empty/rejected rows violated REJECTED/null-field invariants")
 
@@ -700,6 +738,8 @@ def verify_constructed_datasets(
         "smoke": bool(smoke),
         "passed": passed,
         "schema_version": detected_schema_version,
+        "preprocessing_versions": sorted(preprocessing_versions_seen),
+        "component_filtering_strategies": sorted(filtering_strategies_seen),
         "storage_layouts": sorted(storage_layouts_seen) if storage_layouts_seen else ["centered_square_v1.2"],
         "dataset_root": str(root),
         "run_id": repro.get("run_id"),
@@ -752,6 +792,7 @@ def verify_constructed_datasets(
             "centring_csv_mismatch_rows": centring_csv_bad,
             "rect_csv_mismatch_rows": rect_csv_bad,
             "v13_metadata_invariant_errors": v13_metadata_errors,
+            "c0_invariant_errors": c0_invariant_errors,
             "empty_invariant_errors": empty_invariant_errors,
             "fk_mismatches": fk_mismatches,
         },
@@ -772,7 +813,7 @@ def verify_constructed_datasets(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
     parser.add_argument("--dataset-root", type=Path, default=None)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--full-pixel-check", action="store_true")

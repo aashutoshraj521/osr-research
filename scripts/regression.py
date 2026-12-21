@@ -1,4 +1,4 @@
-"""Compare smoke cohorts across v1.1 / v1.2 (square) and v1.3 (native tight rectangular), including diagnostic replay."""
+"""Compare smoke cohorts across v1.1 / v1.2 (square), v1.3 C2, and v1.3 C0 (native tight rectangular), including method-aware diagnostic replay."""
 import argparse
 import json
 import sqlite3
@@ -9,7 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import torch  # noqa: F401 — import torch before numpy/pyarrow on Windows
-from storage import load_final_sample, np, write
+from build import build_methodology, methodology_digest, resolve_methodology
+from instance import diagnose_instance
+from storage import decode, load_final_sample, np, unpack_mask, write
+from vision import Models, expected_hashes, expand, initialize, sha
 from PIL import Image
 import pyarrow.parquet as pq
 import yaml
@@ -80,14 +83,18 @@ def _normalize_val(val):
     return val
 
 
-def _resolve_default_baseline(base: Path, smoke_dir_name: str) -> Path:
-    candidates = [
+def _resolve_default_baseline(base: Path, smoke_dir_name: str, *, prefer_v13_c2: bool = False) -> Path:
+    candidates = []
+    if prefer_v13_c2:
+        candidates.append(Path("D:/OSR-Datasets-v1.3/smoke-v1.3"))
+    candidates.extend([
         Path("D:/OSR-Datasets-v1.2/smoke-v1.2"),
         Path("D:/OSR-Datasets/smoke-v1.2"),
         Path("D:/OSR-Datasets/smoke-v1.1"),
+        base / "smoke-v1.3",
         base / "smoke-v1.2",
         base / "smoke-v1.1",
-    ]
+    ])
     for cand in candidates:
         if cand.resolve() != (base / smoke_dir_name).resolve() and (cand / "ImageNet-Instance-Foreground/annotations/metadata.parquet").is_file():
             return cand
@@ -356,10 +363,275 @@ def _compare_v13(cfg, config: Path, *, baseline: Path | None, read_only: bool):
     print(result)
 
 
+def _compare_v13_c0(cfg, config: Path, *, baseline: Path | None, read_only: bool):
+    base = Path(cfg["destination"])
+    smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3-c0"))
+    current = base / smoke_dir_name
+    new = current / "ImageNet-Instance-Foreground"
+    bbox_root = current / "ImageNet-BBox"
+
+    proof = json.loads((current / "passed.json").read_text(encoding="utf-8"))
+    expected_meth = build_methodology("1.3.0", "1.3", "C0", "D_adapt")
+    expected_meth_sha = methodology_digest(expected_meth)
+    expected_sam = expected_hashes("C0")
+    if (
+        proof.get("smoke") is not True
+        or proof.get("schema_version") != "1.3.0"
+        or proof.get("preprocessing_version") != "1.3"
+        or proof.get("component_filtering_strategy") != "C0"
+        or proof.get("boundary_expansion_strategy") != "D_adapt"
+        or proof.get("feature_extractor_architecture") != "none"
+        or proof.get("feature_extractor_checkpoint") != "none"
+        or proof.get("similarity_threshold") is not None
+        or proof.get("weights") != expected_sam
+        or proof.get("methodology_sha256") != expected_meth_sha
+    ):
+        raise ValueError(f"Smoke passed.json does not match C0 provenance: {current / 'passed.json'}")
+
+    b = indexed(new / "annotations/metadata.parquet")
+    for iid, row in b.items():
+        if row.get("schema_version") != "1.3.0":
+            raise ValueError(f"Expected schema_version '1.3.0' for {iid}, got {row.get('schema_version')!r}")
+        if row.get("preprocessing_version") != "1.3":
+            raise ValueError(f"Expected preprocessing_version '1.3' for {iid}, got {row.get('preprocessing_version')!r}")
+        if row.get("storage_layout") != "native_tight_rect_v1":
+            raise ValueError(f"Expected storage_layout 'native_tight_rect_v1' for {iid}, got {row.get('storage_layout')!r}")
+        if row.get("component_filtering_strategy") != "C0":
+            raise ValueError(f"Expected component_filtering_strategy 'C0' for {iid}, got {row.get('component_filtering_strategy')!r}")
+        if row.get("boundary_expansion_strategy") != "D_adapt":
+            raise ValueError(f"Expected boundary_expansion_strategy 'D_adapt' for {iid}, got {row.get('boundary_expansion_strategy')!r}")
+        if row.get("feature_extractor_architecture") != "none" or row.get("feature_extractor_checkpoint") != "none":
+            raise ValueError(f"Expected feature_extractor_* == 'none' under C0 for {iid}")
+        if row.get("similarity_threshold") is not None:
+            raise ValueError(f"Expected similarity_threshold is None under C0 for {iid}, got {row.get('similarity_threshold')!r}")
+        if _normalize_val(row.get("component_similarity_scores") or {}) != {}:
+            raise ValueError(f"Expected empty component_similarity_scores under C0 for {iid}")
+        if _normalize_val(row.get("component_rejection_reasons") or {}) != {}:
+            raise ValueError(f"Expected empty component_rejection_reasons under C0 for {iid}")
+        if list(row.get("rejected_component_ids") or []) != []:
+            raise ValueError(f"Expected empty rejected_component_ids under C0 for {iid}")
+        if "SIMILARITY_UNCERTAIN" in (row.get("qc_flags") or []):
+            raise ValueError(f"C0 forbids SIMILARITY_UNCERTAIN QC flag for {iid}")
+        if int(row["raw_mask_area_px"]) != int(row["component_filtered_mask_area_px"]):
+            raise ValueError(f"C0 requires raw_mask_area_px == component_filtered_mask_area_px for {iid}")
+        ch, cw = int(row["crop_h"]), int(row["crop_w"])
+        if row.get("stored_height") != ch or row.get("stored_width") != cw:
+            raise ValueError(f"stored_height/stored_width mismatch for {iid}")
+        for k in NULL_SQUARE_FIELDS_V13:
+            if row.get(k) is not None:
+                raise ValueError(f"Expected null square field {k} under 1.3.0 for {iid}, got {row.get(k)!r}")
+
+    if any((new / d).exists() for d in ("masks", "foregrounds", "components/embeddings")):
+        raise ValueError("Unexpected intermediate directory")
+    files = {p.relative_to(new).as_posix() for p in new.rglob("*.png")}
+    if files != {r["final_image_path"] for r in b.values()} | {"reports/contact.png"}:
+        raise ValueError(files)
+    with sqlite3.connect((current / "state.sqlite").resolve().as_uri() + "?mode=ro", uri=True) as db:
+        if db.execute("SELECT count(*),count(mask_packed) FROM instances").fetchone() != (7, 0):
+            raise ValueError("SQLite not compacted")
+        source_rows_by_id = {
+            sid: json.loads(blob)
+            for sid, blob in db.execute("SELECT id, data FROM sources ORDER BY id").fetchall()
+        }
+
+    base_dir = baseline if baseline is not None else _resolve_default_baseline(base, smoke_dir_name, prefer_v13_c2=True)
+    baseline_rows: dict[str, dict] | None = None
+    if (base_dir / "ImageNet-Instance-Foreground/annotations/metadata.parquet").is_file():
+        baseline_rows = indexed(base_dir / "ImageNet-Instance-Foreground/annotations/metadata.parquet")
+        if baseline_rows.keys() != b.keys():
+            raise ValueError("Mismatched instance IDs between C2 baseline and C0 smoke")
+
+    weights_dir = Path(cfg["weights"])
+    for name, digest in expected_sam.items():
+        if sha(weights_dir / name) != digest:
+            raise ValueError(f"SAM checkpoint SHA-256 mismatch for {name}")
+    initialize()
+    repo_dir = Path(cfg["repo"]).resolve()
+    models = Models(repo_dir, weights_dir, filtering_strategy="C0")
+    if models.net is not None:
+        raise AssertionError("DINOv2 model must be None under C0")
+
+    classes = json.loads((bbox_root / "metadata/class_mapping.json").read_text(encoding="utf-8"))
+    checked_instances: list[str] = []
+    recovered_c2_instances: list[dict] = []
+    tight_rect_pixels = 0
+    square_canvas_pixels = 0
+    sam_determinism_verified = 0
+
+    with tempfile.TemporaryDirectory(prefix="osr-check-v13-c0-") as tmp:
+        tmp_dir = Path(tmp)
+        for sid in sorted(source_rows_by_id):
+            source_row = source_rows_by_id[sid]
+            if source_row.get("error"):
+                raise ValueError(f"Smoke source {sid} has recorded error: {source_row['error']}")
+            if sha(bbox_root / source_row["image"]) != source_row["sha"]:
+                raise ValueError(f"Source JPEG SHA-256 mismatch for {sid}")
+            if sha(bbox_root / source_row["xml"]) != source_row["xml_sha"]:
+                raise ValueError(f"Source XML SHA-256 mismatch for {sid}")
+            rgb = decode((bbox_root / source_row["image"]).read_bytes())[0]
+            models.encode(rgb)
+
+            for box in source_row["boxes"]:
+                iid = box["instance_id"]
+                row = b[iid]
+                raw_mask, pred_iou, stability = models.predict([int(v) for v in box["xy"]])
+                raw_mask = np.asarray(raw_mask, dtype=bool)
+                if raw_mask.shape != rgb.shape[:2] or not np.isfinite([pred_iou, stability]).all():
+                    raise ValueError(f"Invalid SAM output for {iid}")
+                if int(raw_mask.sum()) != int(row["raw_mask_area_px"]):
+                    raise ValueError(
+                        f"SAM raw_mask_area_px mismatch for {iid}: {int(raw_mask.sum())} != {row['raw_mask_area_px']}"
+                    )
+                if baseline_rows is not None:
+                    base_r = baseline_rows[iid]
+                    if int(raw_mask.sum()) != int(base_r["raw_mask_area_px"]):
+                        raise ValueError(
+                            f"SAM determinism mismatch vs baseline for {iid}: "
+                            f"{int(raw_mask.sum())} != {base_r['raw_mask_area_px']}"
+                        )
+                    sam_determinism_verified += 1
+                    base_rej = list(base_r.get("rejected_component_ids") or [])
+                    if base_rej:
+                        recovered_c2_instances.append(
+                            {
+                                "instance_id": iid,
+                                "c2_rejected_component_ids": base_rej,
+                                "c2_raw_mask_area_px": int(base_r["raw_mask_area_px"]),
+                                "c2_filtered_mask_area_px": int(base_r["component_filtered_mask_area_px"]),
+                                "c0_filtered_mask_area_px": int(row["component_filtered_mask_area_px"]),
+                                "c2_expanded_mask_area_px": int(base_r["expanded_mask_area_px"]),
+                                "c0_expanded_mask_area_px": int(row["expanded_mask_area_px"]),
+                            }
+                        )
+
+                expected_expanded, expected_radius = expand(raw_mask, np.zeros_like(raw_mask, dtype=bool))
+                expected_expanded = np.asarray(expected_expanded, dtype=bool)
+                if int(row["boundary_expansion_radius_px"]) != int(expected_radius):
+                    raise ValueError(
+                        f"boundary_expansion_radius_px mismatch for {iid}: "
+                        f"{row['boundary_expansion_radius_px']} != {expected_radius}"
+                    )
+                if int(row["expanded_mask_area_px"]) != int(expected_expanded.sum()):
+                    raise ValueError(
+                        f"expanded_mask_area_px mismatch for {iid}: "
+                        f"{row['expanded_mask_area_px']} != {int(expected_expanded.sum())}"
+                    )
+
+                ys, xs = np.where(expected_expanded)
+                cy0, cy1 = int(ys.min()), int(ys.max()) + 1
+                cx0, cx1 = int(xs.min()), int(xs.max()) + 1
+                ch, cw = cy1 - cy0, cx1 - cx0
+                if list(row["crop_bbox_xyxy"]) != [cx0, cy0, cx1, cy1]:
+                    raise ValueError(f"crop_bbox_xyxy mismatch for {iid}: {row['crop_bbox_xyxy']} != {[cx0, cy0, cx1, cy1]}")
+
+                ds_rgb, ds_mask, _ = load_final_sample(new, iid, verify_hashes=True)
+                unpacked_direct = unpack_mask(
+                    row["mask_packed"],
+                    int(row["mask_height"]),
+                    int(row["mask_width"]),
+                    expected_sha256=row["mask_packed_sha256"],
+                    expected_fg_count=int(row["foreground_pixel_count"]),
+                    bit_order=row["mask_bit_order"],
+                    encoding_version=row["mask_encoding_version"],
+                )
+                expected_crop_mask = expected_expanded[cy0:cy1, cx0:cx1]
+                if not np.array_equal(unpacked_direct, expected_crop_mask) or not np.array_equal(ds_mask, expected_crop_mask):
+                    raise ValueError(f"Unpacked mask mismatch vs D_adapt expanded crop for {iid}")
+                expected_crop_rgb = np.where(expected_crop_mask[..., None], rgb[cy0:cy1, cx0:cx1], 0).astype(np.uint8)
+                if not np.array_equal(ds_rgb, expected_crop_rgb):
+                    raise ValueError(f"Dataset PNG RGB mismatch vs decoded source JPEG for {iid}")
+
+                diag = diagnose_instance(
+                    models,
+                    rgb,
+                    source_row,
+                    box,
+                    classes,
+                    tmp_dir,
+                    run_id=proof["run_id"],
+                    schema_version="1.3.0",
+                    preprocessing_version="1.3",
+                    filtering_strategy="C0",
+                )
+                if list(diag.rglob("embeddings.npz")):
+                    raise ValueError(f"Unexpected embeddings.npz emitted under C0 for {iid}")
+                diag_summary = json.loads((diag / "diagnostic_summary.json").read_text(encoding="utf-8"))
+                if (
+                    diag_summary.get("schema_version") != "1.3.0"
+                    or diag_summary.get("preprocessing_version") != "1.3"
+                    or diag_summary.get("component_filtering_strategy") != "C0"
+                    or diag_summary.get("zero_dinov2") is not True
+                ):
+                    raise ValueError(f"Unexpected C0 diagnostic_summary.json for {iid}: {diag_summary}")
+
+                raw_png = pixels(diag / "masks/raw.png") > 0
+                filt_png = pixels(diag / "masks/component_filtered.png") > 0
+                exp_png = pixels(diag / "masks/boundary_expanded.png") > 0
+                if not np.array_equal(raw_png, filt_png):
+                    raise ValueError(f"C0 raw.png != component_filtered.png for {iid}")
+                if not np.array_equal(raw_png, raw_mask):
+                    raise ValueError(f"C0 diagnostic raw.png mismatch vs SAM raw_mask for {iid}")
+                if not np.array_equal(exp_png, expected_expanded):
+                    raise ValueError(f"C0 diagnostic boundary_expanded.png mismatch for {iid}")
+                if not np.array_equal(pixels(diag / "final_rgb.png"), ds_rgb):
+                    raise ValueError(f"C0 diagnostic final_rgb.png mismatch vs dataset PNG for {iid}")
+
+                tight_rect_pixels += ch * cw
+                square_canvas_pixels += max(ch, cw) ** 2
+                checked_instances.append(iid)
+
+    if len(checked_instances) != 7 or set(checked_instances) != set(b.keys()):
+        raise ValueError(f"Expected 7 checked C0 instances, got {checked_instances}")
+
+    c0_bytes = _dir_size(current)
+    c0_png = _png_bytes(new, b)
+    result = {
+        "schema_version": "1.3.0",
+        "preprocessing_version": "1.3",
+        "component_filtering_strategy": "C0",
+        "boundary_expansion_strategy": "D_adapt",
+        "storage_layout": "native_tight_rect_v1",
+        "zero_dinov2": True,
+        "matched": len(checked_instances),
+        "total": len(b),
+        "run_id": proof["run_id"],
+        "commit": proof["git"],
+        "sources": len(source_rows_by_id),
+        "diagnostics_checked": len(checked_instances),
+        "sam_determinism_baseline_dir": str(base_dir) if baseline_rows is not None else None,
+        "sam_determinism_matched_instances": sam_determinism_verified,
+        "c2_rejected_component_instances_recovered": recovered_c2_instances,
+        "p1_experimental_provenance": {
+            "report_path": "C:/Users/Aashutosh Raj/Desktop/test research/docs/FOREGROUND_FILTERING_REPORT.md",
+            "miou": 0.867695,
+            "boundary_f1": 0.892546,
+            "foreground_recall": 0.937303,
+            "foreground_precision": 0.924336,
+            "failure_rate_pct": 3.85,
+            "projected_runtime_hours": 64.40,
+            "speedup_vs_c2_dinov2": 4.92,
+        },
+        "v13_c0_bytes": c0_bytes,
+        "v13_c0_fg_png_bytes": c0_png,
+        "tight_rect_pixels": tight_rect_pixels,
+        "square_canvas_pixels": square_canvas_pixels,
+        "square_padding_pixels_saved": square_canvas_pixels - tight_rect_pixels,
+        "square_padding_pixel_savings_percent": round(100 * (1 - tight_rect_pixels / square_canvas_pixels), 2),
+    }
+
+    payload = json.dumps(result, indent=2).encode()
+    if not read_only:
+        write(current / "regression.json", payload)
+        write(Path("docs/storage/regression_v13_c0.json"), payload)
+    print(result)
+
+
 def compare(config, *, baseline=None, read_only=False):
     cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
-    schema_version = str(cfg.get("schema_version", "1.2.0"))
-    if schema_version == "1.3.0":
+    schema_version, preprocessing_version, filtering_strategy, _ = resolve_methodology(cfg)
+    if schema_version == "1.3.0" and filtering_strategy == "C0" and preprocessing_version == "1.3":
+        _compare_v13_c0(cfg, config, baseline=baseline, read_only=read_only)
+    elif schema_version == "1.3.0":
         _compare_v13(cfg, config, baseline=baseline, read_only=read_only)
     else:
         _compare_v12(cfg, config, baseline=baseline, read_only=read_only)

@@ -4,6 +4,19 @@ import json
 
 
 def preflight(cfg):
+    if any(
+        k in cfg and cfg[k] is not None
+        for k in ("component_filtering_strategy", "preprocessing_version", "boundary_expansion_strategy")
+    ):
+        strategy = str(cfg.get("component_filtering_strategy", "C0"))
+        pv = str(cfg.get("preprocessing_version", "1.3"))
+        exp = str(cfg.get("boundary_expansion_strategy", "D_adapt"))
+        sv = str(cfg.get("schema_version", "1.3.0")) if cfg.get("schema_version") is not None else "1.3.0"
+        if (sv, pv, strategy, exp) != ("1.3.0", "1.3", "C0", "D_adapt"):
+            raise ValueError(
+                "Production preflight requires C0 + D_adapt (schema_version='1.3.0', preprocessing_version='1.3'), "
+                f"got ({sv!r}, {pv!r}, {strategy!r}, {exp!r})"
+            )
     if not cfg.get("verified_inventory"):
         raise ValueError("Final inventory required")
     verified = json.loads(Path(cfg["verified_inventory"]).read_text(encoding="utf8"))

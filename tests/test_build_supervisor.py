@@ -224,9 +224,11 @@ if __name__ == "__main__":
 def _write_minimal_config(cfg_path: Path, root: Path, verified_path: Path | None = None) -> dict:
     cfg = {
         "schema_version": "1.3.0",
-        "preprocessing_version": "1.2",
+        "preprocessing_version": "1.3",
+        "component_filtering_strategy": "C0",
+        "boundary_expansion_strategy": "D_adapt",
         "parquet_compression": "zstd",
-        "smoke_dir": "smoke-v1.3",
+        "smoke_dir": "smoke-v1.3-c0",
         "source_link_mode": "copy",
         "schema_path": "configs/METADATA_SCHEMA.json",
         "destination": str(root),
@@ -259,7 +261,7 @@ def _write_smoke_proof_and_regression(
     matched: int = 7,
     run_id: str = "run_smoke_test123",
 ) -> dict:
-    smoke_root = root / str(cfg.get("smoke_dir", "smoke-v1.3"))
+    smoke_root = root / str(cfg.get("smoke_dir", "smoke-v1.3-c0"))
     smoke_root.mkdir(parents=True, exist_ok=True)
     schema_p = REPO_ROOT / str(cfg.get("schema_path", "configs/METADATA_SCHEMA.json"))
     cur_source = {
@@ -267,11 +269,19 @@ def _write_smoke_proof_and_regression(
         for p in sorted((REPO_ROOT / "src").glob("*.py"))
     }
     cur_pkgs = {d.name: d.version for d in metadata.distributions() if d.name}
+    methodology, meth_sha = build_supervisor._expected_c0_methodology()
     proof = {
         "run_id": run_id,
         "smoke": True,
         "schema_version": "1.3.0",
-        "preprocessing_version": "1.2",
+        "preprocessing_version": "1.3",
+        "component_filtering_strategy": "C0",
+        "boundary_expansion_strategy": "D_adapt",
+        "feature_extractor_architecture": "none",
+        "feature_extractor_checkpoint": "none",
+        "similarity_threshold": None,
+        "methodology": methodology,
+        "methodology_sha256": meth_sha,
         "parquet_compression": "zstd",
         "inventory_sha256": (
             build_supervisor._sha256_file(Path(cfg["verified_inventory"]))
@@ -282,7 +292,7 @@ def _write_smoke_proof_and_regression(
         "config_sha256": build_supervisor._sha256_file(config_path),
         "source": cur_source,
         "hq_revision": build_supervisor.EXPECTED_HQ_REVISION,
-        "weights": dict(build_supervisor.EXPECTED_WEIGHT_HASHES),
+        "weights": dict(build_supervisor.EXPECTED_SAM_HASHES),
         "python": sys.version.split()[0],
         "gpu": "test-gpu",
         "cuda": "12.8",
@@ -298,7 +308,17 @@ def _write_smoke_proof_and_regression(
     }
     (smoke_root / "passed.json").write_text(json.dumps(proof, indent=2), encoding="utf-8")
     (smoke_root / "regression.json").write_text(
-        json.dumps({"run_id": run_id, "matched": matched}, indent=2), encoding="utf-8"
+        json.dumps(
+            {
+                "run_id": run_id,
+                "matched": matched,
+                "component_filtering_strategy": "C0",
+                "preprocessing_version": "1.3",
+                "zero_dinov2": True,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
     )
     return proof
 
@@ -487,15 +507,45 @@ class BuildSupervisorUnitTests(unittest.TestCase):
             )
             self.assertEqual((p, ex, r), (build_supervisor.PHASE_FINAL_VERIFICATION, True, "final_dataset_verification"))
 
+    def test_c0_defaults_and_provenance_signature_parity_with_build(self):
+        self.assertEqual(build_supervisor.DEFAULT_CONFIG, Path("D:/osr_c0_v13.yaml"))
+        self.assertEqual(build_supervisor.DEFAULT_ROOT, Path("D:/OSR-Datasets-v1.3-c0"))
+        self.assertEqual(build_supervisor.DEFAULT_ANALYSIS_OUTPUT, Path("D:/OSR-Datasets-v1.3-c0-analysis"))
+        self.assertEqual(build_supervisor.DEFAULT_TASK_NAME, "OSR-ImageNet-Build-v13-C0-Supervisor")
+        self.assertEqual(
+            set(build_supervisor.EXPECTED_SAM_HASHES),
+            {build_supervisor.EXPECTED_SAM_NAME},
+        )
+        self.assertNotIn(build_supervisor.EXPECTED_DINO_NAME, build_supervisor.EXPECTED_SAM_HASHES)
+
+        import build as build_mod
+
+        meth_sup, sha_sup = build_supervisor._expected_c0_methodology()
+        meth_build = build_mod.build_methodology("1.3.0", "1.3", "C0", "D_adapt")
+        self.assertEqual(meth_sup, meth_build)
+        self.assertEqual(sha_sup, build_mod.methodology_digest(meth_build))
+
+        for key in (
+            "component_filtering_strategy",
+            "boundary_expansion_strategy",
+            "feature_extractor_architecture",
+            "feature_extractor_checkpoint",
+            "similarity_threshold",
+            "methodology",
+            "methodology_sha256",
+            "weights",
+        ):
+            self.assertIn(key, build_supervisor.PROVENANCE_SIGNATURE_KEYS)
+
 
 class BuildSupervisorIntegrationTests(unittest.TestCase):
     def setUp(self):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         self.base = Path(td.name).resolve()
-        self.root = self.base / "OSR-Datasets-v1.3"
+        self.root = self.base / "OSR-Datasets-v1.3-c0"
         self.root.mkdir(parents=True, exist_ok=True)
-        self.analysis_dir = self.base / "OSR-Datasets-v1.3-analysis"
+        self.analysis_dir = self.base / "OSR-Datasets-v1.3-c0-analysis"
         self.v12_analysis_dir = self.base / "OSR-Datasets-v1.2-analysis"
         self.audit_summary = self.base / "dataset-audit" / "summary.json"
         _write_canonical_audit_summary(self.audit_summary)
@@ -515,7 +565,7 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        self.config_path = self.base / "osr_v13.yaml"
+        self.config_path = self.base / "osr_c0_v13.yaml"
         self.cfg = _write_minimal_config(self.config_path, self.root, self.verified_path)
         self.proof = _write_smoke_proof_and_regression(self.cfg, self.config_path, self.root)
 
@@ -615,6 +665,7 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         build_supervisor.subprocess.Popen = fake_popen
 
     def _make_sup(self, **overrides) -> build_supervisor.BuildSupervisor:
+        ready_override = bool(overrides.pop("ready_override", False))
         kwargs = dict(
             config=self.config_path,
             root=self.root,
@@ -634,7 +685,7 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         )
         kwargs.update(overrides)
         sup = build_supervisor.BuildSupervisor(**kwargs)
-        if "ready_override" in overrides:
+        if ready_override:
             return sup
         sup._run_readiness_preflight = lambda: (True, None, False)
         return sup
@@ -1230,6 +1281,91 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
             rc_sig_ok, rep_sig_ok = _run_verify()
             self.assertEqual(rc_sig_ok, 0, rep_sig_ok)
             self.assertTrue(rep_sig_ok["signature_consistent"])
+            db_p.unlink()
+
+            # 5) C2 smoke proof / C2 regression / C2 config rejected by BOTH _run_readiness_preflight() and _cmd_verify()
+            smoke_root = self.root / "smoke-v1.3-c0"
+            passed_path = smoke_root / "passed.json"
+            reg_path = smoke_root / "regression.json"
+            orig_passed = passed_path.read_text(encoding="utf-8")
+            orig_reg = reg_path.read_text(encoding="utf-8")
+
+            sup_preflight = self._make_sup(ready_override=True)
+            fake_probe_ok = subprocess.CompletedProcess(
+                args=[],
+                returncode=0,
+                stdout=json.dumps({"fits": True, "avail": 500 * 1024**3, "peak": 200 * 1024**3}) + "\n",
+                stderr="",
+            )
+            orig_sub_run = build_supervisor.subprocess.run
+            try:
+                build_supervisor.subprocess.run = lambda *a, **kw: fake_probe_ok
+                ok_pf, msg_pf, rec_pf = sup_preflight._run_readiness_preflight()
+                self.assertTrue(ok_pf, msg_pf)
+                self.assertIsNone(msg_pf)
+                self.assertFalse(rec_pf)
+
+                # Reject C2 passed.json variants
+                for bad_proof in (
+                    {**self.proof, "preprocessing_version": "1.2", "component_filtering_strategy": "C2"},
+                    {**self.proof, "weights": dict(build_supervisor.EXPECTED_WEIGHT_HASHES)},
+                    {**self.proof, "root": str(self.root / "smoke-v1.3")},
+                    {**self.proof, "methodology_sha256": "0" * 64},
+                ):
+                    passed_path.write_text(json.dumps(bad_proof), encoding="utf-8")
+                    ok_bad, msg_bad, rec_bad = sup_preflight._run_readiness_preflight()
+                    self.assertFalse(ok_bad)
+                    self.assertFalse(rec_bad)
+                    self.assertTrue(msg_bad)
+                    rc_bad, rep_bad = _run_verify()
+                    self.assertEqual(rc_bad, 1)
+                    self.assertFalse(rep_bad["smoke_valid"])
+                passed_path.write_text(orig_passed, encoding="utf-8")
+
+                # Reject C2 regression.json variants
+                for bad_reg in (
+                    {"run_id": self.proof["run_id"], "matched": 7, "component_filtering_strategy": "C2", "preprocessing_version": "1.2", "zero_dinov2": False},
+                    {"run_id": self.proof["run_id"], "matched": 7, "component_filtering_strategy": "C0", "preprocessing_version": "1.3", "zero_dinov2": False},
+                ):
+                    reg_path.write_text(json.dumps(bad_reg), encoding="utf-8")
+                    ok_reg, _, _ = sup_preflight._run_readiness_preflight()
+                    self.assertFalse(ok_reg)
+                    rc_reg, rep_reg = _run_verify()
+                    self.assertEqual(rc_reg, 1)
+                    self.assertFalse(rep_reg["smoke_valid"])
+                reg_path.write_text(orig_reg, encoding="utf-8")
+
+                # Reject C2 config in both _run_readiness_preflight() and _cmd_verify()
+                c2_cfg_path = self.base / "osr_v13_c2.yaml"
+                c2_cfg_path.write_text(
+                    yaml.safe_dump(
+                        {
+                            **self.cfg,
+                            "preprocessing_version": "1.2",
+                            "component_filtering_strategy": "C2",
+                            "smoke_dir": "smoke-v1.3",
+                        },
+                        sort_keys=False,
+                    ),
+                    encoding="utf-8",
+                )
+                sup_c2 = self._make_sup(config=c2_cfg_path, ready_override=True)
+                ok_c2, msg_c2, rec_c2 = sup_c2._run_readiness_preflight()
+                self.assertFalse(ok_c2)
+                self.assertFalse(rec_c2)
+                self.assertIn("C0 + D_adapt", msg_c2 or "")
+
+                buf_c2 = io.StringIO()
+                with contextlib.redirect_stdout(buf_c2):
+                    rc_c2 = build_supervisor.main(
+                        ["verify", "--config", str(c2_cfg_path), "--root", str(self.root), "--python", sys.executable, "--no-scheduler"]
+                    )
+                rep_c2 = json.loads(buf_c2.getvalue())
+                self.assertEqual(rc_c2, 1)
+                self.assertFalse(rep_c2["config_valid"])
+                self.assertFalse(rep_c2["smoke_valid"])
+            finally:
+                build_supervisor.subprocess.run = orig_sub_run
         finally:
             readiness.preflight = orig_preflight
             capacity.estimate_storage = orig_estimate

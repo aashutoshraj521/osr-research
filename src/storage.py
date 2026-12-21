@@ -116,7 +116,7 @@ def load_schema(
     file_version = raw.get("schema_version")
     if file_version not in ("1.2.0", "1.3.0"):
         raise ValueError(f"Unexpected schema_version: {file_version!r}")
-    if raw.get("preprocessing_version") != "1.2":
+    if raw.get("preprocessing_version") not in ("1.2", "1.3"):
         raise ValueError(f"Unexpected preprocessing_version: {raw.get('preprocessing_version')!r}")
     if raw.get("parquet_compression") != "zstd":
         raise ValueError(f"Unexpected parquet_compression: {raw.get('parquet_compression')!r}")

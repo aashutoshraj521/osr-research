@@ -15,6 +15,16 @@ DINO = "vit_giant_patch14_dinov2.safetensors"
 ARCH = "vit_giant_patch14_dinov2.lvd142m"
 HASH = {SAM: "03b8be4b4f282c3d7365715a033918d9ac67cbc597660ccc274448aa1c8cdb05",
         DINO: "949077749c7a414f3443a007cf021d085bc11deb0b08959a6e32e170b1e8e359"}
+SAM_HASH = {SAM: HASH[SAM]}
+
+
+def expected_hashes(filtering_strategy: str = "C0") -> dict[str, str]:
+    strategy = str(filtering_strategy)
+    if strategy == "C0":
+        return dict(SAM_HASH)
+    if strategy == "C2":
+        return dict(HASH)
+    raise ValueError(f"Unsupported filtering_strategy: {filtering_strategy!r}")
 
 
 def sha(path):
@@ -108,9 +118,13 @@ def prepare(rgb, m):
 
 
 class Models:
-    def __init__(self, repo, weights):
-        import timm
-        for name, digest in HASH.items():
+    def __init__(self, repo, weights, *, filtering_strategy: str = "C0"):
+        strategy = str(filtering_strategy)
+        if strategy not in ("C0", "C2"):
+            raise ValueError(f"Unsupported filtering_strategy: {filtering_strategy!r}")
+        repo = Path(repo)
+        weights = Path(weights)
+        for name, digest in expected_hashes(strategy).items():
             if sha(weights/name) != digest:
                 raise ValueError(name)
         sys.path.insert(0, str(repo))
@@ -119,11 +133,16 @@ class Models:
         from sam2.sam2_image_predictor import SAM2ImagePredictor
         if not Path(sam2.__file__).resolve().is_relative_to(repo.resolve()):
             raise ImportError("Wrong SAM package")
+        self.filtering_strategy = strategy
         self.sam = SAM2ImagePredictor(build_sam2(
             "configs/sam2.1/sam2.1_hq_hiera_l.yaml", str(weights/SAM),
             device="cuda", mode="eval", apply_postprocessing=True))
-        self.net = timm.create_model(ARCH, pretrained=False, checkpoint_path=str(weights/DINO))
-        self.net.eval().requires_grad_(False).cuda()
+        if strategy == "C0":
+            self.net = None
+        else:
+            import timm
+            self.net = timm.create_model(ARCH, pretrained=False, checkpoint_path=str(weights/DINO))
+            self.net.eval().requires_grad_(False).cuda()
 
     @torch.inference_mode()
     def encode(self, rgb):
@@ -138,6 +157,8 @@ class Models:
 
     @torch.inference_mode()
     def features(self, rgb, labels, order):
+        if self.net is None or self.filtering_strategy == "C0":
+            raise RuntimeError("DINOv2 feature extraction is disabled under C0")
         out = []
         for start in range(0, len(order), 32):
             batch = [prepare(rgb, labels == k) for k in order[start:start+32]]
@@ -150,7 +171,16 @@ class Models:
         return np.concatenate(out)
 
 
-def filter_mask(rgb, raw, box, peers, iid, features, flags):
+def filter_mask(rgb, raw, box, peers, iid, features, flags, *, filtering_strategy: str | None = None):
+    if filtering_strategy is None:
+        strategy = "C0" if features is None else "C2"
+    else:
+        strategy = str(filtering_strategy)
+        if strategy not in ("C0", "C2"):
+            raise ValueError(f"Unsupported filtering_strategy: {filtering_strategy!r}")
+        if strategy == "C0" and features is not None:
+            raise ValueError("DINOv2 feature extractor must be None under C0")
+
     n, lab, stats, centroids = cv2.connectedComponentsWithStats(raw.astype(np.uint8), connectivity=8)
     inside = np.bincount(lab[region(box)].ravel(), minlength=n)
     area = stats[:, 4]
@@ -175,19 +205,68 @@ def filter_mask(rgb, raw, box, peers, iid, features, flags):
         flags.append("LOW_REFERENCE_OVERLAP")
     if area[ref] < .5*raw.sum():
         flags.append("LOW_REFERENCE_FRACTION")
-    if (peer & (lab == ref)).sum() >= .25*area[ref]:
+    rx = int(stats[ref, cv2.CC_STAT_LEFT])
+    ry = int(stats[ref, cv2.CC_STAT_TOP])
+    rw = int(stats[ref, cv2.CC_STAT_WIDTH])
+    rh = int(stats[ref, cv2.CC_STAT_HEIGHT])
+    ref_sl = np.s_[ry:ry + rh, rx:rx + rw]
+    if (peer[ref_sl] & (lab[ref_sl] == ref)).sum() >= .25*area[ref]:
         flags.append("PEER_INTRUSION")
+
+    distance_crop = None
+    rx0 = ry0 = 0
+    if n > 2:
+        rx0 = int(stats[1:, cv2.CC_STAT_LEFT].min())
+        ry0 = int(stats[1:, cv2.CC_STAT_TOP].min())
+        rx1 = int((stats[1:, cv2.CC_STAT_LEFT] + stats[1:, cv2.CC_STAT_WIDTH]).max())
+        ry1 = int((stats[1:, cv2.CC_STAT_TOP] + stats[1:, cv2.CC_STAT_HEIGHT]).max())
+        distance_crop = distance_transform_edt(lab[ry0:ry1, rx0:rx1] != ref)
+
+    if strategy == "C0":
+        filtered = raw.copy()
+        assert np.array_equal(filtered, raw)
+        rejected = np.zeros_like(raw, dtype=bool)
+        assert not rejected.any()
+        rows = []
+        for j, k in enumerate(order):
+            cid = f"{iid}__comp_{j+1:03d}"
+            x = int(stats[k, cv2.CC_STAT_LEFT])
+            y = int(stats[k, cv2.CC_STAT_TOP])
+            w = int(stats[k, cv2.CC_STAT_WIDTH])
+            h = int(stats[k, cv2.CC_STAT_HEIGHT])
+            sl = np.s_[y:y + h, x:x + w]
+            comp_crop = lab[sl] == k
+            if area[k] < 25:
+                flags.append("SMALL_COMPONENT")
+            dist_val = (
+                float(distance_crop[y - ry0:y + h - ry0, x - rx0:x + w - rx0][comp_crop].min())
+                if (j and distance_crop is not None) else 0.0
+            )
+            rows.append(dict(
+                id=cid, label=k, area=int(area[k]), inside=int(inside[k]),
+                box=[x, y, x + w, y + h], centroid=centroids[k].tolist(),
+                peer=int((peer[sl] & comp_crop).sum()), distance=dist_val,
+                score=None, keep=True, reason="PASS_C0_RAW_MASK_ALL_COMPONENTS",
+            ))
+        return filtered, rows, {}
+
+    if n > 2 and features is None:
+        raise ValueError("DINOv2 feature extractor is required under C2 when n > 2")
     vectors = features(rgb, lab, order) if n > 2 else None
     if vectors is not None:
         if vectors.shape != (n-1, 1536) or vectors.dtype != np.float16 or not np.isfinite(vectors).all():
             raise ValueError("Invalid DINO features")
-        distance = distance_transform_edt(lab != ref)
         v = vectors.astype(np.float32)
-    f = np.zeros_like(raw)
+    f = np.zeros_like(raw, dtype=bool)
     rows, archive = [], {}
     for j, k in enumerate(order):
         cid = f"{iid}__comp_{j+1:03d}"
-        m = lab == k
+        x = int(stats[k, cv2.CC_STAT_LEFT])
+        y = int(stats[k, cv2.CC_STAT_TOP])
+        w = int(stats[k, cv2.CC_STAT_WIDTH])
+        h = int(stats[k, cv2.CC_STAT_HEIGHT])
+        sl = np.s_[y:y + h, x:x + w]
+        comp_crop = lab[sl] == k
         if vectors is not None:
             archive[cid] = vectors[j]
         score = None
@@ -199,9 +278,16 @@ def filter_mask(rgb, raw, box, peers, iid, features, flags):
             flags.append("SMALL_COMPONENT")
         keep = not j or score >= .300
         if keep:
-            f |= m
-        rows.append(dict(id=cid, label=k, area=int(area[k]), inside=int(inside[k]),
-                         box=bounds(m), centroid=centroids[k].tolist(), peer=int((peer & m).sum()),
-                         distance=float(distance[m].min()) if j else 0., score=score, keep=keep,
-                         reason="ACCEPTED_REFERENCE" if not j else "ACCEPTED_SIMILARITY" if keep else "REJECTED_LOW_SIMILARITY"))
+            f[sl] |= comp_crop
+        dist_val = (
+            float(distance_crop[y - ry0:y + h - ry0, x - rx0:x + w - rx0][comp_crop].min())
+            if (j and distance_crop is not None) else 0.0
+        )
+        rows.append(dict(
+            id=cid, label=k, area=int(area[k]), inside=int(inside[k]),
+            box=[x, y, x + w, y + h], centroid=centroids[k].tolist(),
+            peer=int((peer[sl] & comp_crop).sum()), distance=dist_val,
+            score=score, keep=keep,
+            reason="ACCEPTED_REFERENCE" if not j else "ACCEPTED_SIMILARITY" if keep else "REJECTED_LOW_SIMILARITY",
+        ))
     return f, rows, archive

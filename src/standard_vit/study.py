@@ -34,6 +34,7 @@ class Cohort:
 
 
 SCHEMA_1_2_SHA256 = "bfd26e0d6127c16be932d0970bf96f0081f866e4a8ab1a17085b6a7acabbb8c9"
+SCHEMA_1_3_C2_SHA256 = "d285b207532675bbc3c95358a5c77da88ad5e0c60ac53eefe7abeb46e673e2ac"
 
 
 def _validate_v13_metadata_invariants(manifest):
@@ -104,16 +105,27 @@ def load_cohort(path, *, paired_options=False):
             or not isinstance(verified.get("counts"), dict) or verified["smoke"] is not False
             or verified["inventory_sha256"] != inventory
             or verified.get("schema_version") not in ("1.2.0", "1.3.0")
-            or verified["preprocessing_version"] != "1.2"
+            or verified.get("preprocessing_version") not in ("1.2", "1.3")
             or verified["counts"].get("failed", 0) != 0
             or min(verified["counts"].get(key, 0) for key in ("active_train", "active_validation")) < 1):
         raise ValueError("Complete audited production foreground data for the verified inventory is required")
     from storage import DEFAULT_SCHEMA_PATH, load_schema
 
     schema_version = verified["schema_version"]
-    expected_schema_sha256 = (
-        SCHEMA_1_2_SHA256 if schema_version == "1.2.0" else digest(DEFAULT_SCHEMA_PATH)
-    )
+    preprocessing_version = verified["preprocessing_version"]
+    filtering_strategy = verified.get("component_filtering_strategy")
+    if schema_version == "1.2.0":
+        if preprocessing_version != "1.2" or filtering_strategy not in (None, "C2"):
+            raise ValueError("Schema 1.2.0 production manifest requires preprocessing_version '1.2' and C2 filtering")
+        expected_schema_sha256 = SCHEMA_1_2_SHA256
+    elif preprocessing_version == "1.2":
+        if filtering_strategy not in (None, "C2"):
+            raise ValueError("Schema 1.3.0 preprocessing_version '1.2' requires C2 filtering")
+        expected_schema_sha256 = SCHEMA_1_3_C2_SHA256
+    else:
+        if filtering_strategy not in (None, "C0"):
+            raise ValueError("Schema 1.3.0 preprocessing_version '1.3' requires C0 filtering")
+        expected_schema_sha256 = digest(DEFAULT_SCHEMA_PATH)
     schemas, _ = load_schema(schema_version=schema_version)
     expected_metadata_fields = 82 if schema_version == "1.2.0" else 85
     if len(schemas["metadata"]) != expected_metadata_fields:

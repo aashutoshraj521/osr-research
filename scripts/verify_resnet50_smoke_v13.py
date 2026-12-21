@@ -32,7 +32,7 @@ from storage import decode, load_instance_rgb_and_mask  # noqa: E402
 
 def verify_smoke_v13(
     *,
-    config_path: Path = Path("D:/osr_v13.yaml"),
+    config_path: Path = Path("D:/osr_c0_v13.yaml"),
     smoke_dir: Path | None = None,
     legacy_smoke_dir: Path = Path("D:/OSR-Datasets-v1.2/smoke-v1.2"),
     devkit_dir: Path | None = None,
@@ -42,7 +42,10 @@ def verify_smoke_v13(
     if smoke_dir is not None:
         smoke_root = Path(smoke_dir).resolve()
     else:
-        smoke_root = (Path(cfg["destination"]) / str(cfg.get("smoke_dir", "smoke-v1.3"))).resolve()
+        pv_cfg = str(cfg.get("preprocessing_version", "1.2"))
+        strat_cfg = str(cfg.get("component_filtering_strategy") or ("C0" if pv_cfg == "1.3" else "C2"))
+        default_smoke = "smoke-v1.3-c0" if (str(cfg.get("schema_version", "1.3.0")) == "1.3.0" and strat_cfg == "C0") else "smoke-v1.3"
+        smoke_root = (Path(cfg["destination"]) / str(cfg.get("smoke_dir", default_smoke))).resolve()
     legacy_smoke_root = Path(legacy_smoke_dir).resolve()
 
     devkit = Path(devkit_dir) if devkit_dir is not None else Path(cfg["devkit"])
@@ -91,7 +94,25 @@ def verify_smoke_v13(
             f"v1.2-only={sorted(set(legacy_by_id) - set(rows_by_id))}"
         )
 
-    # Verify v1.3.0 native tight rectangular invariants and exact historical 1.2.0 square unpad parity
+    # Detect component filtering strategy from metadata / manifest
+    strategies_seen = {str(r.get("component_filtering_strategy") or "C2") for r in rows}
+    if len(strategies_seen) != 1 or not (strategies_seen <= {"C0", "C2"}):
+        raise ValueError(f"Expected uniform C0 or C2 component_filtering_strategy, found {sorted(strategies_seen)}")
+    detected_strategy = next(iter(strategies_seen))
+    pvs_seen = {str(r.get("preprocessing_version") or "1.2") for r in rows}
+    if len(pvs_seen) != 1:
+        raise ValueError(f"Mixed preprocessing_version values in {manifest}: {sorted(pvs_seen)}")
+    detected_pv = next(iter(pvs_seen))
+    repro_path = fg_root / "reports" / "REPRODUCIBILITY_MANIFEST.json"
+    if repro_path.is_file():
+        repro = json.loads(repro_path.read_text(encoding="utf-8"))
+        repro_strat = repro.get("component_filtering_strategy")
+        if repro_strat is not None and repro_strat != detected_strategy:
+            raise ValueError(f"Manifest strategy {repro_strat!r} != metadata strategy {detected_strategy!r}")
+
+    # Verify v1.3.0 native tight rectangular invariants, source-relative RGB, and method-aware legacy 1.2.0 parity
+    legacy_exact_parity_ids: set[str] = set()
+    c2_diff_details: list[dict[str, Any]] = []
     for r in rows:
         iid = r["instance_id"]
         if r.get("schema_version") != "1.3.0":
@@ -103,28 +124,69 @@ def verify_smoke_v13(
         for k in ("canvas_size", "pad_top", "pad_bottom", "pad_left", "pad_right", "dx", "dy"):
             if r.get(k) is not None:
                 raise ValueError(f"Expected {k} to be None under 1.3.0 for {iid}")
+        if detected_strategy == "C0":
+            if (
+                r.get("preprocessing_version") != "1.3"
+                or r.get("feature_extractor_architecture") != "none"
+                or r.get("feature_extractor_checkpoint") != "none"
+                or r.get("similarity_threshold") is not None
+                or list(r.get("rejected_component_ids") or []) != []
+                or int(r["raw_mask_area_px"]) != int(r["component_filtered_mask_area_px"])
+            ):
+                raise ValueError(f"C0 metadata invariant failure for {iid}")
+
         rgb_v13, mask_v13 = load_instance_rgb_and_mask(fg_root, r, verify_hashes=True)
-        if rgb_v13.shape != (int(r["crop_h"]), int(r["crop_w"]), 3) or mask_v13.shape != (int(r["crop_h"]), int(r["crop_w"])):
+        ch_cur, cw_cur = int(r["crop_h"]), int(r["crop_w"])
+        cx0_cur, cy0_cur = int(r["crop_x0"]), int(r["crop_y0"])
+        if rgb_v13.shape != (ch_cur, cw_cur, 3) or mask_v13.shape != (ch_cur, cw_cur):
             raise ValueError(f"Loaded shape mismatch for {iid}")
+        src_orig_rgb = decode((bbox_root / r["bbox_image_path"]).read_bytes())[0]
+        src_crop = src_orig_rgb[cy0_cur : cy0_cur + ch_cur, cx0_cur : cx0_cur + cw_cur]
+        assert np.array_equal(rgb_v13[mask_v13], src_crop[mask_v13]), f"Source-relative RGB mismatch for {iid}"
+        assert not rgb_v13[~mask_v13].any(), f"Non-black exterior RGB pixel for {iid}"
 
         lr = legacy_by_id[iid]
-        for k in ("crop_h", "crop_w", "crop_x0", "crop_y0", "foreground_pixel_count"):
-            if int(r[k]) != int(lr[k]):
-                raise ValueError(f"Legacy {k} mismatch for {iid}: v1.3={r[k]!r} != v1.2={lr[k]!r}")
-        if lr.get("pad_top") is None or lr.get("pad_left") is None or lr.get("canvas_size") is None:
-            raise ValueError(f"Legacy smoke-v1.2 record missing square padding metadata for {iid}")
+        cur_rej = list(r.get("rejected_component_ids") or [])
+        leg_rej = list(lr.get("rejected_component_ids") or [])
+        if set(cur_rej) == set(leg_rej):
+            legacy_exact_parity_ids.add(iid)
+            for k in ("crop_h", "crop_w", "crop_x0", "crop_y0", "foreground_pixel_count"):
+                if int(r[k]) != int(lr[k]):
+                    raise ValueError(f"Legacy {k} mismatch for {iid}: v1.3={r[k]!r} != v1.2={lr[k]!r}")
+            if lr.get("pad_top") is None or lr.get("pad_left") is None or lr.get("canvas_size") is None:
+                raise ValueError(f"Legacy smoke-v1.2 record missing square padding metadata for {iid}")
 
-        rgb_v12_sq, mask_v12_sq = load_instance_rgb_and_mask(legacy_fg_root, lr, verify_hashes=True)
-        pt, pl = int(lr["pad_top"]), int(lr["pad_left"])
-        ch, cw = int(lr["crop_h"]), int(lr["crop_w"])
-        if pt < 0 or pl < 0 or pt + ch > rgb_v12_sq.shape[0] or pl + cw > rgb_v12_sq.shape[1]:
-            raise ValueError(f"Invalid legacy padding bounds for {iid}")
-        rgb_v12 = rgb_v12_sq[pt : pt + ch, pl : pl + cw]
-        mask_v12 = mask_v12_sq[pt : pt + ch, pl : pl + cw]
-        if int(mask_v12.sum()) != int(mask_v12_sq.sum()):
-            raise ValueError(f"Legacy square padding border contains foreground pixels for {iid}")
-        assert np.array_equal(rgb_v13, rgb_v12), f"Unpadded RGB mismatch vs smoke-v1.2 for {iid}"
-        assert np.array_equal(mask_v13, mask_v12), f"Unpadded mask mismatch vs smoke-v1.2 for {iid}"
+            rgb_v12_sq, mask_v12_sq = load_instance_rgb_and_mask(legacy_fg_root, lr, verify_hashes=True)
+            pt, pl = int(lr["pad_top"]), int(lr["pad_left"])
+            ch, cw = int(lr["crop_h"]), int(lr["crop_w"])
+            if pt < 0 or pl < 0 or pt + ch > rgb_v12_sq.shape[0] or pl + cw > rgb_v12_sq.shape[1]:
+                raise ValueError(f"Invalid legacy padding bounds for {iid}")
+            rgb_v12 = rgb_v12_sq[pt : pt + ch, pl : pl + cw]
+            mask_v12 = mask_v12_sq[pt : pt + ch, pl : pl + cw]
+            if int(mask_v12.sum()) != int(mask_v12_sq.sum()):
+                raise ValueError(f"Legacy square padding border contains foreground pixels for {iid}")
+            assert np.array_equal(rgb_v13, rgb_v12), f"Unpadded RGB mismatch vs smoke-v1.2 for {iid}"
+            assert np.array_equal(mask_v13, mask_v12), f"Unpadded mask mismatch vs smoke-v1.2 for {iid}"
+        else:
+            if detected_strategy != "C0":
+                raise ValueError(f"Unexpected rejected_component_ids divergence under C2 for {iid}: {cur_rej} vs {leg_rej}")
+            c0_fg = int(r["foreground_pixel_count"])
+            c2_fg = int(lr["foreground_pixel_count"])
+            if c0_fg < c2_fg:
+                raise ValueError(f"Expected c0_fg >= c2_fg on C2-rejected instance {iid}: {c0_fg} < {c2_fg}")
+            if int(r["raw_mask_area_px"]) != int(lr["raw_mask_area_px"]):
+                raise ValueError(
+                    f"raw_mask_area_px mismatch on {iid}: C0={r['raw_mask_area_px']} != C2={lr['raw_mask_area_px']}"
+                )
+            c2_diff_details.append(
+                {
+                    "instance_id": iid,
+                    "c2_rejected_component_ids": leg_rej,
+                    "c2_foreground_pixel_count": c2_fg,
+                    "c0_foreground_pixel_count": c0_fg,
+                    "raw_mask_area_px": int(r["raw_mask_area_px"]),
+                }
+            )
 
     canonical_wnids = load_canonical_wnids(devkit / "meta.mat", expected_count=1000)
     smoke_wnids = sorted({r["wnid"] for r in rows})
@@ -231,10 +293,12 @@ def verify_smoke_v13(
             known=smoke_wnids,
         )
 
-        # Verify E3, E4, E5 share identical bucket assignments (and match legacy 1.2.0 E4 / foreground)
+        # Verify E3, E4, E5 share identical bucket assignments (and match legacy 1.2.0 E4 / foreground where rejected_component_ids match)
         assert train_datasets["E3"].shapes == train_datasets["E4"].shapes == train_datasets["E5"].shapes
-        assert train_datasets["E4"].shapes == legacy_e4_ds.shapes
-        assert eval_datasets["foreground"].shapes == legacy_fg_ds.shapes
+        for idx, sample in enumerate(train_samples):
+            if sample.instance_id in legacy_exact_parity_ids:
+                assert train_datasets["E4"].shapes[idx] == legacy_e4_ds.shapes[idx]
+                assert eval_datasets["foreground"].shapes[idx] == legacy_fg_ds.shapes[idx]
 
         matched_cases = 0
         max_fg_occupancy = 0.0
@@ -259,14 +323,15 @@ def verify_smoke_v13(
                     assert valid_t.dtype == torch.bool and valid_t.shape == (1, img_t.shape[1], img_t.shape[2])
                     assert item["instance_id"] == sample.instance_id
 
-                # Exact DynamicDataset E4 tensor parity vs legacy 1.2.0 square artifact
-                assert legacy_e4_item["instance_id"] == sample.instance_id
-                assert torch.equal(legacy_e4_item["image"], items["E4"]["image"]), (
-                    f"Legacy E4 image tensor mismatch at epoch={epoch} for {sample.instance_id}"
-                )
-                assert torch.equal(legacy_e4_item["valid"], items["E4"]["valid"]), (
-                    f"Legacy E4 valid mask tensor mismatch at epoch={epoch} for {sample.instance_id}"
-                )
+                # Exact DynamicDataset E4 tensor parity vs legacy 1.2.0 square artifact (where rejected_component_ids match)
+                if sample.instance_id in legacy_exact_parity_ids:
+                    assert legacy_e4_item["instance_id"] == sample.instance_id
+                    assert torch.equal(legacy_e4_item["image"], items["E4"]["image"]), (
+                        f"Legacy E4 image tensor mismatch at epoch={epoch} for {sample.instance_id}"
+                    )
+                    assert torch.equal(legacy_e4_item["valid"], items["E4"]["valid"]), (
+                        f"Legacy E4 valid mask tensor mismatch at epoch={epoch} for {sample.instance_id}"
+                    )
 
                 e3_v, e4_v, e5_v = views["E3"], views["E4"], views["E5"]
                 e3_t, e4_t, e5_t = items["E3"]["image"], items["E4"]["image"], items["E5"]["image"]
@@ -313,18 +378,20 @@ def verify_smoke_v13(
             fg_item_0 = eval_datasets["foreground"][idx]
             fg_0 = fg_item_0["image"]
             legacy_fg_item_0 = legacy_fg_ds[idx]
-            assert torch.equal(legacy_fg_item_0["image"], fg_0), (
-                f"Legacy foreground image tensor mismatch at epoch=0 for {sample.instance_id}"
-            )
-            assert torch.equal(legacy_fg_item_0["valid"], fg_item_0["valid"]), (
-                f"Legacy foreground valid mask tensor mismatch at epoch=0 for {sample.instance_id}"
-            )
+            if sample.instance_id in legacy_exact_parity_ids:
+                assert torch.equal(legacy_fg_item_0["image"], fg_0), (
+                    f"Legacy foreground image tensor mismatch at epoch=0 for {sample.instance_id}"
+                )
+                assert torch.equal(legacy_fg_item_0["valid"], fg_item_0["valid"]), (
+                    f"Legacy foreground valid mask tensor mismatch at epoch=0 for {sample.instance_id}"
+                )
             eval_datasets["original"].epoch = 5
             eval_datasets["foreground"].epoch = 5
             legacy_fg_ds.epoch = 5
             assert torch.equal(orig_0, eval_datasets["original"][idx]["image"])
             assert torch.equal(fg_0, eval_datasets["foreground"][idx]["image"])
-            assert torch.equal(fg_0, legacy_fg_ds[idx]["image"])
+            if sample.instance_id in legacy_exact_parity_ids:
+                assert torch.equal(fg_0, legacy_fg_ds[idx]["image"])
 
             # Verify deterministic evaluation views match render(..., draw=Augmentation())
             src_rgb = decode(sample.original.read_bytes())[0]
@@ -360,11 +427,15 @@ def verify_smoke_v13(
 
     return {
         "schema_version": "1.3.0",
+        "preprocessing_version": detected_pv,
+        "component_filtering_strategy": detected_strategy,
         "storage_layout": "native_tight_rect_v1",
         "smoke_root": str(smoke_root),
         "legacy_smoke_root": str(legacy_smoke_root),
         "legacy_schema_version": "1.2.0",
         "legacy_square_parity_passed": True,
+        "legacy_exact_parity_instances": sorted(legacy_exact_parity_ids),
+        "c2_rejected_component_instances": c2_diff_details,
         "instances": len(rows),
         "epochs_checked": epochs,
         "matched_augmentation_cases": matched_cases,
@@ -382,7 +453,7 @@ def verify_smoke_v13(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
     parser.add_argument("--smoke-dir", type=Path, default=None)
     parser.add_argument("--legacy-smoke-dir", type=Path, default=Path("D:/OSR-Datasets-v1.2/smoke-v1.2"))
     parser.add_argument("--devkit", type=Path, default=None)

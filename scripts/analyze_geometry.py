@@ -687,6 +687,7 @@ def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
         Path("D:/OSR-Datasets/inventory").resolve(),
         Path("D:/OSR-Datasets-v1.2").resolve(),
         Path("D:/OSR-Datasets-v1.3").resolve(),
+        Path("D:/OSR-Datasets-v1.3-c0").resolve(),
     ]
     for fp in forbidden_parents:
         if out_dir == fp or out_dir.is_relative_to(fp):

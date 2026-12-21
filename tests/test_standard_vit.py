@@ -253,14 +253,26 @@ class PairedDataTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disjoint"):
             ClassSplit.from_json(self.classes_path)
 
-    def production_fixture(self, *, schema_version="1.3.0"):
+    def production_fixture(
+        self,
+        *,
+        schema_version="1.3.0",
+        preprocessing_version=None,
+        component_filtering_strategy=None,
+    ):
         import hashlib
         import pyarrow as pa
         import pyarrow.parquet as pq
         from storage import DEFAULT_SCHEMA_PATH, load_schema, pack_mask
         from standard_vit.repro import write_json
-        from standard_vit.study import SCHEMA_1_2_SHA256
+        from standard_vit.study import SCHEMA_1_2_SHA256, SCHEMA_1_3_C2_SHA256
 
+        pv = ("1.3" if schema_version == "1.3.0" else "1.2") if preprocessing_version is None else str(preprocessing_version)
+        strat = (
+            ("C0" if pv == "1.3" else "C2")
+            if component_filtering_strategy is None
+            else str(component_filtering_strategy)
+        )
         schemas, _ = load_schema(schema_version=schema_version)
 
         def write_table(path, rows, schema):
@@ -289,7 +301,9 @@ class PairedDataTests(unittest.TestCase):
                     **row,
                     **full_mask,
                     "schema_version": "1.3.0",
-                    "preprocessing_version": "1.2",
+                    "preprocessing_version": pv,
+                    "component_filtering_strategy": strat,
+                    "boundary_expansion_strategy": "D_adapt",
                     "storage_layout": "native_tight_rect_v1",
                     "orig_width": 24, "orig_height": 16,
                     "crop_bbox_xyxy": [0, 0, 16, 16],
@@ -304,7 +318,9 @@ class PairedDataTests(unittest.TestCase):
                     **row,
                     **full_mask,
                     "schema_version": "1.2.0",
-                    "preprocessing_version": "1.2",
+                    "preprocessing_version": pv,
+                    "component_filtering_strategy": strat,
+                    "boundary_expansion_strategy": "D_adapt",
                     "orig_width": 24, "orig_height": 16,
                     "crop_bbox_xyxy": [0, 0, 16, 16],
                     "crop_x0": 0, "crop_y0": 0, "crop_w": 16, "crop_h": 16,
@@ -345,10 +361,17 @@ class PairedDataTests(unittest.TestCase):
                             "verified_inventory": str(inventory), **archives})
         report = fg / "reports"
         (report / "DATASET_INTEGRITY_REPORT.md").write_text("# Production — checks passed\n", encoding="utf-8")
-        expected_schema_sha = digest(DEFAULT_SCHEMA_PATH) if schema_version == "1.3.0" else SCHEMA_1_2_SHA256
+        if schema_version == "1.2.0":
+            expected_schema_sha = SCHEMA_1_2_SHA256
+        elif pv == "1.2":
+            expected_schema_sha = SCHEMA_1_3_C2_SHA256
+        else:
+            expected_schema_sha = digest(DEFAULT_SCHEMA_PATH)
         write_json(report / "REPRODUCIBILITY_MANIFEST.json",
                    {"smoke": False, "inventory_sha256": digest(inventory), "schema_version": schema_version,
-                    "preprocessing_version": "1.2", "config_sha256": digest(config), "run_id": "run_prod_fixture",
+                    "preprocessing_version": pv, "component_filtering_strategy": strat,
+                    "boundary_expansion_strategy": "D_adapt",
+                    "config_sha256": digest(config), "run_id": "run_prod_fixture",
                     "schema_sha256": expected_schema_sha, "root": str(destination),
                     "counts": {"inventoried": sources, "eligible": sources, "valid_boxes": count, "extracted": count,
                                "active_train": sum(row["source_split"] == "train" for row in self.rows),
@@ -361,7 +384,7 @@ class PairedDataTests(unittest.TestCase):
     def test_load_cohort_v12_compat_and_v13_tamper_rejection(self):
         import pyarrow as pa
         import pyarrow.parquet as pq
-        from standard_vit.study import load_cohort
+        from standard_vit.study import SCHEMA_1_3_C2_SHA256, load_cohort
 
         # 1) Legacy schema 1.2.0 cohort passes load_cohort()
         spec12, inv12, acq12, _ = self.production_fixture(schema_version="1.2.0")
@@ -370,10 +393,36 @@ class PairedDataTests(unittest.TestCase):
             cohort12 = load_cohort(spec12)
             self.assertEqual(len(cohort12.samples), len(self.rows))
 
-        # 2) Tampered v1.3.0 non-null canvas_size is rejected fail-closed by load_cohort()
+        # 2) Historical (schema_version="1.3.0", preprocessing_version="1.2", C2) passes with SCHEMA_1_3_C2_SHA256
+        self.setUp()
+        spec13_c2, inv13_c2, acq13_c2, _ = self.production_fixture(
+            schema_version="1.3.0", preprocessing_version="1.2", component_filtering_strategy="C2"
+        )
+        with (patch("standard_vit.study.preflight", return_value=inv13_c2),
+              patch("standard_vit.evidence.ACQUISITION", acq13_c2)):
+            cohort13_c2 = load_cohort(spec13_c2)
+            self.assertEqual(len(cohort13_c2.samples), len(self.rows))
+
+        # 3) Current C0 (schema_version="1.3.0", preprocessing_version="1.3", C0) passes,
+        #    and tampered schema_sha256 or non-null canvas_size is rejected fail-closed by load_cohort()
         self.setUp()
         spec13, inv13, acq13, _ = self.production_fixture(schema_version="1.3.0")
-        manifest13 = Path(json.loads(spec13.read_text())["foreground_root"]) / "annotations/metadata.parquet"
+        fg_dir = Path(json.loads(spec13.read_text())["foreground_root"])
+        repro_path = fg_dir / "reports/REPRODUCIBILITY_MANIFEST.json"
+        orig_repro = repro_path.read_text(encoding="utf-8")
+        repro_data = json.loads(orig_repro)
+        with (patch("standard_vit.study.preflight", return_value=inv13),
+              patch("standard_vit.evidence.ACQUISITION", acq13)):
+            cohort13 = load_cohort(spec13)
+            self.assertEqual(len(cohort13.samples), len(self.rows))
+
+            # Tampered schema_sha256 (using historical C2 hash for a C0 pv="1.3" manifest) must fail closed
+            repro_path.write_text(json.dumps({**repro_data, "schema_sha256": SCHEMA_1_3_C2_SHA256}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                load_cohort(spec13)
+            repro_path.write_text(orig_repro, encoding="utf-8")
+
+        manifest13 = fg_dir / "annotations/metadata.parquet"
         tbl = pq.read_table(manifest13)
         rows = tbl.to_pylist()
         rows[0]["canvas_size"] = 16

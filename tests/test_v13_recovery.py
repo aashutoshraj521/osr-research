@@ -21,7 +21,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from vision import HASH, torch  # noqa: E402,F401 — import torch before numpy/pyarrow on Windows
+from vision import HASH, SAM_HASH, torch  # noqa: E402,F401 — import torch before numpy/pyarrow on Windows
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 import pyarrow as pa  # noqa: E402
@@ -45,6 +45,8 @@ verify_constructed_datasets = _VERIFIER_MOD.verify_constructed_datasets
 class _StubModels:
     def __init__(self, *args, **kwargs):
         self.predict_calls = 0
+        self.filtering_strategy = kwargs.get("filtering_strategy", "C0")
+        self.net = None
 
     def encode(self, rgb):
         return None
@@ -57,7 +59,7 @@ class _StubModels:
         return mask, 0.91, 0.93
 
     def features(self, rgb, lab, order):
-        raise AssertionError("Single-component fixture should bypass DINOv2")
+        raise AssertionError("C0 or single-component fixture must bypass DINOv2")
 
 
 def _write_source(img_path: Path, xml_path: Path, sid: str, wnid: str, rgb: np.ndarray, boxes: list[tuple[int, int, int, int]]):
@@ -81,7 +83,7 @@ def _setup_workspace(tmp: Path, *, num_sources: int = 3, boxes_per_source: int =
     src_xml_dir = tmp / "src_xml"
     labels_csv = tmp / "labels.csv"
     dest = tmp / "dest"
-    smoke_root = dest / "smoke-v1.3"
+    smoke_root = dest / "smoke-v1.3-c0"
     smoke_root.mkdir(parents=True, exist_ok=True)
     a = smoke_root / "ImageNet-BBox"
     b = smoke_root / "ImageNet-Instance-Foreground"
@@ -117,9 +119,11 @@ def _setup_workspace(tmp: Path, *, num_sources: int = 3, boxes_per_source: int =
         "smoke_images": str(src_img_dir),
         "smoke_labels": str(labels_csv),
         "smoke_ids": sids,
-        "smoke_dir": "smoke-v1.3",
+        "smoke_dir": "smoke-v1.3-c0",
         "schema_version": "1.3.0",
-        "preprocessing_version": "1.2",
+        "preprocessing_version": "1.3",
+        "component_filtering_strategy": "C0",
+        "boundary_expansion_strategy": "D_adapt",
         "schema_path": str(REPO_ROOT / "configs" / "METADATA_SCHEMA.json"),
         "parquet_compression": "zstd",
         "diagnostic_mode": False,
@@ -133,14 +137,16 @@ def _setup_workspace(tmp: Path, *, num_sources: int = 3, boxes_per_source: int =
         "smoke": True,
         "run_id": "run_smoke_v13recovery01",
         "schema_version": "1.3.0",
-        "preprocessing_version": "1.2",
+        "preprocessing_version": "1.3",
+        "component_filtering_strategy": "C0",
+        "boundary_expansion_strategy": "D_adapt",
         "parquet_compression": "zstd",
         "config_sha256": sha(cfg_path),
         "schema_sha256": sha(REPO_ROOT / "configs" / "METADATA_SCHEMA.json"),
         "git": "0" * 40,
         "source": {},
         "hq_revision": "e696978d60352dc9a26b12631cd91781502c6546",
-        "weights": HASH,
+        "weights": SAM_HASH,
         "python": "3.12.10",
         "gpu": "test",
         "cuda": "12.8",
@@ -326,7 +332,7 @@ class V13RecoveryAndSafetyTests(unittest.TestCase):
                 db_r.close()
 
     def _run_main_with_cfg(self, cfg_path: Path, cfg: dict, *, hq_rev: str = "e696978d60352dc9a26b12631cd91781502c6546", weights_sha: dict | None = None):
-        weights_map = weights_sha or HASH
+        weights_map = weights_sha or SAM_HASH
 
         def fake_git(folder, *args):
             if args == ("rev-parse", "HEAD"):
@@ -381,8 +387,8 @@ class V13RecoveryAndSafetyTests(unittest.TestCase):
                 self._run_main_with_cfg(cfg_path, cfg, hq_rev="f" * 40)
             self.assertEqual((smoke_root / "state.sqlite").read_bytes(), before_db)
 
-            # 2) Weight SHA-256 mismatch
-            bad_weights = {k: ("0" * 64 if "sam2.1" in k else v) for k, v in HASH.items()}
+            # 2) Weight SHA-256 mismatch (SAM-only under C0)
+            bad_weights = {k: ("0" * 64 if "sam2.1" in k else v) for k, v in SAM_HASH.items()}
             with self.assertRaisesRegex(ValueError, "sam2.1_hq_hiera_large.pt"):
                 self._run_main_with_cfg(cfg_path, cfg, weights_sha=bad_weights)
             self.assertEqual((smoke_root / "state.sqlite").read_bytes(), before_db)
@@ -480,9 +486,15 @@ class V13RecoveryAndSafetyTests(unittest.TestCase):
 
                 self.assertEqual(len(models_seen), 0)
                 self.assertTrue((smoke_root / "passed.json").is_file())
+                proof_data = json.loads((smoke_root / "passed.json").read_text(encoding="utf-8"))
+                self.assertEqual(proof_data["component_filtering_strategy"], "C0")
+                self.assertEqual(proof_data["preprocessing_version"], "1.3")
+                self.assertEqual(proof_data["weights"], SAM_HASH)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM instances WHERE mask_packed IS NOT NULL").fetchone()[0], 0)
                 rep = verify_constructed_datasets(config_path=cfg_path, dataset_root=smoke_root, smoke=True, full_pixel_check=True)
                 self.assertTrue(rep["passed"], msg=rep["errors"])
+                self.assertEqual(rep["component_filtering_strategies"], ["C0"])
+                self.assertEqual(rep["preprocessing_versions"], ["1.3"])
             finally:
                 db.close()
 

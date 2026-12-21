@@ -1,5 +1,6 @@
 """Focused invariants of the versioned ResNet-50 data path."""
 
+import importlib.util
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
+from scipy.io import savemat
 import torch
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -291,6 +293,12 @@ class DynamicPreprocessingTests(unittest.TestCase):
             packed = pack_mask(self.mask)
             v13_row = {
                 **self.record, **packed, "instance_id": iid,
+                "schema_version": "1.3.0",
+                "preprocessing_version": "1.3",
+                "component_filtering_strategy": "C0",
+                "boundary_expansion_strategy": "D_adapt",
+                "feature_extractor_architecture": "none",
+                "feature_extractor_checkpoint": "none",
                 "storage_layout": "native_tight_rect_v1",
                 "stored_height": h, "stored_width": w,
                 "canvas_size": None, "pad_top": None, "pad_bottom": None,
@@ -306,6 +314,12 @@ class DynamicPreprocessingTests(unittest.TestCase):
                 pa.field("stored_height", pa.int32()),
                 pa.field("stored_width", pa.int32()),
                 pa.field("storage_layout", pa.string()),
+                pa.field("schema_version", pa.string()),
+                pa.field("preprocessing_version", pa.string()),
+                pa.field("component_filtering_strategy", pa.string()),
+                pa.field("boundary_expansion_strategy", pa.string()),
+                pa.field("feature_extractor_architecture", pa.string()),
+                pa.field("feature_extractor_checkpoint", pa.string()),
                 pa.field("canvas_size", pa.int32()),
                 pa.field("pad_top", pa.int32()),
                 pa.field("pad_bottom", pa.int32()),
@@ -368,6 +382,10 @@ class DynamicPreprocessingTests(unittest.TestCase):
             iid = "v12__box_00"
             v12_row = {
                 **self.record, **pack_mask(sq_mask), "instance_id": iid,
+                "schema_version": "1.2.0",
+                "preprocessing_version": "1.2",
+                "component_filtering_strategy": "C2",
+                "boundary_expansion_strategy": "D_adapt",
                 "canvas_size": s, "pad_top": top, "pad_bottom": s - h - top, "pad_left": 0, "pad_right": 0,
             }
             pq.write_table(pa.Table.from_pylist([v12_row]), manifest)
@@ -385,3 +403,142 @@ class DynamicPreprocessingTests(unittest.TestCase):
             finally:
                 if ds.masks:
                     ds.masks.close()
+
+    def test_verify_resnet50_smoke_v13_method_aware_c0_vs_legacy_c2(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        mod_path = repo_root / "scripts" / "verify_resnet50_smoke_v13.py"
+        spec = importlib.util.spec_from_file_location("_verify_resnet50_smoke_v13", mod_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            devkit = tmp / "devkit"
+            devkit.mkdir()
+            dtype = np.dtype([("ILSVRC2012_ID", "O"), ("WNID", "O"), ("num_children", "O")])
+            synsets = np.array([(i, f"n{i:08d}", 0) for i in range(1, 1001)], dtype=dtype)
+            savemat(devkit / "meta.mat", {"synsets": synsets})
+
+            c0_root = tmp / "smoke-v1.3-c0"
+            v12_root = tmp / "smoke-v1.2"
+            cfg_path = tmp / "osr_c0_v13.yaml"
+            cfg_path.write_text(
+                f"destination: {tmp}\nsmoke_dir: smoke-v1.3-c0\nschema_version: '1.3.0'\n"
+                f"preprocessing_version: '1.3'\ncomponent_filtering_strategy: C0\ndevkit: {devkit}\n",
+                encoding="utf-8",
+            )
+
+            c0_rows, v12_rows = [], []
+            rng = np.random.default_rng(7)
+            for idx in range(7):
+                sid = f"ILSVRC2012_val_{idx + 1:08d}"
+                iid = f"{sid}__box_00"
+                wnid = "n00000001" if idx < 4 else "n00000002"
+                rgb = rng.integers(10, 240, size=(20, 24, 3), dtype=np.uint8)
+                src_rel = f"images/validation/{wnid}/{sid}.png"
+                for base_root in (c0_root, v12_root):
+                    p = base_root / "ImageNet-BBox" / src_rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    Image.fromarray(rgb).save(p, format="PNG")
+
+                raw_mask = np.zeros((20, 24), dtype=bool)
+                raw_mask[4:14, 5:17] = True
+                if idx in (1, 2):  # 2 instances where C2 rejected a 2nd component and C0 retains all
+                    raw_mask[1:3, 1:3] = True
+                    c2_mask = np.zeros((20, 24), dtype=bool)
+                    c2_mask[4:14, 5:17] = True
+                    c2_rej = [f"{iid}__comp_002"]
+                else:
+                    c2_mask = raw_mask
+                    c2_rej = []
+                raw_area = int(raw_mask.sum())
+
+                # C0 v1.3.0 tight rect
+                ys, xs = np.where(raw_mask)
+                y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+                ch, cw = y1 - y0, x1 - x0
+                c0_crop_mask = raw_mask[y0:y1, x0:x1]
+                c0_crop_rgb = np.where(c0_crop_mask[..., None], rgb[y0:y1, x0:x1], np.uint8(0))
+                fg_rel = f"images/validation/{wnid}/{iid}.png"
+                c0_fg_path = c0_root / "ImageNet-Instance-Foreground" / fg_rel
+                c0_fg_path.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(c0_crop_rgb).save(c0_fg_path, format="PNG")
+                c0_rows.append({
+                    "instance_id": iid, "source_image_id": sid, "source_split": "validation",
+                    "box_idx": 0, "wnid": wnid, "bbox_image_path": src_rel, "final_image_path": fg_rel,
+                    "final_image_sha256": digest(c0_fg_path),
+                    "schema_version": "1.3.0", "preprocessing_version": "1.3",
+                    "component_filtering_strategy": "C0", "boundary_expansion_strategy": "D_adapt",
+                    "feature_extractor_architecture": "none", "feature_extractor_checkpoint": "none",
+                    "similarity_threshold": None, "rejected_component_ids": [],
+                    "storage_layout": "native_tight_rect_v1",
+                    "orig_height": 20, "orig_width": 24,
+                    "crop_bbox_xyxy": [x0, y0, x1, y1], "crop_x0": x0, "crop_y0": y0, "crop_w": cw, "crop_h": ch,
+                    "stored_height": ch, "stored_width": cw,
+                    "canvas_size": None, "pad_top": None, "pad_bottom": None, "pad_left": None, "pad_right": None,
+                    "dx": None, "dy": None,
+                    "raw_mask_area_px": raw_area, "component_filtered_mask_area_px": raw_area,
+                    "expanded_mask_area_px": raw_area,
+                    **pack_mask(c0_crop_mask),
+                })
+
+                # Legacy v1.2.0 centered square C2
+                y0_2, y1_2, x0_2, x1_2 = 4, 14, 5, 17
+                ch2, cw2 = y1_2 - y0_2, x1_2 - x0_2
+                s = max(ch2, cw2)
+                pt, pl = (s - ch2) // 2, (s - cw2) // 2
+                sq_rgb = np.zeros((s, s, 3), dtype=np.uint8)
+                sq_mask = np.zeros((s, s), dtype=bool)
+                sq_rgb[pt : pt + ch2, pl : pl + cw2] = np.where(
+                    c2_mask[y0_2:y1_2, x0_2:x1_2, None], rgb[y0_2:y1_2, x0_2:x1_2], np.uint8(0)
+                )
+                sq_mask[pt : pt + ch2, pl : pl + cw2] = c2_mask[y0_2:y1_2, x0_2:x1_2]
+                v12_fg_path = v12_root / "ImageNet-Instance-Foreground" / fg_rel
+                v12_fg_path.parent.mkdir(parents=True, exist_ok=True)
+                Image.fromarray(sq_rgb).save(v12_fg_path, format="PNG")
+                v12_rows.append({
+                    "instance_id": iid, "source_image_id": sid, "source_split": "validation",
+                    "box_idx": 0, "wnid": wnid, "bbox_image_path": src_rel, "final_image_path": fg_rel,
+                    "final_image_sha256": digest(v12_fg_path),
+                    "schema_version": "1.2.0", "preprocessing_version": "1.2",
+                    "component_filtering_strategy": "C2", "boundary_expansion_strategy": "D_adapt",
+                    "rejected_component_ids": c2_rej,
+                    "orig_height": 20, "orig_width": 24,
+                    "crop_bbox_xyxy": [x0_2, y0_2, x1_2, y1_2], "crop_x0": x0_2, "crop_y0": y0_2,
+                    "crop_w": cw2, "crop_h": ch2,
+                    "canvas_size": s, "pad_top": pt, "pad_bottom": s - ch2 - pt,
+                    "pad_left": pl, "pad_right": s - cw2 - pl,
+                    "dx": pl - x0_2, "dy": pt - y0_2,
+                    "raw_mask_area_px": raw_area, "component_filtered_mask_area_px": int(c2_mask.sum()),
+                    "expanded_mask_area_px": int(c2_mask.sum()),
+                    **pack_mask(sq_mask),
+                })
+
+            c0_ann = c0_root / "ImageNet-Instance-Foreground" / "annotations"
+            c0_rep = c0_root / "ImageNet-Instance-Foreground" / "reports"
+            v12_ann = v12_root / "ImageNet-Instance-Foreground" / "annotations"
+            for d in (c0_ann, c0_rep, v12_ann):
+                d.mkdir(parents=True, exist_ok=True)
+            pq.write_table(pa.Table.from_pylist(c0_rows), c0_ann / "metadata.parquet")
+            pq.write_table(pa.Table.from_pylist(v12_rows), v12_ann / "metadata.parquet")
+            (c0_rep / "REPRODUCIBILITY_MANIFEST.json").write_text(
+                json.dumps({"component_filtering_strategy": "C0", "preprocessing_version": "1.3"}),
+                encoding="utf-8",
+            )
+
+            summary = mod.verify_smoke_v13(
+                config_path=cfg_path,
+                smoke_dir=c0_root,
+                legacy_smoke_dir=v12_root,
+                devkit_dir=devkit,
+                epochs=2,
+            )
+            self.assertTrue(summary["passed"])
+            self.assertEqual(summary["component_filtering_strategy"], "C0")
+            self.assertEqual(summary["preprocessing_version"], "1.3")
+            self.assertEqual(len(summary["legacy_exact_parity_instances"]), 5)
+            self.assertEqual(
+                [d["instance_id"] for d in summary["c2_rejected_component_instances"]],
+                ["ILSVRC2012_val_00000002__box_00", "ILSVRC2012_val_00000003__box_00"],
+            )

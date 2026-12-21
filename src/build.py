@@ -1,7 +1,7 @@
 """Run from repository root. One writer per destination."""
 import os
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-from vision import HASH, Models, initialize, sha, torch  # Import before pyarrow on Windows.
+from vision import ARCH, DINO, HASH, SAM, Models, expected_hashes, initialize, sha, torch  # Import before pyarrow on Windows.
 from storage import source_sha, decode, estimate_storage, ingest, inventory, load_schema, parse, write
 from instance import DEFAULT_SCHEMA_PATH, diagnose_instance, extract, review, verify
 from reports import MaskRehydrator, audit
@@ -127,6 +127,54 @@ def duplicate_index(db):
     db.commit()
 
 
+def resolve_methodology(cfg: dict) -> tuple[str, str, str, str]:
+    schema_version = str(cfg.get("schema_version", "1.3.0"))
+    preprocessing_version = str(
+        cfg.get("preprocessing_version", "1.3" if schema_version == "1.3.0" else "1.2")
+    )
+    raw_strategy = cfg.get("component_filtering_strategy")
+    if raw_strategy is None:
+        filtering_strategy = "C0" if preprocessing_version == "1.3" else "C2"
+    else:
+        filtering_strategy = str(raw_strategy)
+    expansion_strategy = str(cfg.get("boundary_expansion_strategy") or "D_adapt")
+    return schema_version, preprocessing_version, filtering_strategy, expansion_strategy
+
+
+def build_methodology(
+    schema_version: str,
+    preprocessing_version: str,
+    filtering_strategy: str,
+    expansion_strategy: str = "D_adapt",
+) -> dict:
+    if filtering_strategy not in ("C0", "C2"):
+        raise ValueError(f"Unsupported component_filtering_strategy: {filtering_strategy!r}")
+    if expansion_strategy != "D_adapt":
+        raise ValueError(f"Unsupported boundary_expansion_strategy: {expansion_strategy!r}")
+    if (filtering_strategy, preprocessing_version) not in (("C0", "1.3"), ("C2", "1.2")):
+        raise ValueError(
+            f"Incompatible component_filtering_strategy={filtering_strategy!r} "
+            f"and preprocessing_version={preprocessing_version!r}"
+        )
+    return {
+        "schema_version": str(schema_version),
+        "preprocessing_version": str(preprocessing_version),
+        "component_filtering_strategy": filtering_strategy,
+        "boundary_expansion_strategy": expansion_strategy,
+        "segmentation_model": SAM,
+        "segmentation_checkpoint_sha256": HASH[SAM],
+        "feature_extractor_architecture": "none" if filtering_strategy == "C0" else ARCH,
+        "feature_extractor_checkpoint": "none" if filtering_strategy == "C0" else f"{DINO}:{HASH[DINO]}",
+        "similarity_threshold": None if filtering_strategy == "C0" else 0.3,
+    }
+
+
+def methodology_digest(methodology: dict) -> str:
+    return hashlib.sha256(
+        json.dumps(methodology, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf8")
+    ).hexdigest()
+
+
 def run(cfg, smoke, root, a, b, db, provenance):
     start = time.monotonic()
     root = Path(root)
@@ -139,10 +187,20 @@ def run(cfg, smoke, root, a, b, db, provenance):
                 json.dumps({k: v for k, v in provenance.items() if k != "git"}, sort_keys=True).encode("utf8")
             ).hexdigest()
             provenance["run_id"] = f"run_{'smoke' if smoke else 'prod'}_{sig_fallback[:12]}"
-        schema_version = str(cfg.get("schema_version", provenance.get("schema_version", "1.3.0")))
+        schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
+        methodology = build_methodology(schema_version, preprocessing_version, filtering_strategy, expansion_strategy)
+        methodology_sha = methodology_digest(methodology)
         provenance.setdefault("schema_version", schema_version)
-        provenance.setdefault("preprocessing_version", str(cfg.get("preprocessing_version", "1.2")))
+        provenance.setdefault("preprocessing_version", preprocessing_version)
         provenance.setdefault("parquet_compression", str(cfg.get("parquet_compression", "zstd")))
+        provenance.setdefault("component_filtering_strategy", filtering_strategy)
+        provenance.setdefault("boundary_expansion_strategy", expansion_strategy)
+        provenance.setdefault("feature_extractor_architecture", methodology["feature_extractor_architecture"])
+        provenance.setdefault("feature_extractor_checkpoint", methodology["feature_extractor_checkpoint"])
+        provenance.setdefault("similarity_threshold", methodology["similarity_threshold"])
+        provenance.setdefault("methodology", methodology)
+        provenance.setdefault("methodology_sha256", methodology_sha)
+        provenance.setdefault("weights", expected_hashes(filtering_strategy))
         run_id = provenance["run_id"]
         source_link_mode = str(cfg.get("source_link_mode", "copy"))
 
@@ -221,7 +279,11 @@ def run(cfg, smoke, root, a, b, db, provenance):
                             print("ExtractVerify", i, "reused", reused, flush=True)
                         continue
                     if models is None:
-                        models = Models(Path(cfg["repo"]).resolve(), Path(cfg["weights"]))
+                        models = Models(
+                            Path(cfg["repo"]).resolve(),
+                            Path(cfg["weights"]),
+                            filtering_strategy=filtering_strategy,
+                        )
                     try:
                         rgb = decode((a / row["image"]).read_bytes())[0]
                         models.encode(rgb)
@@ -241,6 +303,8 @@ def run(cfg, smoke, root, a, b, db, provenance):
                                 classes,
                                 run_id=run_id,
                                 schema_version=schema_version,
+                                preprocessing_version=preprocessing_version,
+                                filtering_strategy=filtering_strategy,
                             )
                             blob_val = sqlite3.Binary(mask_packed) if mask_packed is not None else None
                             db.execute(
@@ -300,19 +364,26 @@ def _run_diagnose_instance(cfg, args) -> None:
     if cfg["reproducibility"]["master_seed"] != 42:
         raise ValueError("Master seed")
     initialize()
+    schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
+    build_methodology(schema_version, preprocessing_version, filtering_strategy, expansion_strategy)
 
     repo = Path(cfg["repo"]).resolve()
     revision = git(repo, "rev-parse", "HEAD")
     if revision != "e696978d60352dc9a26b12631cd91781502c6546" or git(repo, "status", "--porcelain", "-uno"):
         raise ValueError("HQ source mismatch")
-    for name, digest in HASH.items():
+    for name, digest in expected_hashes(filtering_strategy).items():
         if sha(Path(cfg["weights"]) / name) != digest:
             raise ValueError(name)
 
+    default_smoke = (
+        "smoke-v1.3-c0"
+        if (schema_version == "1.3.0" and filtering_strategy == "C0")
+        else ("smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2")
+    )
     if args.dataset_root is not None:
         ds_root = args.dataset_root.resolve()
     elif args.smoke:
-        ds_root = (Path(cfg["destination"]).resolve() / str(cfg.get("smoke_dir", "smoke-v1.3"))).resolve()
+        ds_root = (Path(cfg["destination"]).resolve() / str(cfg.get("smoke_dir", default_smoke))).resolve()
     else:
         raise ValueError("--diagnose-instance requires --dataset-root <DIR> or --smoke")
 
@@ -403,7 +474,7 @@ def _run_diagnose_instance(cfg, args) -> None:
         raise KeyError(f"Box {instance_id!r} not found in source {sid!r}")
     box = matches[0]
 
-    models = Models(repo, Path(cfg["weights"]))
+    models = Models(repo, Path(cfg["weights"]), filtering_strategy=filtering_strategy)
     models.encode(rgb)
     inst_dir = diagnose_instance(
         models,
@@ -413,7 +484,9 @@ def _run_diagnose_instance(cfg, args) -> None:
         classes,
         out_dir,
         run_id="diagnostic",
-        schema_version=str(cfg.get("schema_version", "1.3.0")),
+        schema_version=schema_version,
+        preprocessing_version=preprocessing_version,
+        filtering_strategy=filtering_strategy,
     )
     print(inst_dir)
 
@@ -437,11 +510,32 @@ def main():
     parquet_compression = str(cfg["parquet_compression"])
     smoke_dir_name = str(cfg["smoke_dir"])
     source_link_mode = str(cfg["source_link_mode"])
-    if (schema_version, preprocessing_version, parquet_compression, smoke_dir_name, source_link_mode) not in {
-        ("1.3.0", "1.2", "zstd", "smoke-v1.3", "copy"),
-        ("1.2.0", "1.2", "zstd", "smoke-v1.2", "copy"),
+    filtering_strategy = str(
+        cfg.get("component_filtering_strategy")
+        or ("C0" if preprocessing_version == "1.3" else "C2")
+    )
+    expansion_strategy = str(cfg.get("boundary_expansion_strategy") or "D_adapt")
+    active_tuple = (
+        schema_version,
+        preprocessing_version,
+        parquet_compression,
+        smoke_dir_name,
+        source_link_mode,
+        filtering_strategy,
+        expansion_strategy,
+    )
+    if active_tuple not in {
+        ("1.3.0", "1.3", "zstd", "smoke-v1.3-c0", "copy", "C0", "D_adapt"),
+        ("1.3.0", "1.2", "zstd", "smoke-v1.3", "copy", "C2", "D_adapt"),
+        ("1.2.0", "1.2", "zstd", "smoke-v1.2", "copy", "C2", "D_adapt"),
     }:
-        raise ValueError("Unsupported storage configuration")
+        raise ValueError(f"Unsupported storage configuration: {active_tuple!r}")
+    if not args.smoke and not args.estimate_storage and not args.diagnose_instance:
+        if active_tuple != ("1.3.0", "1.3", "zstd", "smoke-v1.3-c0", "copy", "C0", "D_adapt"):
+            raise ValueError(
+                "Production runs require C0 + D_adapt ('1.3.0', '1.3', 'zstd', 'smoke-v1.3-c0', 'copy', 'C0', 'D_adapt'); "
+                f"got {active_tuple!r}"
+            )
     schema_path = Path(cfg["schema_path"])
     if not schema_path.is_absolute():
         schema_path = Path(__file__).resolve().parents[1] / schema_path
@@ -485,14 +579,24 @@ def main():
     revision = git(repo, "rev-parse", "HEAD")
     if revision != "e696978d60352dc9a26b12631cd91781502c6546" or git(repo, "status", "--porcelain", "-uno"):
         raise ValueError("HQ source mismatch")
-    for name, digest in HASH.items():
+    active_weights = expected_hashes(filtering_strategy)
+    for name, digest in active_weights.items():
         if sha(Path(cfg["weights"]) / name) != digest:
             raise ValueError(name)
 
+    methodology = build_methodology(schema_version, preprocessing_version, filtering_strategy, expansion_strategy)
+    methodology_sha = methodology_digest(methodology)
     provenance = dict(
         smoke=args.smoke,
         schema_version=schema_version,
         preprocessing_version=preprocessing_version,
+        component_filtering_strategy=filtering_strategy,
+        boundary_expansion_strategy=expansion_strategy,
+        feature_extractor_architecture=methodology["feature_extractor_architecture"],
+        feature_extractor_checkpoint=methodology["feature_extractor_checkpoint"],
+        similarity_threshold=methodology["similarity_threshold"],
+        methodology=methodology,
+        methodology_sha256=methodology_sha,
         parquet_compression=parquet_compression,
         inventory_sha256=sha(cfg["verified_inventory"]) if cfg.get("verified_inventory") else None,
         schema_sha256=sha(schema_path),
@@ -500,7 +604,7 @@ def main():
         git=git(".", "rev-parse", "HEAD"),
         source={str(p): sha(p) for p in sorted(Path("src").glob("*.py"))},
         hq_revision=revision,
-        weights=HASH,
+        weights=active_weights,
         python=platform.python_version(),
         gpu=torch.cuda.get_device_name(),
         cuda=torch.version.cuda,
@@ -526,10 +630,32 @@ def main():
             if not proof_path.is_file():
                 raise FileNotFoundError(f"Smoke verification required before production: missing {proof_path}")
             proof = json.loads(proof_path.read_text(encoding="utf8"))
-            if any(proof.get(k) != provenance.get(k) for k in ("source", "schema_sha256", "config_sha256", "weights", "packages", "hq_revision")):
+            if any(
+                proof.get(k) != provenance.get(k)
+                for k in (
+                    "source",
+                    "schema_sha256",
+                    "config_sha256",
+                    "weights",
+                    "packages",
+                    "hq_revision",
+                    "preprocessing_version",
+                    "component_filtering_strategy",
+                    "boundary_expansion_strategy",
+                    "methodology_sha256",
+                )
+            ):
                 raise ValueError("Repeat smoke with current configuration")
-            regression = json.loads((smoke_root / "regression.json").read_text())
-            if regression["matched"] != 7 or regression["run_id"] != proof["run_id"]:
+            regression_path = smoke_root / "regression.json"
+            if not regression_path.is_file():
+                raise FileNotFoundError(f"Smoke regression required before production: missing {regression_path}")
+            regression = json.loads(regression_path.read_text(encoding="utf8"))
+            if (
+                regression.get("matched") != 7
+                or regression.get("component_filtering_strategy") != "C0"
+                or regression.get("preprocessing_version") != "1.3"
+                or regression.get("run_id") != proof.get("run_id")
+            ):
                 raise ValueError("Smoke regression required")
             for key in ("train_archive","validation_archive","train_xml","validation_xml"):
                 if sha(cfg[key]) != verified["sha256"][key]:

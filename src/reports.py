@@ -1,6 +1,6 @@
 """Streaming materialization, v1.2/v1.3 verification, compact Parquet emission, and compaction."""
 from instance import DEFAULT_SCHEMA_PATH, TABLES, META, review, verify  # Imports vision/torch before pyarrow
-from vision import crop
+from vision import ARCH, DINO, HASH, SAM, crop, expected_hashes
 from storage import (
     atomic,
     decode,
@@ -20,6 +20,7 @@ from contextlib import ExitStack
 from pathlib import Path
 import csv
 import gc
+import hashlib
 import io
 import json
 import shutil
@@ -174,6 +175,52 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
     schema_version = str((cfg.get("schema_version") if cfg else None) or prov.get("schema_version", "1.3.0"))
     if schema_version not in ("1.2.0", "1.3.0") or compression != "zstd":
         raise ValueError("Schema or codec mismatch")
+
+    preprocessing_version = str(
+        (cfg.get("preprocessing_version") if cfg else None)
+        or prov.get("preprocessing_version", "1.3" if schema_version == "1.3.0" else "1.2")
+    )
+    raw_strategy = (cfg.get("component_filtering_strategy") if cfg else None) or prov.get("component_filtering_strategy")
+    if raw_strategy is None:
+        filtering_strategy = "C0" if preprocessing_version == "1.3" else "C2"
+    else:
+        filtering_strategy = str(raw_strategy)
+    if filtering_strategy not in ("C0", "C2"):
+        raise ValueError(f"Unsupported component_filtering_strategy: {filtering_strategy!r}")
+    expansion_strategy = str(
+        (cfg.get("boundary_expansion_strategy") if cfg else None)
+        or prov.get("boundary_expansion_strategy", "D_adapt")
+    )
+    prov.setdefault("schema_version", schema_version)
+    prov.setdefault("preprocessing_version", preprocessing_version)
+    prov.setdefault("parquet_compression", compression)
+    prov.setdefault("component_filtering_strategy", filtering_strategy)
+    prov.setdefault("boundary_expansion_strategy", expansion_strategy)
+    prov.setdefault("feature_extractor_architecture", "none" if filtering_strategy == "C0" else ARCH)
+    prov.setdefault(
+        "feature_extractor_checkpoint",
+        "none" if filtering_strategy == "C0" else f"{DINO}:{HASH[DINO]}",
+    )
+    prov.setdefault("similarity_threshold", None if filtering_strategy == "C0" else 0.3)
+    default_methodology = {
+        "schema_version": schema_version,
+        "preprocessing_version": preprocessing_version,
+        "component_filtering_strategy": filtering_strategy,
+        "boundary_expansion_strategy": expansion_strategy,
+        "segmentation_model": SAM,
+        "segmentation_checkpoint_sha256": HASH[SAM],
+        "feature_extractor_architecture": prov["feature_extractor_architecture"],
+        "feature_extractor_checkpoint": prov["feature_extractor_checkpoint"],
+        "similarity_threshold": prov["similarity_threshold"],
+    }
+    prov.setdefault("methodology", default_methodology)
+    prov.setdefault(
+        "methodology_sha256",
+        hashlib.sha256(
+            json.dumps(prov["methodology"], sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf8")
+        ).hexdigest(),
+    )
+    prov.setdefault("weights", expected_hashes(filtering_strategy))
 
     schema_src = Path(cfg["schema_path"]) if (cfg and cfg.get("schema_path")) else DEFAULT_SCHEMA_PATH
     if not schema_src.is_absolute():
@@ -512,16 +559,21 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
         and not counts["failed"]
     )
     mode = "Smoke only" if prov["smoke"] else "Production"
+    method_desc = (
+        "C0 pass-through (raw HQ-SAM 2 mask retained intact, zero DINOv2) and guarded D_adapt dilation"
+        if filtering_strategy == "C0"
+        else "C2 and guarded dilation"
+    )
     fg_card_text = (
         (
-            "Independent HQ-SAM 2 boxes, C2 and guarded dilation. Native tight rectangular uint8 RGB PNGs with "
+            f"Independent HQ-SAM 2 boxes, {method_desc}. Native tight rectangular uint8 RGB PNGs with "
             "aligned compact bit-packed lossless final masks in metadata.parquet (schema v1.3.0, "
             "storage_layout=native_tight_rect_v1). Use split CSVs for active samples. Flags need review. "
             "No ground-truth mask guarantee."
         )
         if schema_version == "1.3.0"
         else (
-            "Independent HQ-SAM 2 boxes, C2 and guarded dilation. Centred uint8 RGB PNGs with compact bit-packed "
+            f"Independent HQ-SAM 2 boxes, {method_desc}. Centred uint8 RGB PNGs with compact bit-packed "
             "lossless final masks in metadata.parquet (schema v1.2.0). Use split CSVs for active samples. "
             "Flags need review. No ground-truth mask guarantee."
         )
@@ -572,8 +624,10 @@ def audit(a, b, db, classes, prov, start, total, cfg=None):
     }
     prov.update(
         schema_version=schema_version,
-        preprocessing_version=prov.get("preprocessing_version", "1.2"),
+        preprocessing_version=prov.get("preprocessing_version", preprocessing_version),
         parquet_compression=compression,
+        component_filtering_strategy=prov.get("component_filtering_strategy", filtering_strategy),
+        boundary_expansion_strategy=prov.get("boundary_expansion_strategy", expansion_strategy),
         seconds=time.monotonic() - start,
         bytes=size,
         bytes_per_source=size / max(1, total),

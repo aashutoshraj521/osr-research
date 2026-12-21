@@ -2,9 +2,10 @@
 
 This document consolidates all approved operational policies, safety rules, verification procedures, and synchronization safeguards across `AGENTS.md` and `docs/*`. It governs **how** work is executed in `osr-research` across all phases and sessions.
 
-- Scientific preprocessing specifications, mathematical operations, thresholds, and metadata schemas belong exclusively in [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) (currently frozen at v1.2).
+- Scientific preprocessing specifications, mathematical operations, thresholds, and metadata schemas belong exclusively in [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) (currently frozen at v1.3, `C0 + D_adapt`).
 - Approved training/evaluation experimental conditions, hypotheses, and pending-review parameters belong exclusively in [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md).
-- Current milestone progress belongs in [`PROJECT_STATUS.md`](PROJECT_STATUS.md), and point-in-time recovery audit evidence belongs in [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md).
+- Centralized bug, defect, and operational-constraint tracking belongs exclusively in [`BUG_TRACKER.md`](BUG_TRACKER.md).
+- Current milestone progress and blockers belong in [`PROJECT_STATUS.md`](PROJECT_STATUS.md), and point-in-time recovery audit evidence belongs in [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md).
 
 ---
 
@@ -12,7 +13,7 @@ This document consolidates all approved operational policies, safety rules, veri
 
 - **Clean implementation repository**: `https://github.com/aashutoshraj521/osr-research` (`osr-research`). This repository contains only approved, clean, reproducible, verified implementations.
 - **Experimental repository**: `https://github.com/aashutoshraj521/test-research` (`test-research`). Exploratory research, model selection, threshold sweeps, and unapproved alternatives remain separate.
-- **No automatic carryover**: Experimental recommendations or defaults from `test-research` are **not** automatically approved decisions for `osr-research`. For example, the approved foreground extraction policy in `osr-research` is **`C2 + D_adapt`** (adaptive dilation), **not** `C2 + D0`, even where exploratory configs default to `D0`.
+- **No automatic carryover**: Experimental recommendations or defaults from `test-research` are **not** automatically approved decisions for `osr-research`. The approved production foreground extraction policy in `osr-research` is **`C0 + D_adapt`** (preprocessing `v1.3`, zero DINOv2 during extraction), superseding historical `C2 + D_adapt` (`v1.2`) and experimental `C2 + D0`. Any change to finalized methodology requires explicit researcher approval and an [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) update.
 - **Workspace hygiene**: Maintain the established directory layout (`AGENTS.md`, `README.md`, `.gitignore`, `docs/`, `configs/`, `src/`, `scripts/`, `tests/`, `results/`) without unnecessarily replacing existing content. Read-only reference inputs under `..\test research\` may be inspected or invoked (such as `..\test research\.venv\Scripts\python.exe`) only as authorized and must never be mutated.
 
 ## 2. Mandatory Startup Inspection
@@ -25,7 +26,7 @@ Every session and task must begin by executing the **11-step mandatory startup p
 4. Inspect any uncommitted, untracked, or unpushed local changes before editing.
 5. Read `AGENTS.md` and `docs/AGENT_WORKFLOW.md`.
 6. Read `docs/IMPLEMENTATION_RECORD.md` and `docs/EXPERIMENT_PLAN.md`.
-7. Read `docs/PROJECT_STATUS.md`, `docs/RECOVERY_AUDIT.md`, and `docs/DOWNLOADS.md`.
+7. Read `docs/BUG_TRACKER.md`, `docs/PROJECT_STATUS.md`, `docs/RECOVERY_AUDIT.md`, and `docs/DOWNLOADS.md`.
 8. Inspect relevant `configs/` and `scripts/` / `src/` / `tests/` files for the requested scope.
 9. Inspect active processes (`Win32_Process` / Python), lock files (`D:/OSR-Datasets/downloads/writer.lock`), drive capacity (`Get-PSDrive`), and external download/dataset state without mutating healthy ongoing processes or data.
 10. Confirm task scope and authorization strictly from the researcher's prompt and recorded approvals, reporting conflicts before altering methodology.
@@ -45,7 +46,7 @@ When resuming after an interruption, timeout, crash, or usage-limit stop:
 
 - Inspect `git status -uall`, `git diff`, unpushed commits (`git log origin/main..HEAD`), external manifests (`D:/OSR-Datasets/downloads/download_manifest.json`, `*.torrent_state.json`), and download/build logs before editing or overwriting anything.
 - Verify any recovered uncommitted or unpushed code and tests independently before committing.
-- **Defect-preservation rule**: Record any factual defects, limitations, or incomplete items found in recovered uncommitted or unpushed code truthfully in [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md) (and [`PROJECT_STATUS.md`](PROJECT_STATUS.md)) rather than silently modifying recovered logic just to force passing tests.
+- **Defect-preservation rule**: Record any factual defects, limitations, or incomplete items found in recovered uncommitted or unpushed code truthfully in [`BUG_TRACKER.md`](BUG_TRACKER.md) and [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md) (and summarize blockers in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)) rather than silently modifying recovered logic just to force passing tests.
 - Distinguish clearly between incomplete downloads, allocated file sizes, verified downloaded bytes, and fully verified resources.
 
 ## 5. Reading Authoritative Project Documentation
@@ -54,13 +55,14 @@ Before starting implementation or audit work, read the authoritative documents f
 
 - [`AGENTS.md`](../AGENTS.md) — entry point, role, 11-step startup, precedence, compliance.
 - [`AGENT_WORKFLOW.md`](AGENT_WORKFLOW.md) — permanent operational workflow rules.
-- [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) — frozen v1.2 preprocessing methodology, architectures, checkpoints, schemas, and reproducibility policy.
+- [`BUG_TRACKER.md`](BUG_TRACKER.md) — centralized project-wide bug, defect, and operational-constraint register.
+- [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) — frozen v1.3 preprocessing methodology (`C0 + D_adapt`), architectures, checkpoints, schemas, and reproducibility policy.
 - [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md) — approved 5-condition experimental design and pending-review boundaries.
 - [`PROJECT_STATUS.md`](PROJECT_STATUS.md) — latest milestone state, measured results, blockers, and continuation commands.
 - [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md) — latest point-in-time session recovery audit and task/byte matrix.
 - [`DOWNLOADS.md`](DOWNLOADS.md) — acquisition plans, verified provider probes, PowerShell controls, and offline inventory gates.
 - [`DATASET_CARD.md`](DATASET_CARD.md) — permanent dataset layouts, loader API, limitations, and usage constraints.
-- [`configs/METADATA_SCHEMA.json`](../configs/METADATA_SCHEMA.json) — canonical Arrow schema v1.2.0.
+- [`configs/METADATA_SCHEMA.json`](../configs/METADATA_SCHEMA.json) — canonical Arrow schema `1.3.0` (`native_tight_rect_v1`, `preprocessing_version = "1.3"`, with `"1.2"`/`1.2.0` compatibility).
 
 ## 6. Researcher Authorization and Task Boundaries
 
@@ -72,9 +74,9 @@ Before starting implementation or audit work, read the authoritative documents f
 
 ## 7. Preservation of Finalized Scientific Methodology
 
-- Follow [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) (currently v1.2) strictly without modifying finalized scientific decisions during coding, recovery, or refactoring:
-  - Approved foreground extraction policy: **`C2 + D_adapt`** (not `C2 + D0`).
-  - Exact model architectures, pinned checkpoints and SHA-256 hashes (`sam2.1_hq_hiera_large.pt`, `vit_giant_patch14_dinov2.safetensors`), upstream HQ-SAM 2 commit (`SysCV/sam-hq` `sam-hq2` at `e696978d60352dc9a26b12631cd91781502c6546`), mathematical operations, thresholds (e.g., cosine `>= 0.300`, adaptive dilation radii `0/1/2` by filtered foreground area `A`), execution order, preprocessing policies, QC flags, duplicate/quarantine rules, metadata schema (`1.2.0`), and reproducibility rules (`master_seed: 42`, SHA-256 seed derivation v1).
+- Follow [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) (currently v1.3) strictly without modifying finalized scientific decisions during coding, recovery, or refactoring:
+  - Approved production foreground extraction policy: **`C0 + D_adapt`** (all HQ-SAM 2 raw foreground components retained intact with `filtered_mask == raw_mask` and zero DINOv2 during extraction; adaptive boundary dilation radii `0/1/2` by retained foreground area `A`; not `C2 + D0` or `C2 + D_adapt`).
+  - Exact model architectures, pinned extraction checkpoint and SHA-256 hash (`sam2.1_hq_hiera_large.pt` at `03b8be4b4f282c3d7365715a033918d9ac67cbc597660ccc274448aa1c8cdb05`; upstream `SysCV/sam-hq` `sam-hq2` at `e696978d60352dc9a26b12631cd91781502c6546`), zero DINOv2 instantiation or checkpoint dependency in active C0 extraction (preserving historical `vit_giant_patch14_dinov2.safetensors` on disk only for legacy C2 auditability and preserving `src/dinov3/` downstream recognition untouched), mathematical operations, execution order, preprocessing policies, geometric QC flags, duplicate/quarantine rules, metadata schema (`1.3.0` `native_tight_rect_v1` with `preprocessing_version = "1.3"`, plus historical `"1.2"`/`1.2.0` read compatibility), and reproducibility rules (`master_seed: 42`, SHA-256 seed derivation v1).
 - Do **not** repeat model-selection benchmarks, threshold sweeps, or unapproved ablation studies.
 - Do **not** implement or train experimental conditions marked pending review or outside the authorized task prompt (see [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md)).
 
@@ -101,7 +103,7 @@ Before starting implementation or audit work, read the authoritative documents f
 - Enforce `master_seed: 42` and canonical SHA-256 seed derivation v1 (`[42, operation, source_id, instance_id, run_id, epoch, stream]`); never use Python's built-in `hash()` for persistent seed derivation.
 - Use one consistent RGB uint8 decode with `Image.verify()`, full decode, positive dimensions, explicit EXIF orientation projection, and libjpeg warning capture.
 - Verify trusted reference digests (MD5/SHA-256), tar path safety (`_safe_member_filename`, rejecting `..`, absolute paths, drive colons, non-regular/non-dir members), and JPEG decodability (`verify_validation_archive()` for `ILSVRC2012_img_val.tar`: `50,000` unique IDs, `50,000/50,000` RGB JPEG decodes).
-- Persist durable checkpoints in SQLite, validate PNG roundtrips and `packbits_v1` bit-packed masks against `configs/METADATA_SCHEMA.json` (`1.2.0`), stream to Zstandard Parquet, verify counts/checksums/masks before compacting SQLite, and quarantine confirmed cross-split duplicates rather than silently moving official splits.
+- Persist durable checkpoints in SQLite, validate PNG roundtrips and `packbits_v1` bit-packed masks against `configs/METADATA_SCHEMA.json` (`1.3.0` `native_tight_rect_v1`, with `1.2.0` read compatibility), stream to Zstandard Parquet, verify counts/checksums/masks before compacting SQLite, and quarantine confirmed cross-split duplicates rather than silently moving official splits.
 - Preserve all historical baselines (`..\test research\data\ILSVRC2012_img_val.tar`, `..\test research\data\ILSVRC2012_bbox_val_v3.tgz`, `D:\OSR-Datasets\smoke`, `D:\OSR-Datasets\smoke-v1.1`, `D:\OSR-Datasets\smoke-v1.2`, `docs/smoke/*`, `docs/storage/*`).
 
 ## 11. Download Interruption and Recovery
@@ -169,7 +171,15 @@ Update [`PROJECT_STATUS.md`](PROJECT_STATUS.md) after every completed task or ch
 12. Paths to supporting files
 13. Relevant Git commit identifiers
 
+### Mandatory Bug-Tracking Policy (`docs/BUG_TRACKER.md`)
+All agents and contributors must follow this permanent defect-tracking workflow across the entire OSR project:
+1. Read [`BUG_TRACKER.md`](BUG_TRACKER.md) before starting any implementation, verification, or audit task.
+2. Immediately log any newly discovered defect, regression, or architectural anomaly as `Suspected` or `Confirmed` with exact reproduction evidence, affected file paths/modules, and `Severity` (`Critical`, `High`, `Medium`, `Low`) — never ignore, suppress, or silently patch around an issue without recording it.
+3. Update status to `In progress` during active repairs, `Fixed — awaiting verification` immediately after code edits, and `Verified resolved` **only after** recorded targeted tests/verification commands prove resolution.
+4. Never mark an issue `Verified resolved` without recorded verification proof; record explicit rationale for `Deferred` or `Closed — not a defect`, and keep [`PROJECT_STATUS.md`](PROJECT_STATUS.md) focused on milestones, measured results, and blockers rather than duplicating per-bug root-cause logs.
+
 ### Other Documentation Rules
+- [`BUG_TRACKER.md`](BUG_TRACKER.md): Maintain the centralized project-wide bug index and per-issue records using only factual, evidence-backed statuses and severities.
 - [`CHANGELOG.md`](CHANGELOG.md): Add a concise chronological summary entry after every completed task/milestone.
 - [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md): Update **only** when the researcher approves a new methodological decision; maintain version number and revision history; remove or replace superseded methodology instructions so the record remains unambiguous; never include pending work or future hypotheses.
 - [`EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md): Maintain approved experimental conditions, hypotheses, controls, and pending-review markers without duplicating `IMPLEMENTATION_RECORD.md` or execution status.
@@ -179,11 +189,12 @@ Update [`PROJECT_STATUS.md`](PROJECT_STATUS.md) after every completed task or ch
 
 | File | Single Authoritative Responsibility | Excluded Content |
 | --- | --- | --- |
-| `AGENTS.md` | Concise entry point: role, repo identity, 11-step startup procedure (+ GitHub fallback & no-session-history rule), doc index, precedence, mandatory compliance. | Detailed operational manuals (→ `AGENT_WORKFLOW.md`), science specs (→ `IMPLEMENTATION_RECORD.md`), status logs (→ `PROJECT_STATUS.md`). |
-| `docs/AGENT_WORKFLOW.md` | Permanent operational rules and safeguards across all 20 workflow topics. | Scientific parameters (→ `IMPLEMENTATION_RECORD.md`), experimental conditions (→ `EXPERIMENT_PLAN.md`), current task logs (→ `PROJECT_STATUS.md`). |
-| `docs/IMPLEMENTATION_RECORD.md` | Finalized v1.2 preprocessing methodology, architectures, checkpoints, math, schema, and reproducibility policy. | Future work, pending tasks, experimental training conditions, operational logs. |
+| `AGENTS.md` | Concise entry point: role, repo identity, 11-step startup procedure (+ GitHub fallback & no-session-history rule), doc index, precedence, mandatory compliance. | Detailed operational manuals (→ `AGENT_WORKFLOW.md`), science specs (→ `IMPLEMENTATION_RECORD.md`), bug logs (→ `BUG_TRACKER.md`), status logs (→ `PROJECT_STATUS.md`). |
+| `docs/AGENT_WORKFLOW.md` | Permanent operational rules, bug-tracking policy, and safeguards across all 20 workflow topics. | Scientific parameters (→ `IMPLEMENTATION_RECORD.md`), experimental conditions (→ `EXPERIMENT_PLAN.md`), current task logs (→ `PROJECT_STATUS.md`). |
+| `docs/BUG_TRACKER.md` | Centralized project-wide bug, defect, and operational-constraint register (`Critical`/`High`/`Medium`/`Low`, 7 allowed statuses, reproduction & verification proof). | Milestone progress logs (→ `PROJECT_STATUS.md`), permanent workflow manuals (→ `AGENT_WORKFLOW.md`), science specs (→ `IMPLEMENTATION_RECORD.md`). |
+| `docs/IMPLEMENTATION_RECORD.md` | Finalized v1.3 (`C0 + D_adapt`) preprocessing methodology, architectures, checkpoints, math, schema (`1.3.0`), and reproducibility policy. | Future work, pending tasks, experimental training conditions, operational logs. |
 | `docs/EXPERIMENT_PLAN.md` | Approved 5-condition experimental plan (`E1`–`E5`), hypothesis, 6 comparisons, 10 controls, capacity/shortcut notes, diagnostic allowance, provenance preservation, pending-review markers. | Preprocessing pipeline implementation details (→ `IMPLEMENTATION_RECORD.md`), execution status (→ `PROJECT_STATUS.md`). |
-| `docs/PROJECT_STATUS.md` | Chronological milestone status with all 13 required fields, measured results, continuation steps, and commit IDs. | Deep audit taxonomy/code-defect evidence (→ `RECOVERY_AUDIT.md`), permanent workflow rules (→ `AGENT_WORKFLOW.md`). |
+| `docs/PROJECT_STATUS.md` | Chronological milestone status with all 13 required fields, measured results, continuation steps, and commit IDs. | Detailed per-bug diagnostics (→ `BUG_TRACKER.md`), deep audit taxonomy (→ `RECOVERY_AUDIT.md`), permanent workflow rules (→ `AGENT_WORKFLOW.md`). |
 | `docs/RECOVERY_AUDIT.md` | Point-in-time session recovery and Phase 2 audit with 6-label task matrix, download/byte/allocation distinction, test/archive outputs, and recovered-code defects. | General workflow rules, finalized science specs. |
 | `docs/DOWNLOADS.md` | Acquisition plans, verified provider probes, exact PowerShell launch/status/stop/recheck/verify commands, and offline inventory instructions. | Experimental design, training workflow, historical changelog. |
 | `docs/CHANGELOG.md` | Concise chronological summary of repository milestones and documentation/code changes. | Full test logs or operational manuals. |

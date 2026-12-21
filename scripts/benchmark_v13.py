@@ -1,11 +1,11 @@
-"""Timed representative subset resource recalculation under schema 1.3.0.
+"""Timed representative subset resource recalculation under schema 1.3.0 (C0 + D_adapt or legacy C2).
 
 Samples ~128 real eligible sources spanning both ``ILSVRC2012_img_train.tar`` (nested
-class tars) and ``ILSVRC2012_img_val.tar`` (flat tar), executes real ``C2 + D_adapt``
-extraction + Parquet/SQLite materialization + full-pixel audit in an isolated temp
-workspace, measures per-stage timings, peak GPU VRAM, disk usage, and SQLite overhead,
+class tars) and ``ILSVRC2012_img_val.tar`` (flat tar), executes real extraction
++ Parquet/SQLite materialization + full-pixel audit in an isolated temp workspace,
+measures per-stage timings, peak GPU VRAM, disk usage, and SQLite overhead,
 projects full construction (573,036 sources / 672,578 boxes) & verification duration,
-and enforces the hard 125 GPU-hour and D: disk-fit gates.
+and enforces the hard 125 GPU-hour and D: disk-fit / >= 100 GiB reserve gates.
 """
 
 from __future__ import annotations
@@ -40,7 +40,14 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import instance as instance_mod  # noqa: E402
-from build import _ensure_db_schema, duplicate_index, git  # noqa: E402
+from build import (  # noqa: E402
+    _ensure_db_schema,
+    build_methodology,
+    duplicate_index,
+    git,
+    methodology_digest,
+    resolve_methodology,
+)
 from capacity import estimate_storage  # noqa: E402
 from instance import DEFAULT_SCHEMA_PATH, extract, review, verify  # noqa: E402
 from reports import audit  # noqa: E402
@@ -50,10 +57,12 @@ from verify_constructed_datasets import (  # noqa: E402
     EXPECTED_TOTAL_SOURCES,
     verify_constructed_datasets,
 )
-from vision import HASH, Models, initialize, seed, sha  # noqa: E402
+from vision import Models, expected_hashes, initialize, seed, sha  # noqa: E402
 
 DEFAULT_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
-DEFAULT_OUTPUT_PATH = Path("D:/OSR-Datasets-v1.3-analysis/resource_recalc_v13.json")
+DEFAULT_C0_OUTPUT_PATH = Path("D:/OSR-Datasets-v1.3-c0-analysis/resource_recalc_v13_c0.json")
+DEFAULT_C2_OUTPUT_PATH = Path("D:/OSR-Datasets-v1.3-analysis/resource_recalc_v13.json")
+DEFAULT_OUTPUT_PATH = DEFAULT_C0_OUTPUT_PATH
 MAX_GPU_HOURS = 125.0
 MIN_REQUIRED_FREE_RESERVE_BYTES = 100 * 1024**3  # 100 GiB (107,374,182,400 bytes)
 
@@ -211,20 +220,24 @@ class _TimedModels:
 
 def run_benchmark(
     *,
-    config_path: Path = Path("D:/osr_v13.yaml"),
+    config_path: Path = Path("D:/osr_c0_v13.yaml"),
     analysis_dir: Path = DEFAULT_ANALYSIS_DIR,
     output_path: Path | None = DEFAULT_OUTPUT_PATH,
     train_count: int = 116,
     val_count: int = 12,
 ) -> dict[str, Any]:
     cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    if str(cfg.get("schema_version")) != "1.3.0":
+    schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
+    methodology = build_methodology(schema_version, preprocessing_version, filtering_strategy, expansion_strategy)
+    methodology_sha = methodology_digest(methodology)
+    if schema_version != "1.3.0":
         raise ValueError(f"benchmark_v13 requires schema_version '1.3.0' in {config_path}")
     if cfg["reproducibility"]["master_seed"] != 42:
         raise ValueError("Master seed must be 42")
 
     initialize()
-    for name, digest in HASH.items():
+    active_weights = expected_hashes(filtering_strategy)
+    for name, digest in active_weights.items():
         if sha(Path(cfg["weights"]) / name) != digest:
             raise ValueError(f"Checkpoint SHA-256 mismatch for {name}")
 
@@ -262,7 +275,13 @@ def run_benchmark(
         # Cold model load (measured separately from steady-state loop)
         torch.cuda.reset_peak_memory_stats()
         t_load0 = time.perf_counter()
-        raw_models = Models(Path(cfg["repo"]).resolve(), Path(cfg["weights"]))
+        raw_models = Models(
+            Path(cfg["repo"]).resolve(),
+            Path(cfg["weights"]),
+            filtering_strategy=filtering_strategy,
+        )
+        if filtering_strategy == "C0":
+            assert raw_models.net is None, "DINOv2 model must be None under C0"
         torch.cuda.synchronize()
         cold_model_load_s = time.perf_counter() - t_load0
 
@@ -380,7 +399,16 @@ def run_benchmark(
                     n_boxes += 1
                     t_ex0 = time.perf_counter()
                     rec, mask_packed = extract(
-                        timed_models, b, rgb, row, box, classes, run_id="bench_v13", schema_version="1.3.0"
+                        timed_models,
+                        b,
+                        rgb,
+                        row,
+                        box,
+                        classes,
+                        run_id="bench_v13",
+                        schema_version=schema_version,
+                        preprocessing_version=preprocessing_version,
+                        filtering_strategy=filtering_strategy,
                     )
                     timings["extract_total_s"] += time.perf_counter() - t_ex0
                     if int(rec["meta"]["expanded_mask_area_px"]) > 0:
@@ -400,8 +428,16 @@ def run_benchmark(
             # Review + Audit (Parquet emission & SQLite compaction)
             provenance = {
                 "smoke": False,
-                "schema_version": "1.3.0",
-                "preprocessing_version": "1.2",
+                "schema_version": schema_version,
+                "preprocessing_version": preprocessing_version,
+                "component_filtering_strategy": filtering_strategy,
+                "boundary_expansion_strategy": expansion_strategy,
+                "feature_extractor_architecture": methodology["feature_extractor_architecture"],
+                "feature_extractor_checkpoint": methodology["feature_extractor_checkpoint"],
+                "similarity_threshold": methodology["similarity_threshold"],
+                "methodology": methodology,
+                "methodology_sha256": methodology_sha,
+                "weights": active_weights,
                 "parquet_compression": "zstd",
                 "run_id": "bench_v13",
                 "git": git(REPO_ROOT, "rev-parse", "HEAD"),
@@ -529,8 +565,15 @@ def run_benchmark(
     disk_fits_ok = bool(storage_est["fits_on_destination"])
     gate_passed = gpu_hours_ok and disk_fits_ok and free_reserve_ok
 
+    if filtering_strategy == "C0":
+        assert timings["dinov2_features_s"] == 0.0, "DINOv2 features timer must be 0 under C0"
+
     report = {
-        "schema_version": "1.3.0",
+        "schema_version": schema_version,
+        "preprocessing_version": preprocessing_version,
+        "component_filtering_strategy": filtering_strategy,
+        "boundary_expansion_strategy": expansion_strategy,
+        "zero_dinov2": filtering_strategy == "C0",
         "storage_layout": "native_tight_rect_v1",
         "subset": {
             "total_sources": n_sources,
@@ -624,16 +667,21 @@ def run_benchmark(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
     parser.add_argument("--analysis-dir", type=Path, default=DEFAULT_ANALYSIS_DIR)
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
+    parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--train-count", type=int, default=116)
     parser.add_argument("--val-count", type=int, default=12)
     args = parser.parse_args(argv)
+    out_path = args.output
+    if out_path is None:
+        cfg_preview = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+        _, _, strat, _ = resolve_methodology(cfg_preview)
+        out_path = DEFAULT_C0_OUTPUT_PATH if strat == "C0" else DEFAULT_C2_OUTPUT_PATH
     run_benchmark(
         config_path=args.config,
         analysis_dir=args.analysis_dir,
-        output_path=args.output,
+        output_path=out_path,
         train_count=args.train_count,
         val_count=args.val_count,
     )

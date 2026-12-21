@@ -148,7 +148,22 @@ def estimate_storage(
     sample_rates: Mapping[str, Any] | None = None,
     annotation_counts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute itemized 10-category v1.2 storage capacity estimate and disk-fit report."""
+    """Compute itemized 10-category storage capacity estimate, runtime projection, and disk-fit report."""
+    from vision import expected_hashes
+
+    schema_version = str(cfg.get("schema_version", "1.3.0"))
+    preprocessing_version = str(
+        cfg.get("preprocessing_version", "1.3" if schema_version == "1.3.0" else "1.2")
+    )
+    raw_strategy = cfg.get("component_filtering_strategy")
+    if raw_strategy is None:
+        filtering_strategy = "C0" if preprocessing_version == "1.3" else "C2"
+    else:
+        filtering_strategy = str(raw_strategy)
+    if filtering_strategy not in ("C0", "C2"):
+        raise ValueError(f"Unsupported component_filtering_strategy: {filtering_strategy!r}")
+    expansion_strategy = str(cfg.get("boundary_expansion_strategy", "D_adapt"))
+
     dest_raw = destination if destination is not None else cfg.get("destination", cfg.get("root", "."))
     dest_root = Path(dest_raw).resolve()
     probe = dest_root
@@ -217,7 +232,7 @@ def estimate_storage(
     weights_dir = Path(cfg["weights"]).resolve() if cfg.get("weights") else None
     checkpoint_sizes: dict[str, int] = {}
     if weights_dir and weights_dir.is_dir():
-        for ckpt_name in ("sam2.1_hq_hiera_large.pt", "vit_giant_patch14_dinov2.safetensors"):
+        for ckpt_name in expected_hashes(filtering_strategy):
             cp = weights_dir / ckpt_name
             if cp.is_file():
                 checkpoint_sizes[ckpt_name] = cp.stat().st_size
@@ -254,35 +269,37 @@ def estimate_storage(
         missing_downloads["ILSVRC2012_bbox_val_v3.tgz"] = 2_221_290
     required_downloads_prod_bytes = 0 if smoke else sum(missing_downloads.values())
 
-    schema_version = str(cfg.get("schema_version", "1.3.0"))
-    default_smoke_dir = "smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2"
+    default_smoke_dir = (
+        "smoke-v1.3-c0"
+        if (schema_version == "1.3.0" and filtering_strategy == "C0")
+        else ("smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2")
+    )
     smoke_dir_name = str(cfg.get("smoke_dir", default_smoke_dir))
     smoke_active_dir = dest_root if dest_root.name == smoke_dir_name else (dest_root / smoke_dir_name)
+    known_smoke_names = (smoke_dir_name, "smoke-v1.3-c0", "smoke-v1.3", "smoke-v1.2", "smoke-v1.1")
+    smoke_v13_c0_dir = (
+        smoke_active_dir
+        if smoke_dir_name == "smoke-v1.3-c0"
+        else ((dest_root.parent / "smoke-v1.3-c0") if dest_root.name in known_smoke_names else (dest_root / "smoke-v1.3-c0"))
+    )
     smoke_v13_dir = (
         smoke_active_dir
         if smoke_dir_name == "smoke-v1.3"
-        else (
-            (dest_root.parent / "smoke-v1.3")
-            if dest_root.name in (smoke_dir_name, "smoke-v1.3", "smoke-v1.2", "smoke-v1.1")
-            else (dest_root / "smoke-v1.3")
-        )
+        else ((dest_root.parent / "smoke-v1.3") if dest_root.name in known_smoke_names else (dest_root / "smoke-v1.3"))
     )
     smoke_v12_dir = (
         smoke_active_dir
         if smoke_dir_name == "smoke-v1.2"
-        else (
-            (dest_root.parent / "smoke-v1.2")
-            if dest_root.name in (smoke_dir_name, "smoke-v1.3", "smoke-v1.2", "smoke-v1.1")
-            else (dest_root / "smoke-v1.2")
-        )
+        else ((dest_root.parent / "smoke-v1.2") if dest_root.name in known_smoke_names else (dest_root / "smoke-v1.2"))
     )
     smoke_v11_dir = (
         (dest_root.parent / "smoke-v1.1")
-        if dest_root.name in (smoke_dir_name, "smoke-v1.3", "smoke-v1.2", "smoke-v1.1")
+        if dest_root.name in known_smoke_names
         else (dest_root / "smoke-v1.1")
     )
 
     measured_active = _measure_smoke(smoke_active_dir)
+    measured_v13_c0 = measured_active if smoke_dir_name == "smoke-v1.3-c0" else _measure_smoke(smoke_v13_c0_dir)
     measured_v13 = measured_active if smoke_dir_name == "smoke-v1.3" else _measure_smoke(smoke_v13_dir)
     measured_v12 = measured_active if smoke_dir_name == "smoke-v1.2" else _measure_smoke(smoke_v12_dir)
     measured_v11 = _measure_smoke_v11(smoke_v11_dir)
@@ -515,9 +532,29 @@ def estimate_storage(
         if measured_v13 is not None:
             smoke_cmp["smoke_v1_3_bytes"] = measured_v13["smoke_total_bytes"]
 
+    baseline_boxes = 672_578
+    base_hours = 64.40 if filtering_strategy == "C0" else 316.78
+    projected_hours = round(base_hours * (low_instances / baseline_boxes), 2)
+    runtime_projection = {
+        "component_filtering_strategy": filtering_strategy,
+        "boundary_expansion_strategy": expansion_strategy,
+        "preprocessing_version": preprocessing_version,
+        "zero_dinov2": filtering_strategy == "C0",
+        "baseline_reference_boxes": baseline_boxes,
+        "baseline_reference_hours": base_hours,
+        "projected_low_localized_hours": projected_hours,
+        "budget_hours": 125.0,
+        "within_budget": projected_hours <= 125.0,
+        "speedup_vs_c2_dinov2": round(316.78 / base_hours, 2),
+    }
+
     return {
         "schema_version": schema_version,
+        "preprocessing_version": preprocessing_version,
+        "component_filtering_strategy": filtering_strategy,
+        "boundary_expansion_strategy": expansion_strategy,
         "measurement_source": measurement_source,
+        "runtime_projection": runtime_projection,
         "smoke": bool(smoke),
         "primary_scenario": "smoke" if smoke else "low_localized.streaming_classwise",
         "destination": str(dest_root),
@@ -588,6 +625,7 @@ def estimate_storage(
             "smoke_v1_1_detected": measured_v11 is not None,
             "smoke_v1_2_detected": measured_v12 is not None,
             "smoke_v1_3_detected": measured_v13 is not None,
+            "smoke_v1_3_c0_detected": measured_v13_c0 is not None,
         },
         "rates": {
             "bytes_per_jpeg": bytes_per_jpeg,

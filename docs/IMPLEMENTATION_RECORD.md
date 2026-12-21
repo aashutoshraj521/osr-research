@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 1.11  \|  17 December 2026  \|  Preprocessing specification v1.2, native schema 1.3.0, and recognition/scoring methods
+Version 1.12  \|  21 December 2026  \|  Preprocessing specification v1.3 (`C0 + D_adapt`), native schema 1.3.0, and recognition/scoring methods
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. The separate test research repository contains exploratory experiments. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -13,11 +13,11 @@ Purpose: authoritative, cumulative implementation instructions for the clean OSR
 | Dataset | ImageNet-1K / ILSVRC2012 CLS-LOC; official train and validation partitions; eligible source images have at least one valid target-class XML box. |
 | Unit and label | One distinct validated target box = one independent object sample; label from XML WNID. |
 | Segmentation | HQ-SAM 2 Hiera-Large + HQ adapter; box-guided, modal masks. |
-| Component filtering (C2) | 1-pixel 8-connectivity; largest in-box component as reference; frozen DINOv2 masked patch features; cosine ≥ 0.300. |
-| Boundary policy (D_adapt) | Adaptive 0/1/2 px by filtered foreground area; exact Euclidean dilation, rejected-component guard. User-selected default; overrides archive D0 default. |
-| Geometry and storage | Native tight rectangular RGB PNG and packed final mask. Preserve source RGB and source-relative geometry. |
-| Data quality | Validate annotations; retain component decisions; flag uncertainty/duplicates; source-level partition integrity; Parquet metadata. |
-| Production output | ImageNet-Instance-Foreground master repository; final active foreground layer = C2 + D_adapt. |
+| Component policy (C0) | 1-pixel 8-connectivity diagnostic analysis only; retain all HQ-SAM 2 raw foreground components intact (`filtered_mask == raw_mask`, `rejected_mask == zeros`); zero DINOv2 loading or semantic similarity filtering during active extraction (supersedes historical C2). |
+| Boundary policy (D_adapt) | Adaptive 0/1/2 px by retained foreground area `A`; exact Euclidean dilation, zero rejected components under C0 (rejected-component guard retained for historical C2 compatibility). User-selected default; overrides archive D0 default. |
+| Geometry and storage | Native tight rectangular RGB PNG and packed final mask (`native_tight_rect_v1`, `packbits_v1`). Preserve source RGB and source-relative geometry. |
+| Data quality | Validate annotations; retain 8-connected component diagnostics; flag geometric uncertainty/duplicates; source-level partition integrity; Zstandard Parquet metadata (`schema_version = "1.3.0"`, `preprocessing_version = "1.3"`). |
+| Production output | ImageNet-Instance-Foreground master repository; final active foreground layer = **`C0 + D_adapt`**. |
 
 ### Document control
 
@@ -31,18 +31,18 @@ Sections 01–08 specify native-resolution dataset construction and reproducibil
 
 Validation environment: Windows 11; Python 3.12.10; NVIDIA RTX 4000 Ada (20 GB); CUDA 12.8; torch 2.10.0+cu128; timm 1.0.31; numpy 1.26.4; scipy 1.13.1; opencv-python-headless 4.10.0; scikit-image 0.24.0; pandas 2.2.3; pyarrow 17.0.0; Pillow 13.0.0. Seed 42. Use evaluation mode and no gradients. On Windows, import torch before cv2/numpy/pandas as in the archived implementation.
 
-| Checkpoint / model | SHA-256 (verify before use) |
-| --- | --- |
-| sam2.1_hq_hiera_large.pt<br>898,844,313 bytes | 03b8be4b4f282c3d7365715a033918d9ac67cbc597660ccc274448aa1c8cdb05 |
-| vit_giant_patch14_dinov2.safetensors<br>4,545,971,222 bytes | 949077749c7a414f3443a007cf021d085bc11deb0b08959a6e32e170b1e8e359 |
+| Checkpoint / model | SHA-256 (verify before use) | Role |
+| --- | --- | --- |
+| sam2.1_hq_hiera_large.pt<br>898,844,313 bytes | 03b8be4b4f282c3d7365715a033918d9ac67cbc597660ccc274448aa1c8cdb05 | **Active C0 + D_adapt extraction** (verified on every C0 build). |
+| vit_giant_patch14_dinov2.safetensors<br>4,545,971,222 bytes | 949077749c7a414f3443a007cf021d085bc11deb0b08959a6e32e170b1e8e359 | **Historical C2 audit only** (retained on disk for legacy `1.2` / `C2` checks; never verified, instantiated, or loaded during active C0 extraction). |
 
-HQ-SAM 2 source: https://github.com/SysCV/sam-hq (sam-hq2 subdirectory). DINOv2 timm identifier: vit_giant_patch14_dinov2.lvd142m. Keep repository revision IDs, actual package lockfile, hardware and decoding details with the clean implementation; the validation archive does not contain the exact upstream commit IDs or weights.
+HQ-SAM 2 source: https://github.com/SysCV/sam-hq (sam-hq2 subdirectory, pinned commit `e696978d60352dc9a26b12631cd91781502c6546`). Under active `C0 + D_adapt`, `Models(filtering_strategy="C0")` loads HQ-SAM 2 only (`self.net = None`), skips `timm` / DINOv2 initialization, and never requires or hashes `vit_giant_patch14_dinov2.safetensors`. Historical DINOv2 `timm` identifier (`vit_giant_patch14_dinov2.lvd142m`) applies strictly to legacy `C2` compatibility; downstream `DINOv3` recognition (`§09`) remains completely separate and unaffected. Keep repository revision IDs, actual package lockfile, hardware and decoding details with the clean implementation; the validation archive does not contain the exact upstream commit IDs or weights.
 
 ### Source discovery and eligibility
 
 Use authorized ImageNet-1K CLS-LOC images and matching original localization XMLs. Enumerate train and validation, not only the ImageNet-S benchmark subset. Map image label to WNID using official class metadata; validate n + eight digits AND membership of the 1,000-class mapping. Select XML object entries whose &lt;name> equals the source target WNID. Use the box label for the sample. Log absent XML, missing image, invalid WNID, mismatched targets, and invalid individual boxes; retain other valid boxes from the same image.
 
-Decode RGB uint8; check existence, Image.verify(), full decode, positive image/XML dimensions, EXIF orientation and libjpeg warnings. Use one consistent decoded RGB array for masks, embeddings and extraction. Flag corrupt JPEG warnings, reject unreadable images. For EXIF transforms, apply the corresponding geometric transform to annotation coordinates in the same coordinate frame; flag unresolved frame ambiguity rather than guessing.
+Decode RGB uint8; check existence, Image.verify(), full decode, positive image/XML dimensions, EXIF orientation and libjpeg warnings. Use one consistent decoded RGB array for masks and extraction. Flag corrupt JPEG warnings, reject unreadable images. For EXIF transforms, apply the corresponding geometric transform to annotation coordinates in the same coordinate frame; flag unresolved frame ambiguity rather than guessing.
 
 ### Bounding boxes and identity
 
@@ -82,61 +82,47 @@ Use cv2.connectedComponentsWithStats(raw.astype(np.uint8), connectivity=8). Excl
 
 Select C1 by max(in-box pixel count, total pixel count), lexicographic; if no component intersects the target box, choose largest global area and flag. Global-largest audit uses max(total area, in-box area). Resolve exact ties by original OpenCV label order (first). Preserve the entire selected component even outside the XML box. Rank remaining components by descending total area then descending in-box area; preserve label order on ties. IDs use &lt;instance_id>__comp_&lt;rank:03d>, C1 rank 001.
 
-Keep component count, reference fraction = ref area/raw area, min Euclidean distance from each secondary component to C1, bbox overlap and exclusive peer-box intrusion. Distances of 2/3 pixels are proximity information only; no merging. For single-component masks bypass feature inference for the filtering decision and retain C1; record empty similarity/secondary lists.
+Keep component count, reference fraction = ref area/raw area, min Euclidean distance from each secondary component to C1 (computed via `distance_transform_edt` on the global foreground tight bounding rectangle when `n > 2`, bit-identical to full-image EDT), bbox overlap and exclusive peer-box intrusion. Distances of 2/3 pixels are proximity information only; no merging, morphological opening, artificial hole filling, or geometry/semantic component rejection is applied under active C0. Component count alone is diagnostic metadata and must not be treated as definitive evidence of physical object identity or occlusion.
 
 ### C. Non-destructive rule
 
-One annotated instance can contain several visible disconnected regions. The filtered mask may retain several components; preserve relative coordinates and transparency. No generated pixels, hole filling, repositioning, or largest-component-only deletion policy.
+One annotated instance can contain several visible disconnected regions. Under `C0 + D_adapt`, the retained mask preserves every raw HQ-SAM 2 foreground component intact in its original relative coordinates (`filtered_mask == raw_mask`); no generated pixels, hole filling, repositioning, semantic/geometric filtering, or largest-component-only deletion policy is applied.
 
-## 04 / Semantic component filtering (C2)
+## 04 / Component pass-through (`C0`) and zero-DINOv2 rule
 
-### A. DINOv2 input construction
+### A. Active `C0` pass-through specification (supersedes `C2`)
 
-Frozen timm ViT-g/14 (1,136,479,232 parameters; 1,536-dimensional embeddings; 14 px patches; 1 prefix token). Load local checkpoint, eval(), requires_grad_(False). Use CUDA bfloat16 autocast for forward_features; float32 pooling. Batch 32 in validation. For multi-component instances, process each component separately, including C1.
+On `2026-12-21`, the researcher approved **`C0 + D_adapt`** (`preprocessing_version = "1.3"`) as the active production foreground extraction methodology, superseding `C2 + D_adapt` (`preprocessing_version = "1.2"`).
 
-1. Crop original RGB and component Boolean mask to its tight bbox. Normalize float32 RGB/255 by mean [0.485, 0.456, 0.406] and std [0.229, 0.224, 0.225]. Set all non-component pixels to exactly 0 in normalized space, excluding all other components.
+```python
+F = raw.copy()
+assert np.array_equal(F, raw)
+R = np.zeros_like(raw, dtype=bool)
+```
 
-2. Scale longest crop side to 518; nw=max(1,min(518,round(cw\*scale))), nh likewise. Resize normalized RGB using INTER_AREA for downscale, INTER_CUBIC otherwise. Resize mask as float32 with INTER_AREA for downscale, INTER_NEAREST otherwise. Place both in 518×518 zero canvases at top=(518−nh)//2, left=(518−nw)//2. RGB output CHW float32.
+- **Zero DINOv2 dependency**: Active C0 extraction does **not** verify, hash, instantiate, or load DINOv2 (`vit_giant_patch14_dinov2.safetensors` or ViT-Small), does **not** run `prepare(rgb, m)`, compute component embeddings, compute cosine similarity, apply the `0.300` threshold, write `embeddings.npz`, or emit `SIMILARITY_UNCERTAIN`.
+- **Truthful C0 component metadata**: Every 8-connected foreground component (`comp_001..comp_N`) is retained (`accepted_component_ids = all_ids`, `rejected_component_ids = []`, `reason = "PASS_C0_RAW_MASK_ALL_COMPONENTS"`, `score = None`), with `raw_mask_area_px == component_filtered_mask_area_px == int(F.sum())`, `component_similarity_scores = {}`, `component_rejection_reasons = {}`, `similarity_threshold = null`, `feature_extractor_architecture = "none"`, and `feature_extractor_checkpoint = "none"`.
+- **Historical C2 preservation**: Legacy C2 functions (`prepare(rgb, m)`, cosine `>= 0.300`, `HASH` with DINOv2) and on-disk weights remain untouched in the repository/local cache solely for historical `1.2` / `C2` auditability and regression verification.
 
-3. Reshape canvas mask to (37,14,37,14); mean over axes (1,3) produces 37×37 foreground patch fractions. If weight sum &lt;1e−6 use per-patch maxima; if still &lt;1e−6 set center patch weight to 1. Flatten in row-major order.
+### B. Adoption rationale, trade-offs, and limitations
 
-### B. Mask-weighted embedding
-
-~~~
-tokens = model.forward_features(x).float()[:, 1:, :]
-w = patch_weights.unsqueeze(-1)
-f = (tokens*w).sum(dim=1) / w.sum(dim=1).clamp(min=1e-6)
-f = torch.nn.functional.normalize(f, dim=-1)
-archive = f.cpu().numpy().astype(np.float16)
-~~~
-
-For reproducibility match the archived implementation: cast in-memory float16 embeddings back to float32 before similarity. Do not use CLS token pooling for decisions. Use frozen reference and candidate features from identical preprocessing.
-
-### C. Fixed acceptance rule
-
-~~~
-v1, vi = archive_ref.astype(np.float32), archive_i.astype(np.float32)
-s = dot(v1, vi) / max(1e-12, norm(v1)*norm(vi))
-keep = is_reference or (s >= 0.300)
-F = logical_OR(all retained component masks)
-R = raw & ~F
-~~~
-
-No secondary-to-secondary acceptance chaining. Flag scores in [0.260,0.340) and components &lt;25 native pixels for review; these flags alone do not override the threshold. Persist each score, accepted/rejected IDs, reason (ACCEPTED_REFERENCE / ACCEPTED_SIMILARITY / REJECTED_LOW_SIMILARITY), and geometry keyed by component ID. Keep raw masks and embeddings in memory only. Similarity is not an identity probability; reference failures and lookalike peers remain possible.
+- **Resource & quality rationale**: Across the five-way P1–P5 evaluation (`docs/FOREGROUND_FILTERING_REVIEW.md`, `test-research` commit `b81bb69d`), P1 (`C0 + D_adapt`) achieved `0.867695` mIoU (`+0.000111` vs P5 `0.867584`, 95% CI `+0.000012` to `+0.000240`), `0.892546` Boundary F1 (`+0.000652` vs P5 `0.891894`), `0.937303` foreground recall (`+0.000223` vs P5 `0.937080`), `0.924336` foreground precision, and `3.85%` failure rate (`IoU < 0.50`, identical to P5) while removing `0` genuine raw foreground pixels (vs `192` removed by P5) and reducing projected construction time from `316.78` hours (DINOv2 Giant checkpoint) to `64.40` hours (`4.92×` speedup, within the `125.0`-hour cap; verified v1.3 C0 production benchmark `64.28` hours in `D:/OSR-Datasets-v1.3-c0-analysis/resource_recalc_v13_c0.json`, `199.47 GB` peak disk leaving `588.72 GiB` free >= `100 GiB` reserve, vs P1 estimate `199.93 GB` peak / `588.33 GiB` free).
+- **Approved `D_adapt` background-pixel trade-off**: Compared with P5 (`C2 + D_adapt`), `C0 + D_adapt` retains `685` additional reference-background pixels across the 130-instance primary Tier-1 cohort in exchange for preserving all `192` genuine raw foreground pixels removed by C2 and gaining `+0.017776` recall (`0.937303` vs `0.919527` `C0 + D0`).
+- **Raw-mask unwanted-fragment limitation**: Because `C0` applies no semantic or geometric rejection, unwanted disconnected specks or adjacent-object fragments present in raw HQ-SAM 2 masks remain in the extracted foreground (`38/88` held-out unwanted secondary components retained; `3.85%` Tier-1 failure rate). Downstream OSR recognition effects of retaining these fragments remain unmeasured until post-build training.
 
 ## 05 / Adaptive dilation and serialization
 
-### A. Active boundary policy: C2 + D_adapt
+### A. Active boundary policy: `C0 + D_adapt`
 
-This user-selected active policy supersedes the fixed D0 default in the validation YAML. Use filtered-mask area A = count_nonzero(F), not raw area, box area, image size, or resized component area.
+This researcher-approved active policy supersedes both historical `C2 + D_adapt` and the fixed `D0` default in the validation YAML. Use retained foreground area `A = count_nonzero(F)` (equal to raw HQ-SAM 2 foreground area under `C0`), not box area, image size, or resized component area.
 
-| Filtered mask area A (native pixels) | Radius r (pixels) |
+| Retained mask area A (native pixels) | Radius r (pixels) |
 | --- | --- |
 | A &lt; 4,096 | 0 |
 | 4,096 ≤ A &lt; 32,768 | 1 |
 | A ≥ 32,768 | 2 |
 
-Compute Euclidean distance to the nearest retained foreground pixel in the native image. Guard with R (rejected raw components) so those pixels cannot reappear. Native image bounds only; never clip to XML. No inpainting or separate morphological closing. Keep r=0 exactly unchanged. An empty filtered mask is a rejected/invalid instance, not an invitation to dilate.
+Compute Euclidean distance to the nearest retained foreground pixel in the native image. Under C0, `R = zeros` (`~R` is all-True); the `~R` guard is retained for legacy C2 compatibility. Native image bounds only; never clip to XML. No inpainting or separate morphological closing. Keep `r=0` exactly unchanged. An empty mask is a rejected/invalid instance, not an invitation to dilate.
 
 ~~~
 A = int(F.sum())
@@ -164,7 +150,7 @@ For within-image duplicate candidates, flag box IoU ≥0.50, box containment (in
 
 ### Execution and recovery
 
-Validate originals and XML, encode each image, prompt each valid target independently, label native components, choose the reference, apply masked DINOv2 C2 and guarded adaptive dilation, then crop and centre. Record component geometry, decisions, QC, duplicate candidates, class coverage, size strata, exclusions and split membership.
+Validate originals and XML, encode each image once with HQ-SAM 2, prompt each valid target independently, label native 8-connected components for diagnostics, choose the diagnostic reference component, apply `C0` all-component pass-through (`filtered_mask == raw_mask`, zero DINOv2) and `D_adapt` adaptive dilation, then crop tight rectangular bounds (`native_tight_rect_v1`). Record component geometry, decisions, geometric QC flags (omitting `SIMILARITY_UNCERTAIN` under C0), duplicate candidates, class coverage, size strata, exclusions and split membership.
 
 Publish PNGs atomically and checkpoint instance records with transient packed mask BLOBs in SQLite. Verify artifacts before reuse. Stream metadata to Zstandard Parquet, check schema, row counts, identities, checksums and decoded masks before compacting the database. Rehydrate masks from verified Parquet via a temporary indexed store when rebuilding reports. Resume only under matching immutable inputs, configuration and implementation provenance.
 
@@ -307,7 +293,7 @@ Seed derivation v1 uses the first four SHA-256 bytes (unsigned big-endian, 0 thr
 
 ## 07 / Metadata schema and acquisition
 
-[METADATA_SCHEMA.json](../configs/METADATA_SCHEMA.json) active version 1.3.0 defines field order, types and nullability (`preprocessing_version = "1.2"`, `parquet_compression = "zstd"`). Use the 13-field source and 10-field box manifests under `ImageNet-BBox/metadata`. `ImageNet-Instance-Foreground/annotations/metadata.parquet` has 85 fields keyed by `instance_id`. It joins source identity, split and WNID, boxes, extraction measurements, flags, disposition, geometry, provenance, `storage_layout`, `stored_height`, `stored_width` and final output. Under schema 1.3.0 (`storage_layout = "native_tight_rect_v1"`), `stored_height == crop_h` and `stored_width == crop_w`, while the seven nullable square-padding fields (`canvas_size`, `pad_top`, `pad_bottom`, `pad_left`, `pad_right`, `dx`, `dy`) are `null`. Historical schema 1.2.0 (82 fields, centered square with four padding widths and translation offsets) remains supported for reading legacy artifacts. Resolve original paths under `ImageNet-BBox` and final paths under `ImageNet-Instance-Foreground`. Only active split CSVs define membership.
+[METADATA_SCHEMA.json](../configs/METADATA_SCHEMA.json) active version 1.3.0 defines field order, types and nullability (`preprocessing_version = "1.3"` for active `C0 + D_adapt`, `supported_preprocessing_versions = ["1.2", "1.3"]`, `parquet_compression = "zstd"`). Use the 13-field source and 10-field box manifests under `ImageNet-BBox/metadata`. `ImageNet-Instance-Foreground/annotations/metadata.parquet` has 85 fields keyed by `instance_id`. It joins source identity, split and WNID, boxes, extraction measurements, flags, disposition, geometry, provenance, `storage_layout`, `stored_height`, `stored_width` and final output. Under schema 1.3.0 (`storage_layout = "native_tight_rect_v1"`), `stored_height == crop_h` and `stored_width == crop_w`, while the seven nullable square-padding fields (`canvas_size`, `pad_top`, `pad_bottom`, `pad_left`, `pad_right`, `dx`, `dy`) are `null`. Active `C0 + D_adapt` rows truthfully record `component_filtering_strategy = "C0"`, `boundary_expansion_strategy = "D_adapt"`, `feature_extractor_architecture = "none"`, `feature_extractor_checkpoint = "none"`, `similarity_threshold = null`, `component_similarity_scores = {}`, `component_rejection_reasons = {}`, `rejected_component_ids = []`, and `component_filtered_mask_area_px == raw_mask_area_px` (with zero fabricated DINOv2 values). Historical `1.2` (`C2`) and schema `1.2.0` (82 fields, centered square with four padding widths and translation offsets) remain supported for reading legacy artifacts. Resolve original paths under `ImageNet-BBox` and final paths under `ImageNet-Instance-Foreground`. Only active split CSVs define membership.
 
 Store `mask_packed` as nullable Arrow binary. Use `mask_height`, `mask_width`, `mask_encoding_version`, `mask_bit_order` and `mask_packed_sha256`. Record `final_image_path` and `final_image_sha256` separately. Preserve source dimensions and crop bounds.
 
@@ -319,11 +305,12 @@ Use a standalone single-writer manager outside the dataset trees with an atomic 
 
 ## 08 / Evidence and version provenance
 
-### Adopted-method evidence (reported validation)
+### Adopted-method evidence (`C0 + D_adapt` v1.3 and historical C2 archive)
 
-HQ-SAM 2 selected on 2,000-image image-level benchmark (mIoU 0.8299) and 153 visually verified instance references (mIoU 0.8552 vs 0.8458 for SAM 3.1 PVS). C2 threshold 0.300 calibrated on 116 components; held-out 88 components: F1 0.7244, recall 0.9200, precision 0.5974. C2 is not statistically superior to all-component retention, but is conservative relative to largest-only filtering. Final adaptive combination C2 + D_adapt: Tier-1 mIoU 0.857098, Boundary F1 0.886629, failure 3.27%; Tier-2 approximate mIoU gain +0.004030 vs C0+D0. Fixed 2px dilation reduced Tier-1 mIoU; not adopted.
+- **Active `C0 + D_adapt` (`v1.3`) evidence (`2026-12-21`)**: Following the R3.8 `316.78`-hour GPU-budget halt under `C2 + D_adapt` (`199.20h` DINOv2 CUDA compute floor), the five-way evaluation in [`FOREGROUND_FILTERING_REVIEW.md`](FOREGROUND_FILTERING_REVIEW.md) (reusing 2,352 raw HQ-SAM 2 instances / 11,366 components and 130 non-calibration Tier-1 verified masks from `test-research` commit `b81bb69d6576aa0dab419d838a53258abc260dcb`) measured `0.867695` mIoU, `0.892546` Boundary F1, `0.937303` foreground recall, `0.924336` foreground precision, and `3.85%` failure rate for `P1 (C0 + D_adapt)` with `64.40` projected construction hours (`4.92×` speedup vs `316.78h`), `199.93 GB` projected peak storage, and `588.33 GiB` projected remaining free space. Production v1.3 C0 subset verification (`D:/OSR-Datasets-v1.3-c0-analysis/resource_recalc_v13_c0.json`, `128` sources / `147` nonempty boxes on NVIDIA RTX 4000 Ada, zero DINOv2) measured **`64.28` projected construction GPU hours** (`gate_passed: true`, `<= 125.0h`), `159.67 GB` steady / `199.47 GB` peak simultaneous disk, and `632,135,255,510` B (`~588.72 GiB`) remaining free reserve (`>= 100 GiB`).
+- **Historical `C2 + D_adapt` validation archive (superseded for active production extraction)**: HQ-SAM 2 selected on 2,000-image image-level benchmark (mIoU 0.8299) and 153 visually verified instance references (mIoU 0.8552 vs 0.8458 for SAM 3.1 PVS). Historical C2 threshold 0.300 calibrated on 116 components; held-out 88 components: F1 0.7244, recall 0.9200, precision 0.5974. Historical C2 is not statistically superior to all-component retention, but was conservative relative to largest-only filtering. Final historical C2 + D_adapt Tier-1 mIoU 0.857098, Boundary F1 0.886629, failure 3.27% (153-instance cohort); Tier-2 approximate mIoU gain +0.004030 vs C0+D0. Fixed 2px dilation reduced Tier-1 mIoU; not adopted.
 
-These are archive-reported validation results, not a new inference run. References include watershed-assisted visually verified masks; Tier-2 is approximate; component similarity is weak on lookalike objects and tiny fragments. No claim of perfect extraction, identity verification, dataset novelty, or bit-for-bit reproducibility across hardware.
+These benchmark cohorts include watershed-assisted visually verified masks; Tier-2 is approximate; raw-mask unwanted fragments (`38/88` held-out secondary components) remain retained under C0. No claim of perfect extraction, identity verification, dataset novelty, or bit-for-bit reproducibility across hardware.
 
 ### Authoritative source files
 
@@ -346,6 +333,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 1.12 / 2026-12-21 | Researcher approved migration from `C2 + D_adapt` (`v1.2`) to **`C0 + D_adapt` (`v1.3`)** under active schema `1.3.0` (`native_tight_rect_v1`): retained all HQ-SAM 2 raw foreground components intact (`filtered_mask == raw_mask`, zero DINOv2 loading/hashing/embeddings during extraction), bumped `preprocessing_version` to `"1.3"` while preserving `"1.2"`/`"1.2.0"` read compatibility and DINOv3 downstream recognition, and recorded P1 subset/production benchmark evidence (`64.40h` P1 / `64.28h` C0 benchmark vs `316.78h` C2, `4.92×` speedup), `D_adapt` background-pixel trade-off, and raw-mask unwanted-fragment limitation. |
 | 1.11 / 2026-12-17 | Updated Section 07 to active schema 1.3.0 (85 fields, `native_tight_rect_v1`, `stored_height == crop_h`, `stored_width == crop_w`, nullable square-padding fields `null`) while keeping preprocessing rules frozen at v1.2 and retaining read support for historical schema 1.2.0 (82 fields). |
 | 1.10 / 2026-12-17 | Approved the native rectangular serialization contract and five-condition dynamic ResNet-50 preprocessing. |
 | 1.9 / 2026-12-11 | Added the researcher-approved post-training S01–S08 scoring protocol in §14. Preprocessing v1.2 and schema 1.2.0 continue to govern the dataset pipeline. |
@@ -397,7 +385,7 @@ The final feature map passes through a 1 × 1 projection to 512 channels, substi
 
 Targets default to per-patch normalized ImageNet-standardized RGB using the sample variance and epsilon `1e-6`. The standard baseline averages per-patch MSE over hidden, valid patches, with FP32 target statistics and loss reductions. Letterboxing uses the shared aspect-preserving transform. The optional bucket list is assigned by nearest observed log aspect ratio. New letterbox pixels have a separate validity map. Fully artificial patches are excluded from mask ranking and loss, partial patches use only valid pixels for statistics and MSE, and at least one eligible patch stays visible in a padded grid with multiple candidates. Existing black pixels in the stored dataset canvas count as image content. Both conditions use the same validity rule, loss and random mask procedure. The standard baseline reduces by scored patches across accumulated microbatches. Section 10.1 defines the primary objective.
 
-The two profiles share a content-addressed cohort, class mapping and recipe. `CNX-E01` trains both stages on original images and `CNX-E02` trains both on stored foreground images. Training is restricted to original official-train, known training assignments with canonical active membership. The shared reader confirms source and digest grouping, image and annotation hashes, and that all annotated training objects belong to the known set. Mixed known and non-known training sources are rejected for both profiles. Bucket assignment uses observed image dimensions and a fixed configured list. ImageNet normalization constants are fixed. The data reader allows multiple instance exposures per source when the supplied cohort includes them. Foreground construction uses externally trained HQ-SAM 2 and DINOv2 under the frozen preprocessing specification. The recognition model itself initializes at random. Using an external ImageNet recognition checkpoint would constitute a distinct transfer protocol.
+The two profiles share a content-addressed cohort, class mapping and recipe. `CNX-E01` trains both stages on original images and `CNX-E02` trains both on stored foreground images. Training is restricted to original official-train, known training assignments with canonical active membership. The shared reader confirms source and digest grouping, image and annotation hashes, and that all annotated training objects belong to the known set. Mixed known and non-known training sources are rejected for both profiles. Bucket assignment uses observed image dimensions and a fixed configured list. ImageNet normalization constants are fixed. The data reader allows multiple instance exposures per source when the supplied cohort includes them. Foreground construction uses externally trained HQ-SAM 2 under the frozen v1.3 (`C0 + D_adapt`) preprocessing specification (historical v1.2 baselines used HQ-SAM 2 + DINOv2 C2). The recognition model itself initializes at random. Using an external ImageNet recognition checkpoint would constitute a distinct transfer protocol.
 
 Fine-tuning transfers every spatial tensor from the completed FCMAE checkpoint and checks keys, shape, dtype and exact values. Decoder components are discarded and the newly initialized post-pool normalization and K-way head are retained. AdamW updates all layers using cross-entropy. Both stages support warmup, cosine decay, optional gradient clipping, mixed precision and accumulation. The shared image policy uses bicubic letterboxing with deterministic horizontal flips during training. The upstream fine-tuning entry point also exposes erasing, Mixup and CutMix. The paired project recipe omits them and uses plain cross-entropy, a constant configured weight decay within each stage, and a single learning-rate schedule for all trainable layers. The classifier uses the timm default head initialization scale of 1. [Official fine-tuning configuration](https://github.com/facebookresearch/ConvNeXt-V2/blob/2553895753323c6fe0b2bf390683f5ea358a42b9/main_finetune.py)
 
