@@ -39,7 +39,7 @@ Smoke uses five validation images, an audited CSV and local XML (`D:/OSR-Dataset
 python -B src/build.py --config D:/osr_c0_v13.yaml --smoke --diagnose-instance ID --diagnose-out D:/OSR-Diagnostics
 ~~~
 
-Acquisition of required CLS-LOC inputs is complete and verified across all canonical archives. Production `v1.3` (`C0 + D_adapt`) readiness, integrity, benchmark, QC, and supervisor verification use external `D:/osr_c0_v13.yaml` (`D:/OSR-Datasets-v1.3-c0`), with full production launch managed via the persistent [build supervisor](docs/BUILD_SUPERVISOR.md) once manual visual QC approval is granted.
+Acquisition of required CLS-LOC inputs is complete and verified across all canonical archives. Production `v1.3` (`C0 + D_adapt`) readiness, integrity, benchmark, QC, and supervisor verification use external `D:/osr_c0_v13.yaml` (`D:/OSR-Datasets-v1.3-c0`), with the explicitly approved production run launched via the persistent [build supervisor](docs/BUILD_SUPERVISOR.md). See [project status](docs/PROJECT_STATUS.md) for measured progress and final verification.
 
 ~~~powershell
 python -B scripts/verify_constructed_datasets.py --config D:/osr_c0_v13.yaml --smoke --full-pixel-check
