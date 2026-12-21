@@ -1,5 +1,21 @@
 # Project status
 
+## Efficient foreground component filtering selection (2026-12-21)
+
+- **Last updated** 2026-12-21 UTC.
+- **Current research phase** Exploratory component-filtering method selection complete in `test-research`. Researcher decision pending. Production launch remains halted at R3.8 and manual QC hold.
+- **Approved tasks** Compare P1–P5 using preserved foreground evidence and exact benchmark subset, publish aggregate evidence for review, preserve current finalized methodology and budget.
+- **Completed implementation** Experimental geometry and separate frozen Small encoder calibration, before/after adaptive dilation plus historical P1/P2/P5 parity, primary 130 verified instances from non-calibration sources, full 153-instance retrospective analysis, 88 unambiguous held-out secondary labels, paired grouped confidence intervals and 12 representative visuals. Reused all 2,352 raw instance masks. Tested 128 sources and 147 boxes (631-component maximum) in isolated production-equivalent native extraction and audit for all five candidates.
+- **Files created or modified** [Aggregate review](FOREGROUND_FILTERING_REVIEW.md), `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`. All experiments, scripts and numerical records are in `test-research`.
+- **Commands executed** In `test-research`, ran `scripts/foreground_filtering.py`, `scripts/foreground_filtering_visuals.py`, `scripts/benchmark_foreground_filtering.py --wait-quality` and `scripts/verify_foreground_filtering.py` using the existing CUDA Python environment. Production source modules were imported for the timed scratch benchmark.
+- **Actual measured results** P1/P2/P3/P4/P5 project 64.40/64.53/66.48/94.86/283.53 hours respectively. P1 vs P5 verified held-out mIoU 0.867695 vs 0.867584, boundary F1 0.892546 vs 0.891894, recall 0.937303 vs 0.937080, component F1 0.724638 vs 0.724409, and failure rate 3.85% for both. P1 estimate leaves 588.33 GiB free, with 4.92× speedup against the historic 316.78-hour reference.
+- **Software verification status** Targeted geometry and guard fixtures passed, checked historical per-instance scores match exactly, five subset native-output and pixel audits passed, no unrelated readiness suite rerun.
+- **Known errors and limitations** P2 discards genuine disconnected parts. P3 and P4 lack demonstrated improvement over P1. P1 preserves additional background fragments. Verified mask cohort previously informed method selection; difficult strata are small; downstream OSR effects and full-build throughput remain uncertain.
+- **Pending implementation tasks** Await approval of a selected candidate. Applicable versioned production implementation and verification may follow approval. Production extraction, recognition training and final dataset verification have not started.
+- **Research decisions requiring approval** Recommend P1 (C0 + D_adapt) based on foreground preservation, comparable measured segmentation and projected resource fit. Final methodological decision and proposed comparison margins require researcher approval. Current approved P5 and 125-hour/100-GiB gates remain authoritative.
+- **Supporting evidence** [Aggregate report](FOREGROUND_FILTERING_REVIEW.md) and [experimental evidence commit](https://github.com/aashutoshraj521/test-research/commit/b81bb69d6576aa0dab419d838a53258abc260dcb).
+- **Relevant Git commits** Production base `e29a3d1152a86e3585b8698b6116988025b0f27f`; experimental calibration `66d4f9b`; completed evidence `b81bb69d6576aa0dab419d838a53258abc260dcb`.
+
 ## R1–R4 v1.3 profiling proof, R3.8 re-verification halt, external 4-phase report, and `/learn` assessment (2026-12-18)
 
 - **Last updated** 2026-12-18 UTC (`2026-12-18T12:04:18Z`; Gate 1 verification executed `2026-12-18T11:40:25Z`–`2026-12-18T12:02:30Z`).
