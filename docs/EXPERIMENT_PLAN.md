@@ -6,6 +6,17 @@ The researcher selected a fully trainable standard ViT-B/16 for the primary back
 
 Match source-instance exposures and target WNIDs across conditions. Preserve source-image grouping and original split provenance. Both conditions share the recipe, effective batch, training budget, sampling and applicable augmentations. Evaluate the same held-out source instances in all four training-by-input cells. Each checkpoint uses known validation images from its training input condition to calibrate score thresholds, which transfer unchanged across test conditions. Checkpoint selection uses the single known validation input condition specified in the shared recipe. Semantic and background probes are downstream inference with the same two checkpoints. See [project status](PROJECT_STATUS.md) for pending cohort, class split, exposure policy, shared recipe, validation, and resource decisions.
 
+## Active primary Hiera comparison · 2026-12-21 (Two-stage sparse MAE)
+
+On `2026-12-21`, the researcher approved replacing supervised-from-scratch Hiera-Base training with two-stage sparse hierarchical MAE pretraining followed by end-to-end supervised fine-tuning while keeping the two dataset conditions unchanged:
+
+| Profile | Dataset | Training method |
+| --- | --- | --- |
+| `HIERA-MAE-ORIGINAL` | `ImageNet-BBox` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`, padding-aware standard MSE) + end-to-end CE fine-tuning |
+| `HIERA-MAE-FOREGROUND` | `ImageNet-Instance-Foreground` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`, padding-aware standard MSE) + end-to-end CE fine-tuning |
+
+Legacy supervised profiles `HIERA-ORIGINAL` and `HIERA-FOREGROUND` remain preserved as inactive historical references. Hold constant across both conditions: architecture, initial Stage 1 encoder/decoder state, matched sample identities/exposures, known/unknown partitions, letterbox/augmentation policy, random mask draws, reconstruction objective, optimizer/scheduler, Stage 1/2 optimization budgets, and 4-cell evaluation + `S01`–`S08` calibration protocol. See [`docs/models/HIERA_MAE.md`](models/HIERA_MAE.md) and [`IMPLEMENTATION_RECORD.md §16`](IMPLEMENTATION_RECORD.md#16--hiera-base-two-stage-sparse-masked-autoencoder-mae). *(Note: parallel ViT-B/16 two-stage SupCon revision resides on branch `feat/vit-supcon` and is unaffected here.)*
+
 ## Architecture 06 pretrained comparison · 2026-12-11
 
 The researcher approved two matched SigLIP 2 fine-tuning profiles. `SIGLIP2-E01` uses eligible original photographs and `SIGLIP2-E02` uses their matched foreground instances. The two profiles share the checkpoint, prompts, initialization, exposure policy, class split, seed and optimization budget. Evaluate both profiles on the same held-out original and foreground cohorts, with an additional evaluation of the unfine-tuned checkpoint on those cohorts. Use known validation for checkpoint selection and score calibration. The [implementation record](IMPLEMENTATION_RECORD.md#13--siglip-2-base16-recognition) defines the model and objective.

@@ -1,5 +1,7 @@
 # Hiera-Base (`hiera_base_224`) Classifier Architecture
 
+> **Historical reference note (`2026-12-21`)**: Supervised-from-scratch Hiera profiles (`HIERA-ORIGINAL` / `HIERA-FOREGROUND`) are retained below as inactive historical references. The active researcher-approved primary Hiera training strategy is two-stage sparse MAE pretraining + end-to-end supervised fine-tuning (`HIERA-MAE-ORIGINAL` / `HIERA-MAE-FOREGROUND`); see [`HIERA_MAE.md`](HIERA_MAE.md).
+
 Standard 2D Hiera-Base (`hiera_base_224`) image-classification wrapper constructed directly from the pinned `timm==1.0.31` library for future Open Set Recognition (OSR) and foreground/background experiments.
 
 - **Model ID**: `hiera_base_224`

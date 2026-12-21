@@ -1,0 +1,597 @@
+"""Two-stage Hiera-Base MAE pretraining and end-to-end fine-tuning engine.
+
+Separate checkpoint namespaces:
+- `<output>/stage1/epoch-XXXXXX.pt` + `progress.json`
+- `<output>/stage2/epoch-XXXXXX.pt` + `progress.json`
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import time
+
+import torch
+from torch.nn import functional as F
+from torch.utils.data import DataLoader
+
+from models.hiera import HieraBase224Classifier
+from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
+from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, restore_rng, seed, write_json
+
+from .masking import compute_padding_aware_mae_loss
+from .model import HieraSparseMAE, state_dict_digest
+
+
+def stage_epoch_path(stage_dir: Path, epoch: int) -> Path:
+    if type(epoch) is not int or epoch < 1:
+        raise ValueError("Invalid checkpoint epoch")
+    return Path(stage_dir) / f"epoch-{epoch:06}.pt"
+
+
+def save_stage1_checkpoint(
+    path: Path,
+    model: HieraSparseMAE,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    scaler,
+    sampler_rng: torch.Generator,
+    device: torch.device,
+    run: dict,
+    history: list[dict],
+) -> None:
+    enc_state = model.encoder_state_dict()
+    dec_state = model.decoder_state_dict()
+    enc_norm = {
+        f"encoder_norm.{suffix}": getattr(model.encoder_norm, suffix).detach().cpu()
+        for suffix in ("weight", "bias")
+    }
+    state = {
+        "schema": 1,
+        "stage": "stage1_mae",
+        "run": run,
+        "encoder": enc_state,
+        "encoder_norm": enc_norm,
+        "decoder": dec_state,
+        "encoder_tensor_sha256": state_dict_digest(enc_state),
+        "decoder_tensor_sha256": state_dict_digest(dec_state),
+        "optimizer": optimizer.state_dict(),
+        "scheduler": scheduler.state_dict(),
+        "scaler": scaler.state_dict() if scaler is not None else None,
+        "rng": capture_rng(device, sampler_rng),
+        "epoch": history[-1]["epoch"],
+        "step": history[-1]["global_step"],
+        "history": history,
+    }
+    atomic_write(path, lambda target: torch.save(state, target))
+
+
+def restore_stage1_checkpoint(
+    state: dict,
+    model: HieraSparseMAE,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    scaler,
+    sampler_rng: torch.Generator,
+    device: torch.device,
+    run: dict,
+) -> list[dict]:
+    if (
+        state.get("schema") != 1
+        or state.get("stage") != "stage1_mae"
+        or state.get("run") != run
+        or state.get("epoch") != len(state.get("history", []))
+        or state.get("step") != state["history"][-1]["global_step"]
+    ):
+        raise ValueError("Stage 1 MAE checkpoint provenance or progress mismatch")
+    if (state.get("scaler") is None) != (scaler is None):
+        raise ValueError("Stage 1 MAE checkpoint precision differs")
+    model.load_state_dict(
+        {**{f"encoder.{k}": v for k, v in state["encoder"].items()}, **state["decoder"]},
+        strict=True,
+    )
+    if state_dict_digest(model.encoder.state_dict()) != state.get("encoder_tensor_sha256"):
+        raise ValueError("Stage 1 encoder tensor digest mismatch")
+    if state_dict_digest(model.decoder_state_dict()) != state.get("decoder_tensor_sha256"):
+        raise ValueError("Stage 1 decoder tensor digest mismatch")
+    optimizer.load_state_dict(state["optimizer"])
+    scheduler.load_state_dict(state["scheduler"])
+    if scaler is not None:
+        scaler.load_state_dict(state["scaler"])
+    restore_rng(state["rng"], sampler_rng, device)
+    return state["history"]
+
+
+def verify_stage1_artifact(stage1_dir: Path, expected_run: dict, *, require_complete: bool = True) -> tuple[Path, str, dict]:
+    stage1_dir = Path(stage1_dir)
+    progress_path = stage1_dir / "progress.json"
+    if not progress_path.is_file():
+        raise FileNotFoundError(f"Missing Stage 1 MAE progress record: {progress_path}")
+    progress = json.loads(progress_path.read_text(encoding="utf-8"))
+    history = progress.get("history", [])
+    expected_epochs = expected_run["recipe"]["stage1"]["epochs"]
+    if not history or [row["epoch"] for row in history] != list(range(1, progress["epoch"] + 1)):
+        raise ValueError("Stage 1 MAE progress history is incomplete or malformed")
+    if require_complete and progress["epoch"] != expected_epochs:
+        raise ValueError(
+            f"Stage 1 MAE is incomplete ({progress['epoch']}/{expected_epochs} epochs); "
+            "Stage 2 fine-tuning requires a completed Stage 1 run"
+        )
+    ckpt_path = stage_epoch_path(stage1_dir, progress["epoch"])
+    ckpt_sha = progress["latest_sha256"]
+    state = read_checkpoint(ckpt_path, ckpt_sha)
+    if (
+        state.get("schema") != 1
+        or state.get("stage") != "stage1_mae"
+        or state.get("run") != expected_run
+        or state.get("epoch") != progress["epoch"]
+        or state.get("history") != history
+    ):
+        raise ValueError("Stage 1 MAE checkpoint identity differs from expected Stage 2 parent")
+    if state_dict_digest(state["encoder"]) != state.get("encoder_tensor_sha256"):
+        raise ValueError("Stage 1 MAE encoder tensor digest failed verification")
+    return ckpt_path, ckpt_sha, state
+
+
+def train_stage1_epoch(
+    model: HieraSparseMAE,
+    batches,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    recipe: dict,
+    device: torch.device,
+    dtype,
+    scaler,
+) -> dict:
+    """Run one sparse Hiera MAE epoch with padding-aware FP32 reconstruction loss."""
+    s1 = recipe["stage1"]
+    accumulation = int(s1["accumulation"])
+    pin = bool(s1["pin_memory"])
+    pred_stride = int(recipe["pred_stride"])
+    norm_targets = bool(recipe["normalize_targets"])
+    var_eps = float(recipe["target_var_eps"])
+
+    model.train()
+    optimizer.zero_grad(set_to_none=True)
+
+    pending_units = 0
+    total_samples = 0
+    total_eligible_units = 0
+    total_skipped_empty = 0
+    total_zero_var = 0
+    loss_weighted_sum = 0.0
+    fg_mse_sum = 0.0
+    fg_mse_cnt = 0
+    bg_mse_sum = 0.0
+    bg_mse_cnt = 0
+    fg_frac_sum = 0.0
+    fg_frac_cnt = 0
+    bg_only_units_total = 0
+    updates = 0
+    used_lrs: list[float] = []
+    last_norm = 0.0
+    started = time.perf_counter()
+
+    all_params = list(model.parameters())
+    total_batches = len(batches)
+    if total_batches == 0:
+        raise ValueError("Stage 1 MAE training batch schedule is empty")
+
+    for step, batch in enumerate(batches, 1):
+        images = batch["image"].to(device, non_blocking=pin)
+        valid_mask = batch["valid_mask"].to(device, non_blocking=pin)
+        keep_mask = batch["keep_mask"].to(device, non_blocking=pin)
+        fg_mask = batch["fg_mask"].to(device, non_blocking=pin) if "fg_mask" in batch else None
+        bsz = int(images.shape[0])
+
+        with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
+            out = model(images, keep_mask)
+            pred = out["pred"]
+            pred_keep_mask = out["pred_keep_mask"]
+
+        loss, diag = compute_padding_aware_mae_loss(
+            images,
+            pred,
+            pred_keep_mask,
+            valid_mask,
+            pred_stride=pred_stride,
+            normalize_targets=norm_targets,
+            var_eps=var_eps,
+            fg_mask=fg_mask,
+        )
+        if not loss.isfinite():
+            raise FloatingPointError("Nonfinite Stage 1 MAE loss")
+
+        elig = int(diag["eligible_hidden_units"])
+        weighted = loss * elig
+        (weighted if scaler is None else scaler.scale(weighted)).backward()
+
+        pending_units += elig
+        total_samples += bsz
+        total_eligible_units += elig
+        total_skipped_empty += int(diag["skipped_empty_padded_units"])
+        total_zero_var += int(diag["zero_variance_units"])
+        loss_weighted_sum += float(diag["loss"]) * elig
+        if diag["fg_only_mse"] is not None:
+            fg_mse_sum += float(diag["fg_only_mse"]) * elig
+            fg_mse_cnt += elig
+        if diag["bg_only_mse"] is not None:
+            bg_mse_sum += float(diag["bg_only_mse"]) * elig
+            bg_mse_cnt += elig
+        if diag["masked_fg_fraction"] is not None:
+            fg_frac_sum += float(diag["masked_fg_fraction"]) * elig
+            fg_frac_cnt += elig
+            bg_only_units_total += int(diag["bg_only_masked_units"])
+
+        if step % accumulation and step != total_batches:
+            continue
+
+        if scaler is not None:
+            scaler.unscale_(optimizer)
+        grads = [p for p in all_params if p.grad is not None]
+        if len(grads) != len(all_params):
+            raise ValueError(f"Missing gradients in Stage 1 MAE model ({len(grads)}/{len(all_params)})")
+        for p in grads:
+            p.grad.div_(pending_units)
+        norm = torch.nn.utils.clip_grad_norm_(
+            grads,
+            s1["gradient_clip"] or float("inf"),
+            error_if_nonfinite=True,
+        )
+        last_norm = float(norm)
+        used_lrs.append(float(optimizer.param_groups[0]["lr"]))
+        if scaler is None:
+            optimizer.step()
+        else:
+            scale = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
+            if scaler.get_scale() < scale:
+                raise FloatingPointError("AMP overflow interrupted Stage 1 MAE update")
+        optimizer.zero_grad(set_to_none=True)
+        scheduler.step()
+        updates += 1
+        pending_units = 0
+
+    seconds = time.perf_counter() - started
+    return {
+        "loss": loss_weighted_sum / total_eligible_units,
+        "samples": total_samples,
+        "updates": updates,
+        "eligible_hidden_units": total_eligible_units,
+        "skipped_empty_padded_units": total_skipped_empty,
+        "zero_variance_units": total_zero_var,
+        "fg_only_mse": (fg_mse_sum / fg_mse_cnt) if fg_mse_cnt else None,
+        "bg_only_mse": (bg_mse_sum / bg_mse_cnt) if bg_mse_cnt else None,
+        "masked_fg_fraction": (fg_frac_sum / fg_frac_cnt) if fg_frac_cnt else None,
+        "bg_only_masked_units": bg_only_units_total if fg_frac_cnt else None,
+        "train_seconds": seconds,
+        "images_per_second": total_samples / max(seconds, 1e-12),
+        "updates_per_second": updates / max(seconds, 1e-12),
+        "first_lr": used_lrs[0],
+        "last_lr": used_lrs[-1],
+        "last_gradient_l2": last_norm,
+    }
+
+
+def save_stage2_checkpoint(
+    path: Path,
+    classifier: HieraBase224Classifier,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    scaler,
+    sampler_rng: torch.Generator,
+    device: torch.device,
+    run: dict,
+    parent_stage1: dict,
+    history: list[dict],
+) -> None:
+    model_state = {k: v.detach().cpu() for k, v in classifier.state_dict().items()}
+    state = {
+        "schema": 1,
+        "stage": "stage2_finetune",
+        "run": run,
+        "parent_stage1": parent_stage1,
+        "model": model_state,
+        "model_tensor_sha256": state_dict_digest(model_state),
+        "optimizer": optimizer.state_dict(),
+        "scheduler": scheduler.state_dict(),
+        "scaler": scaler.state_dict() if scaler is not None else None,
+        "rng": capture_rng(device, sampler_rng),
+        "epoch": history[-1]["epoch"],
+        "step": history[-1]["global_step"],
+        "history": history,
+    }
+    atomic_write(path, lambda target: torch.save(state, target))
+
+
+def restore_stage2_checkpoint(
+    state: dict,
+    classifier: HieraBase224Classifier,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    scaler,
+    sampler_rng: torch.Generator,
+    device: torch.device,
+    run: dict,
+    parent_stage1: dict,
+) -> list[dict]:
+    if (
+        state.get("schema") != 1
+        or state.get("stage") != "stage2_finetune"
+        or state.get("run") != run
+        or state.get("parent_stage1") != parent_stage1
+        or state.get("epoch") != len(state.get("history", []))
+        or state.get("step") != state["history"][-1]["global_step"]
+    ):
+        raise ValueError("Stage 2 Hiera fine-tune checkpoint provenance or parent Stage 1 link differs")
+    if (state.get("scaler") is None) != (scaler is None):
+        raise ValueError("Stage 2 checkpoint precision differs")
+    classifier.load_state_dict(state["model"], strict=True)
+    if state_dict_digest(classifier.state_dict()) != state.get("model_tensor_sha256"):
+        raise ValueError("Stage 2 model tensor digest mismatch")
+    optimizer.load_state_dict(state["optimizer"])
+    scheduler.load_state_dict(state["scheduler"])
+    if scaler is not None:
+        scaler.load_state_dict(state["scaler"])
+    restore_rng(state["rng"], sampler_rng, device)
+    return state["history"]
+
+
+def train_stage2_epoch(
+    classifier: HieraBase224Classifier,
+    batches,
+    optimizer: torch.optim.Optimizer,
+    scheduler: torch.optim.lr_scheduler.LRScheduler,
+    recipe: dict,
+    device: torch.device,
+    dtype,
+    scaler,
+) -> dict:
+    """End-to-end supervised fine-tuning of ALL Hiera stages + classification head."""
+    s2 = recipe["stage2"]
+    accumulation = int(s2["accumulation"])
+    pin = bool(s2["pin_memory"])
+
+    classifier.train()
+    classifier.requires_grad_(True)
+    optimizer.zero_grad(set_to_none=True)
+
+    all_params = list(classifier.parameters())
+    pending = seen = correct = updates = 0
+    loss_sum = 0.0
+    used_lrs: list[float] = []
+    last_norm = 0.0
+    started = time.perf_counter()
+
+    total_batches = len(batches)
+    if total_batches == 0:
+        raise ValueError("Stage 2 fine-tuning batch schedule is empty")
+
+    for step, batch in enumerate(batches, 1):
+        images = batch["image"].to(device, non_blocking=pin)
+        labels = batch["label"].to(device, non_blocking=pin)
+        if labels.dtype != torch.long or labels.ndim != 1 or len(labels) == 0 or (labels < 0).any():
+            raise ValueError("Stage 2 requires nonempty hard known-class labels")
+        with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
+            logits = classifier(images)
+            if logits.ndim != 2 or logits.shape[0] != len(labels) or (labels >= logits.shape[1]).any():
+                raise ValueError("Stage 2 logits and labels disagree with known-class mapping K")
+            loss = F.cross_entropy(
+                logits.float(),
+                labels,
+                reduction="sum",
+                label_smoothing=float(s2["label_smoothing"]),
+            )
+        if not loss.isfinite():
+            raise FloatingPointError("Nonfinite Stage 2 fine-tuning loss")
+        (loss if scaler is None else scaler.scale(loss)).backward()
+        pending += len(labels)
+        seen += len(labels)
+        correct += int((logits.detach().argmax(1) == labels).sum())
+        loss_sum += float(loss.item())
+
+        if step % accumulation and step != total_batches:
+            continue
+        if scaler is not None:
+            scaler.unscale_(optimizer)
+        grads = [p for p in all_params if p.grad is not None]
+        if len(grads) != len(all_params):
+            raise ValueError(f"Missing gradients in end-to-end Hiera fine-tuning ({len(grads)}/{len(all_params)})")
+        for p in grads:
+            p.grad.div_(pending)
+        norm = torch.nn.utils.clip_grad_norm_(
+            grads,
+            s2["gradient_clip"] or float("inf"),
+            error_if_nonfinite=True,
+        )
+        last_norm = float(norm)
+        used_lrs.append(float(optimizer.param_groups[0]["lr"]))
+        if scaler is None:
+            optimizer.step()
+        else:
+            scale = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
+            if scaler.get_scale() < scale:
+                raise FloatingPointError("AMP overflow interrupted Stage 2 fine-tuning update")
+        optimizer.zero_grad(set_to_none=True)
+        scheduler.step()
+        updates += 1
+        pending = 0
+
+    seconds = time.perf_counter() - started
+    return {
+        "loss": loss_sum / seen,
+        "training_top1": correct / seen,
+        "samples": seen,
+        "updates": updates,
+        "all_parameters_trainable": all(p.requires_grad for p in all_params),
+        "train_seconds": seconds,
+        "images_per_second": seen / max(seconds, 1e-12),
+        "updates_per_second": updates / max(seconds, 1e-12),
+        "first_lr": used_lrs[0],
+        "last_lr": used_lrs[-1],
+        "last_gradient_l2": last_norm,
+    }
+
+
+def fit_stage1(
+    model: HieraSparseMAE,
+    training_dataset,
+    recipe: dict,
+    device: torch.device,
+    run: dict,
+    stage1_dir: Path,
+    *,
+    resume: bool = False,
+    check_resources=None,
+) -> list[dict]:
+    stage1_dir = Path(stage1_dir)
+    with exclusive_writer(stage1_dir / "writer.lock"):
+        s1 = recipe["stage1"]
+        sampler_rng = torch.Generator().manual_seed(seed("hiera_mae_stage1_sampler", run=run["paired_run"], stream="train"))
+        loader = DataLoader(
+            training_dataset,
+            batch_size=s1["micro_batch_size"],
+            shuffle=True,
+            generator=sampler_rng,
+            num_workers=s1["workers"],
+            pin_memory=s1["pin_memory"],
+            drop_last=False,
+        )
+        updates_per_epoch = math.ceil(len(loader) / s1["accumulation"])
+        optimizer, scheduler = optimizer_and_scheduler(model, s1, updates_per_epoch * s1["epochs"])
+        dtype, scaler = precision(device, s1["precision"])
+        progress_path = stage1_dir / "progress.json"
+        history: list[dict] = []
+        status: dict = {}
+
+        if resume:
+            status = json.loads(progress_path.read_text(encoding="utf-8"))
+            state = read_checkpoint(stage_epoch_path(stage1_dir, status["epoch"]), status["latest_sha256"])
+            history = restore_stage1_checkpoint(state, model, optimizer, scheduler, scaler, sampler_rng, device, run)
+            del state
+            if history != status["history"]:
+                raise ValueError("Stage 1 MAE progress disagrees with checkpoint")
+        elif progress_path.exists():
+            raise FileExistsError("Existing Stage 1 MAE run requires explicit resume")
+
+        for epoch in range(len(history) + 1, s1["epochs"] + 1):
+            if check_resources is not None:
+                check_resources()
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+            training_dataset.epoch = epoch
+            row = train_stage1_epoch(model, loader, optimizer, scheduler, recipe, device, dtype, scaler)
+            if row["updates"] != updates_per_epoch:
+                raise ValueError("Stage 1 MAE actual update count differs from schedule")
+            entry = {
+                **row,
+                "epoch": epoch,
+                "global_step": epoch * updates_per_epoch,
+                "peak_gpu_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None,
+            }
+            history.append(entry)
+            prev_epoch = status.get("epoch")
+            ckpt = stage_epoch_path(stage1_dir, epoch)
+            save_stage1_checkpoint(ckpt, model, optimizer, scheduler, scaler, sampler_rng, device, run, history)
+            actual_sha = digest(ckpt)
+            status = {
+                "stage": "stage1_mae",
+                "epoch": epoch,
+                "latest_sha256": actual_sha,
+                "encoder_tensor_sha256": state_dict_digest(model.encoder.state_dict()),
+                "history": history,
+            }
+            write_json(progress_path, status)
+            if prev_epoch is not None and prev_epoch != epoch:
+                stage_epoch_path(stage1_dir, prev_epoch).unlink(missing_ok=True)
+            print(json.dumps(entry, allow_nan=False), flush=True)
+        return history
+
+
+def fit_stage2(
+    classifier: HieraBase224Classifier,
+    training_dataset,
+    validation_dataset,
+    recipe: dict,
+    device: torch.device,
+    run: dict,
+    parent_stage1: dict,
+    stage2_dir: Path,
+    *,
+    resume: bool = False,
+    check_resources=None,
+) -> list[dict]:
+    stage2_dir = Path(stage2_dir)
+    with exclusive_writer(stage2_dir / "writer.lock"):
+        s2 = recipe["stage2"]
+        sampler_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="train"))
+        val_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="known_validation"))
+        opts = {"batch_size": s2["micro_batch_size"], "num_workers": s2["workers"], "pin_memory": s2["pin_memory"], "drop_last": False}
+        train_loader = DataLoader(training_dataset, shuffle=True, generator=sampler_rng, **opts)
+        val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_rng, **opts)
+        updates_per_epoch = math.ceil(len(train_loader) / s2["accumulation"])
+        optimizer, scheduler = optimizer_and_scheduler(classifier, s2, updates_per_epoch * s2["epochs"])
+        dtype, scaler = precision(device, s2["precision"])
+        progress_path = stage2_dir / "progress.json"
+        history: list[dict] = []
+        status: dict = {}
+
+        if resume:
+            status = json.loads(progress_path.read_text(encoding="utf-8"))
+            state = read_checkpoint(stage_epoch_path(stage2_dir, status["epoch"]), status["latest_sha256"])
+            history = restore_stage2_checkpoint(
+                state, classifier, optimizer, scheduler, scaler, sampler_rng, device, run, parent_stage1
+            )
+            del state
+            selected = max(history, key=lambda r: r["known_validation_top1"])["epoch"]
+            if (
+                history != status["history"]
+                or selected != status["best_epoch"]
+                or digest(stage_epoch_path(stage2_dir, selected)) != status["best_sha256"]
+            ):
+                raise ValueError("Stage 2 progress or best checkpoint integrity differs")
+        elif progress_path.exists():
+            raise FileExistsError("Existing Stage 2 run requires explicit resume")
+
+        for epoch in range(len(history) + 1, s2["epochs"] + 1):
+            if check_resources is not None:
+                check_resources()
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
+            training_dataset.epoch = epoch
+            row = train_stage2_epoch(classifier, train_loader, optimizer, scheduler, recipe, device, dtype, scaler)
+            if row["updates"] != updates_per_epoch:
+                raise ValueError("Stage 2 actual update count differs from schedule")
+            score = validation_top1(classifier, val_loader, device)
+            prev = status
+            improved = score > max((item["known_validation_top1"] for item in history), default=-1.0)
+            entry = {
+                **row,
+                "epoch": epoch,
+                "global_step": epoch * updates_per_epoch,
+                "known_validation_top1": score,
+                "peak_gpu_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None,
+            }
+            history.append(entry)
+            ckpt = stage_epoch_path(stage2_dir, epoch)
+            save_stage2_checkpoint(ckpt, classifier, optimizer, scheduler, scaler, sampler_rng, device, run, parent_stage1, history)
+            actual_sha = digest(ckpt)
+            status = {
+                "stage": "stage2_finetune",
+                "epoch": epoch,
+                "latest_sha256": actual_sha,
+                "parent_stage1": parent_stage1,
+                "history": history,
+                "best_epoch": epoch if improved else prev["best_epoch"],
+                "best_sha256": actual_sha if improved else prev["best_sha256"],
+            }
+            write_json(progress_path, status)
+            stale = {prev.get("epoch"), prev.get("best_epoch")} - {None, epoch, status["best_epoch"]}
+            for obs in stale:
+                stage_epoch_path(stage2_dir, obs).unlink(missing_ok=True)
+            print(json.dumps(entry, allow_nan=False), flush=True)
+        return history
