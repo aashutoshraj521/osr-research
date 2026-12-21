@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-21 — Launched approved C0 production run `run_prod_c992530a1e9c` under the independent Windows `OSR-ImageNet-Build-v13-C0-Supervisor`. Scheduled task, live writer and held writer lock verified; startup archive hash I/O observed. Persistent supervisor and local completion follow-up remain active; production counts and final verification pending.
+
 - 2026-12-21 — Refreshed the invalidated C0 proofs against repaired source `e1e8dcc`: five-source/seven-instance smoke, 7/7 regression, strengthened full-pixel verification and supervisor readiness `run_prod_c992530a1e9c` all passed. Original QC approval receipt and measured resource projection verified; all authorized launch preconditions satisfied.
 
 - 2026-12-21 — Implemented and verified authorized BUG-010–015 pre-extraction repairs: exact annotation/source/methodology and C0 metadata checks, valid-empty accounting, raw-geometry validation and durable run-bound completion/recovery receipts. Targeted 59-test suite and three final affected checks passed. Existing 84-instance manual QC explicitly approved and production launch conditionally authorized, with invalidated readiness proof refresh pending.
