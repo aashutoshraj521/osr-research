@@ -1,0 +1,60 @@
+{
+  "backbone": "vit_base_patch16_224",
+  "embedding_dim": 768,
+  "projection_hidden_dim": 768,
+  "projection_dim": 128,
+  "temperature": 0.1,
+  "augmentation_policy": "reference",
+  "candidate_augmentations": {
+    "enabled": false,
+    "color_jitter": null,
+    "grayscale_probability": null,
+    "rotation_degrees": null,
+    "translate_fraction": null
+  },
+  "resampling": null,
+  "mean": null,
+  "std": null,
+  "flip_probability": null,
+  "sampler": {
+    "mode": "class_balanced",
+    "classes_per_batch": 8,
+    "samples_per_class": 4,
+    "prefer_distinct_sources": true,
+    "rare_class_policy": "report_and_fail",
+    "drop_last": false
+  },
+  "stage1": {
+    "epochs": null,
+    "accumulation": null,
+    "warmup_updates": null,
+    "lr": null,
+    "min_lr": null,
+    "betas": null,
+    "weight_decay": null,
+    "gradient_clip": null,
+    "precision": null,
+    "gradient_checkpointing": null,
+    "drop_path_rate": null,
+    "workers": null,
+    "pin_memory": null
+  },
+  "stage2": {
+    "epochs": null,
+    "micro_batch_size": null,
+    "accumulation": null,
+    "warmup_updates": null,
+    "lr": null,
+    "min_lr": null,
+    "betas": null,
+    "weight_decay": null,
+    "label_smoothing": null,
+    "gradient_clip": null,
+    "precision": null,
+    "workers": null,
+    "pin_memory": null
+  },
+  "selection_condition": null,
+  "known_acceptance": null,
+  "energy_temperature": null
+}
