@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-21 — Recorded production staging recovery: the default 30-minute watchdog falsely classified pre-Inventory staging as a stall (BUG-016). Verified current same-run supervisor is already operating with a six-hour stall threshold, 124,559 staged train XML files preserved, SQLite signature unchanged, writer active; full source ingestion and final verification pending. No live process or code changes by this inspection.
+
 - 2026-12-21 — Verified actual durable progress for production run `run_prod_c992530a1e9c`: successful startup archive checks, persisted expected SQLite signature (32,768 B), and train annotation staging growth from 4,492 to 7,441 committed XMLs. Supervisor remains active in original-image ingestion; source and foreground counts still zero during staging.
 
 - 2026-12-21 — Launched approved C0 production run `run_prod_c992530a1e9c` under the independent Windows `OSR-ImageNet-Build-v13-C0-Supervisor`. Scheduled task, live writer and held writer lock verified; startup archive hash I/O observed. Persistent supervisor and local completion follow-up remain active; production counts and final verification pending.

@@ -73,6 +73,7 @@ The supervisor runs independently of any AI agent session or interactive termina
 ### Stall Detection & Exemptions
 
 - Polls every `30s` (`--poll-seconds`), triggering stall recovery after `1800s` (`--stall-seconds`, 30 minutes) without source/instance progress.
+- **Observed production override (2026-12-21)**: Pre-Inventory annotation staging can take longer than 30 minutes without a SQLite source-row increment ([BUG-016](BUG_TRACKER.md)). The registered production task and its active supervisor were verified with `--stall-seconds 21600` (six hours) after the initial false-stall restart. Preserve the running writer; monitor staged XML counts and later the source counter. The override is an operational mitigation, pending verification of successful source ingestion.
 - **Explicitly exempt from stall restarts**: `readiness_verification`, `final_dataset_verification`, `USER_PAUSED`, `BLOCKED`, `FAILED`, `COMPLETE`, and non-extract `src/build.py` phases (`IngestVerify`, `ExtractVerify`, `duplicate_index`, `review`, and `audit`/Parquet/SQLite-compaction detected via stdout markers `IngestVerify`, `ExtractVerify`, `Inferred`, `pairs`/`bands` state, or active `.part` files).
 - On confirmed stall, sends cooperative `STOP` first (`--stop-timeout 60s`), terminates only the verified `(pid, create_time)` process if unresponsive, removes the internal `STOP` marker, and retries under bounded backoff.
 
