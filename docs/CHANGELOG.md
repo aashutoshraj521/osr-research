@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-22 — Confirmed all 80,364 eligible validation instance records across 49,921 sources are committed, with 7,980 additional training records already processed. Production extraction remains active with zero recorded errors; final disposition and full-dataset verification are pending.
+
 - 2026-12-22 — Confirmed original-image ingestion (1,331,167 committed source rows), completed duplicate indexing (39,536 candidate pairs) and the start of C0 + D_adapt foreground extraction (4,515 committed instance rows, zero error rows). The same supervised production writer remains healthy; final dispositions and strengthened full verification are pending.
 
 - 2026-12-21 — Recorded the final logged ingestion checkpoint (1,331,000 of 1,331,167 enumerated sources), ongoing duplicate-index database growth and sustained SQLite read contention (BUG-005 follow-up). Same production writer and supervisor remain active, with exact final ingestion and duplicate totals pending a readable committed snapshot.

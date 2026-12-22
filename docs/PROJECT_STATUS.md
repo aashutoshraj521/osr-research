@@ -1,5 +1,21 @@
 # Project status
 
+## Validation foreground records processed; training extraction active (2026-12-22)
+
+- **Last updated** 2026-12-22 05:11 UTC.
+- **Current research phase** Production `foreground_extraction` for `run_prod_c992530a1e9c`. Processing has advanced from validation to training source images.
+- **Approved tasks** Continue the existing supervised C0 + D_adapt construction, full strengthened production verification and descriptive foreground geometry; publish verified aggregates at completion.
+- **Completed implementation** Independently checked that persisted validation instance and source counts exactly match the previous eligible annotation inventory, and confirmed continuing training-split processing under the same live supervisor and writer.
+- **Files created or modified** `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Ordered Git/startup checks, read-only supervisor snapshots and logs, scheduled-task/process/disk checks, SQLite signature and aggregate source/instance/error counts, documentation diff and Git synchronization checks.
+- **Actual measured results** At 05:11:08 UTC, read-only SQLite returned the expected production signature, 80,364 instance records across 49,921 validation sources (matching the eligible inventory exactly), and 88,344 total instance records across 56,981 source IDs (13.13% of 672,578 expected boxes), including 7,980 training instance records. Zero SQLite error rows and zero bytes of builder stderr. The preceding report recorded 4.5556 instances/s over its rolling window, approximately 35.6 hours of projected remaining extraction at that rate, with 752,618,479,616 B free on D:. Scheduler and writer remain active with no additional stalls or retries.
+- **Software verification status** Matching committed counts are an intermediate construction milestone; accepted/rejected dispositions and native pixel/mask integrity still await full production verification. Prior readiness evidence remains valid; no redundant tests run.
+- **Known errors and limitations** Existing supervisor ingestion telemetry issues (BUG-005, BUG-017) remain recorded. The rolling extraction estimate can change with class/image geometry and excludes subsequent full verification and descriptive analysis.
+- **Pending implementation tasks** Preserve the healthy training-split extraction, monitor through construction completion, then verify matching post-build receipts and publish sanitized aggregate results.
+- **Research decisions requiring approval** None for ongoing production. Downstream experimental review gates remain pending.
+- **Paths to supporting files** `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `logs/build_supervisor_20261221-152603.out.log`, `logs/build_supervisor_20261221-152603.err.log`, scheduler `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Prior foreground start checkpoint `5c3b806d2e86ef567ac4205aa64044db69114ab0`; repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This documentation checkpoint is identified by its history entry.
+
 ## Production foreground extraction started (2026-12-22)
 
 - **Last updated** 2026-12-22 00:08 UTC.
