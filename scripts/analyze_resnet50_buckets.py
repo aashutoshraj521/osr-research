@@ -8,9 +8,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from experiments.atlas import build_atlases
 from resnet50.buckets import fit_candidates, load_bank, select_candidate
 from resnet50.data import fit_rows, read_geometry
+from resnet50.schedule import validate_batch_schedule
 from standard_vit.config import read_json
 from standard_vit.evidence import validate_approval
-from standard_vit.repro import write_json
+from standard_vit.repro import json_digest, write_json
 from standard_vit.study import check_receipt, load_cohort
 from pyarrow.parquet import read_table
 
@@ -60,18 +61,45 @@ def main(argv=None):
                       {"schema": 1, "operation": "resnet50_dynamic_bucket_fit",
                        "dataset": cohort.identity, "partition_approved": True})
     selection = approval["selection"]
-    batch, accumulation = selection["batch_size"], selection["accumulation"]
+    batch = selection["batch_size"]
     gain, utilization = selection["minimum_gain"], selection["minimum_utilization"]
-    if (any(type(value) is not int or value < 1 for value in (batch, accumulation))
+    if (type(batch) is not int or batch < 1
             or not 0 <= gain <= 1 or not 0 <= utilization <= 1):
         parser.error("Invalid approved batch size or selection thresholds")
+    if "batch_schedule" in selection:
+        batch_schedule = selection["batch_schedule"]
+        if (not isinstance(batch_schedule, dict)
+                or not isinstance(batch_schedule.get("phases"), list)
+                or not batch_schedule["phases"]
+                or not isinstance(batch_schedule["phases"][-1], dict)
+                or "end_epoch" not in batch_schedule["phases"][-1]):
+            parser.error("Invalid approved batch_schedule")
+        accumulation = (selection["accumulation"] if "accumulation" in selection
+                        else batch_schedule["phases"][0].get("accumulation"))
+        if type(accumulation) is not int or accumulation < 1:
+            parser.error("Invalid approved accumulation factor")
+        validate_batch_schedule(
+            batch_schedule,
+            epochs=batch_schedule["phases"][-1]["end_epoch"],
+            micro_batch_size=batch,
+            accumulation=accumulation,
+        )
+    else:
+        batch_schedule = None
+        accumulation = selection["accumulation"]
+        if type(accumulation) is not int or accumulation < 1:
+            parser.error("Invalid approved batch size or selection thresholds")
     rows = [row for row in cohort.samples if row.partition == "known_train"]
     sources, objects = fit_rows(rows, read_geometry(cohort.manifest, rows))
     candidates = fit_candidates(sources, objects, batch_size=batch, accumulation=accumulation,
-                                cohort=cohort, partition_approved=True)
+                                batch_schedule=batch_schedule, cohort=cohort, partition_approved=True)
     selected = select_candidate(candidates, min_utilization=utilization, minimum_gain=gain)
     write_json(args.measurements, candidates)
-    write_json(args.output, {**selected["bank"], "selection": selection, "approval_sha256": args.approval_sha256})
+    frozen = {**selected["bank"], "selection": selection, "approval_sha256": args.approval_sha256}
+    if batch_schedule is not None:
+        frozen["training_budget_version"] = batch_schedule["policy"]
+        frozen["batch_schedule_sha256"] = json_digest(batch_schedule)
+    write_json(args.output, frozen)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import numpy as np
 from experiments.bucketing import assign_buckets, freeze_buckets, generate_candidate_buckets, explore_buckets
 from experiments.sampler import BucketBatchSampler
 from standard_vit.repro import digest, json_digest
+from .schedule import build_adaptive_plan, validate_batch_schedule
 
 
 CONSTRAINTS = {"target_area": 224 ** 2, "alignment": 32, "min_side": 64,
@@ -27,10 +28,27 @@ def geometry_weights(sources, objects):
     return np.asarray(weights, dtype=np.float64)
 
 
-def fit_candidates(sources, objects, *, batch_size, accumulation=8, cohort=None, partition_approved=False):
+def fit_candidates(sources, objects, *, batch_size, accumulation=8, batch_schedule=None,
+                   cohort=None, partition_approved=False):
     """Explore historical boxes or fit a candidate sweep on the reviewed known-training cohort."""
     if not sources or not objects:
         raise ValueError("Both original and object geometry are required")
+    if batch_schedule is not None:
+        validate_batch_schedule(
+            batch_schedule,
+            epochs=batch_schedule["phases"][-1]["end_epoch"],
+            micro_batch_size=batch_size,
+            accumulation=accumulation,
+        )
+        phase_budgets = []
+        seen_effective = set()
+        for phase in batch_schedule["phases"]:
+            eff = phase["effective_batch_size"]
+            if eff not in seen_effective:
+                seen_effective.add(eff)
+                phase_budgets.append((eff, phase["accumulation"]))
+    else:
+        phase_budgets = None
     rows = [*sources, *objects]
     h, w = ([r[key] for r in rows] for key in ("height", "width"))
     weights = geometry_weights(sources, objects)
@@ -81,18 +99,54 @@ def fit_candidates(sources, objects, *, batch_size, accumulation=8, cohort=None,
             if label != "E3-E5":
                 metrics[label]["matched_exposure_batches"] = sampler.utilization_report()
                 metrics[label]["matched_exposure_class_mixing"] = sampler.audit_class_mixing(labels)
-            physical = Counter()
-            exposures = Counter()
-            for group in update_groups(sampler, batch_size * accumulation):
-                physical.update(map(len, group))
-                exposures[sum(map(len, group))] += 1
-            metrics[label]["optimizer_plan"] = {"physical_batch_sizes": dict(physical),
-                                                "update_exposure_counts": dict(exposures)}
+            if phase_budgets is None:
+                physical = Counter()
+                exposures = Counter()
+                for group in update_groups(sampler, batch_size * accumulation):
+                    physical.update(map(len, group))
+                    exposures[sum(map(len, group))] += 1
+                metrics[label]["optimizer_plan"] = {"physical_batch_sizes": dict(physical),
+                                                    "update_exposure_counts": dict(exposures)}
+            else:
+                by_effective = {}
+                for eff, accum in phase_budgets:
+                    physical = Counter()
+                    exposures = Counter()
+                    for group in update_groups(sampler, eff):
+                        physical.update(map(len, group))
+                        exposures[sum(map(len, group))] += 1
+                    by_effective[str(eff)] = {
+                        "effective_batch_size": eff,
+                        "accumulation": accum,
+                        "physical_batch_sizes": dict(physical),
+                        "update_exposure_counts": dict(exposures),
+                    }
+                first_eff = str(batch_schedule["phases"][0]["effective_batch_size"])
+                metrics[label]["optimizer_plan"] = by_effective[first_eff]
+                metrics[label]["adaptive_optimizer_plans"] = by_effective
         measured.append({"bank": bank, "weighted_mean_padding": float(np.average(
             assigned["padding_fractions"], weights=weights)), "views": metrics})
-    return {"requested_counts": list(COUNTS), "effective_count_by_request": {k: min(k, len(feasible)) for k in COUNTS},
-            "feasible_count": len(feasible),
-            "feasible_shapes": feasible, "exploratory_only": cohort is None, "candidates": measured}
+    result = {"requested_counts": list(COUNTS), "effective_count_by_request": {k: min(k, len(feasible)) for k in COUNTS},
+              "feasible_count": len(feasible),
+              "feasible_shapes": feasible, "exploratory_only": cohort is None, "candidates": measured}
+    if batch_schedule is not None:
+        epochs = batch_schedule["phases"][-1]["end_epoch"]
+        ref_lr = 0.1
+        summary = build_adaptive_plan(
+            len(objects), batch_schedule, epochs=epochs, warmup_epochs=min(5, epochs - 1),
+            reference_lr=ref_lr, dynamic=True,
+        )
+        result["adaptive_plan_summary"] = {
+            "policy": batch_schedule["policy"],
+            "version": batch_schedule["version"],
+            "batch_schedule_sha256": json_digest(batch_schedule),
+            "reference_total_updates": summary["reference_total_updates"],
+            "planned_total_updates": summary["planned_total_updates"],
+            "planned_sample_exposures": summary["planned_sample_exposures"],
+            "theoretical_update_reduction": summary["theoretical_update_reduction"],
+            "transition_epochs": summary["transition_epochs"],
+        }
+    return result
 
 
 def assignment_metrics(rows, assigned, section, batch_size):
@@ -151,7 +205,58 @@ def load_bank(path, approved_sha256, dataset):
             or set(shapes) - set(generate_candidate_buckets(**CONSTRAINTS))
             or [tuple(v) for v in bank.get("bucket_tuples", shapes)] != shapes):
         raise ValueError("Require a compatible frozen known-training ResNet-50 bucket bank")
+    selection = bank.get("selection")
+    has_schedule = isinstance(selection, dict) and "batch_schedule" in selection
+    if ("batch_schedule_sha256" in bank or "training_budget_version" in bank) and not has_schedule:
+        raise ValueError("Bucket bank carries adaptive metadata without selection.batch_schedule")
+    if has_schedule:
+        schedule = selection["batch_schedule"]
+        if (not isinstance(schedule, dict) or not isinstance(schedule.get("phases"), list)
+                or not schedule["phases"] or not isinstance(schedule["phases"][-1], dict)
+                or "end_epoch" not in schedule["phases"][-1]):
+            raise ValueError("Bucket bank carries an invalid adaptive batch_schedule")
+        batch_size = selection.get("batch_size")
+        accumulation = selection["accumulation"] if "accumulation" in selection else None
+        if "accumulation" in selection and (type(accumulation) is not int or accumulation < 1):
+            raise ValueError("Bucket bank selection.accumulation must be a positive integer")
+        validate_batch_schedule(
+            schedule,
+            epochs=schedule["phases"][-1]["end_epoch"],
+            micro_batch_size=batch_size,
+            accumulation=accumulation,
+        )
+        expected_digest = json_digest(schedule)
+        if "batch_schedule_sha256" in bank and bank["batch_schedule_sha256"] != expected_digest:
+            raise ValueError("Bucket bank batch_schedule digest mismatch")
+        if "training_budget_version" in bank and bank["training_budget_version"] != schedule["policy"]:
+            raise ValueError("Bucket bank training_budget_version disagrees with batch_schedule.policy")
     return bank
+
+
+def validate_bank_training_budget(bank, config):
+    """Ensure the resolved training budget matches the frozen bucket-bank selection."""
+    runtime = config["runtime"]
+    selection = bank.get("selection", {})
+    if "batch_schedule" in config:
+        if "batch_schedule" not in selection:
+            raise ValueError(
+                "Adaptive recipe requires a frozen bucket bank approved with the matching batch_schedule"
+            )
+        schedule = config["batch_schedule"]
+        expected_digest = json_digest(schedule)
+        if (selection.get("batch_size") != runtime["micro_batch_size"]
+                or selection.get("batch_schedule") != schedule
+                or ("accumulation" in selection and selection["accumulation"] != runtime["accumulation"])
+                or ("batch_schedule_sha256" in bank and bank["batch_schedule_sha256"] != expected_digest)):
+            raise ValueError("Adaptive training budget differs from the frozen bucket selection")
+        return
+    if "batch_schedule" in selection:
+        raise ValueError(
+            "Fixed-batch recipe cannot use a bucket bank bound to an adaptive batch_schedule"
+        )
+    if (selection.get("batch_size") != runtime["micro_batch_size"]
+            or selection.get("accumulation") != runtime["accumulation"]):
+        raise ValueError("Training budget differs from the frozen bucket selection")
 
 
 def update_groups(sampler, effective):

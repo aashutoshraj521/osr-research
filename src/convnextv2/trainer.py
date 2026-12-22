@@ -207,7 +207,7 @@ def learning_rate_multiplier(step, opts):
 
 def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype, clip, epoch,
                      *, restore_buffers_on_overflow=False, objective=None, coverage=None,
-                     batch_context=None, loss_denominator=None):
+                     batch_context=None, loss_denominator=None, stats_out=None):
     count = sum(len(batch["image"]) for batch in batches)
     if stage == "pretrain":
         masks = [mask_batch(batch, model.mask_ratio, epoch=epoch)[0] for batch in batches]
@@ -233,6 +233,7 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
     if restore_buffers_on_overflow and scaler.is_enabled():
         buffers = [(buffer, buffer.detach().clone()) for buffer in model.buffers()]
     # Replay the same gradient accumulation group if FP16 gradients overflow.
+    retries = 0
     for _ in range(16):
         optimizer.zero_grad(set_to_none=True)
         total = 0.0
@@ -245,25 +246,39 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
                 raise FloatingPointError(f"Nonfinite {stage} objective")
             total += value
             scaler.scale(numerator / (count if loss_denominator is None else loss_denominator)).backward()
+        scale = scaler.get_scale()
+        grad_norm = None
         if clip:
             scaler.unscale_(optimizer)
             norm = torch.nn.utils.clip_grad_norm_(model.parameters(), clip, error_if_nonfinite=not scaler.is_enabled())
             if not bool(norm.isfinite()):
+                retries += 1
                 scaler.update(new_scale=scaler.get_scale() * 0.5)
                 for buffer, initial in buffers:
                     buffer.copy_(initial)
                 continue
+            grad_norm = float(norm.detach())
         elif not scaler.is_enabled():
             gradients = [parameter.grad for parameter in model.parameters() if parameter.grad is not None]
-            torch.nn.utils.get_total_norm(gradients, error_if_nonfinite=True)
-        scale = scaler.get_scale()
+            norm = torch.nn.utils.get_total_norm(gradients, error_if_nonfinite=True)
+            grad_norm = float(norm.detach())
+        elif stats_out is not None:
+            gradients = [parameter.grad for parameter in model.parameters() if parameter.grad is not None]
+            scaled_norm = float(torch.nn.utils.get_total_norm(gradients, error_if_nonfinite=False).detach())
+            if scale > 0 and math.isfinite(scaled_norm):
+                grad_norm = scaled_norm / scale
         scaler.step(optimizer)
         scaler.update()
         if scaler.get_scale() >= scale:
             optimizer.zero_grad(set_to_none=True)
             if coverage is not None and stage == "pretrain":
                 coverage.update(stats)
+            if stats_out is not None:
+                stats_out["overflow_retries"] = retries
+                stats_out["attempts"] = retries + 1
+                stats_out["grad_norm"] = grad_norm if grad_norm is not None and math.isfinite(grad_norm) else None
             return total / count, count
+        retries += 1
         for buffer, initial in buffers:
             buffer.copy_(initial)
     raise FloatingPointError(f"{stage} exceeded the retry budget for nonfinite FP16 updates")

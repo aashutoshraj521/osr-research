@@ -26,6 +26,12 @@ Use five versioned training profiles `RESNET-E1-v2` through `RESNET-E5-v2`. The 
 
 All five conditions use repeat-per-instance exposure, common initialization and the approved augmentation and normalization contract in the [implementation record](IMPLEMENTATION_RECORD.md#15--dynamic-resnet-50-preprocessing).
 
+### Approved adaptive batch-size optimization policy · 2026-12-22
+
+The researcher approved implementing progressive effective batch-size scaling with cosine-calibrated learning rates (`adaptive_progressive_cosine_v1`, `configs/resnet50_adaptive.json`, checkpoint format `osr-resnet50-adaptive-v1`) alongside the preserved historical fixed-batch recipe (`configs/resnet50.json`, `osr-resnet50-v1`). The schedule is deterministic and identical across all five approved profiles (`RESNET-E1-v2`–`RESNET-E5-v2`): epochs `1–5` (`b=32, A=8, B=256`), `6–48` (`b=32, A=8, B=256`), `49–62` (`b=32, A=16, B=512`), and `63–90` (`b=32, A=32, B=1024`), with `η_adaptive(t) = η_cos(s_ref) × (B_e / 256)` (`scale_lr: false`). No sixth primary training condition is introduced, and no model-specific or validation-loss-triggered transitions are permitted.
+
+**Empirical status & bounded validation plan**: Software implementation is verified on synthetic fixtures; empirical benefits on our ImageNet-1K cohort and OSR task remain **unverified** (and theoretical ~31.10% optimizer-update reduction at `N = 592,214` is not a guaranteed wall-clock speedup). After the production C0 dataset and matched cohort are verified and resource approval is granted, compare fixed vs adaptive schedules on a bounded approved run using: (1) known validation accuracy, (2) known validation loss, (3) gradient norm variability, (4) training throughput (images/s and epoch time), (5) peak GPU and host-memory usage (including retained group micro-batches at `B=1024`), and (6) AUROC and OSCR on an independently approved proxy-unknown validation split if available. **Final test unknowns must never be used for recipe selection**, and equivalent closed-set accuracy must never be treated as proof of equivalent OSR performance.
+
 ### Replacement-Only Rule
 
 The total number of primary training preprocessing conditions per selected architecture is **strictly capped at five (`E1`–`E5`)**. No sixth primary training condition is authorized. Any stronger or alternative preprocessing condition may **replace** an existing condition only after explicit researcher approval, rather than increasing the condition count beyond five.

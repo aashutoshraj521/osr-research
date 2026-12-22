@@ -38,10 +38,10 @@ The researcher approves the complete resolved recipe and budget, class split, ma
 | ConvNeXt V2 | `pretrain` | `scratch` |
 | ConvNeXt V2 | `finetune` | `completed_fcmae` |
 | ConvNeXt V2 | `supervised-only` | `scratch` for a separately approved stage |
-| ResNet-50 | `train` | `scratch` |
+| ResNet-50 | `train` (legacy fixed) or `train:RESNET-E1-v2`..`train:RESNET-E5-v2` (dynamic v2 fixed or adaptive) | `scratch` |
 | SigLIP 2 | `train` | Object with `checkpoint`, `revision` and `weights_sha256` from the fixed checkpoint record |
 
-Pass `--authorize-training` and splat the stage's evidence arguments into the matching training or resume command. Resume requires the same approved recipe, cohort, code and initialization and a stage-local approval record. Child stages also check their own parent checkpoint identity. Existing legacy checkpoints can still use their original evaluation configuration, while resuming requires evidence recorded at launch.
+Pass `--authorize-training` and splat the stage's evidence arguments into the matching training or resume command. Resume requires the same approved recipe, cohort, code and initialization and a stage-local approval record. Child stages also check their own parent checkpoint identity. Existing legacy checkpoints can still use their original evaluation configuration, while resuming requires evidence recorded at launch. For dynamic ResNet-50 v2 using the adaptive recipe (`configs/resnet50_adaptive.json`, `osr-resnet50-adaptive-v1`), `recipe_sha256` binds `batch_schedule` and `scale_lr: false`; the frozen bucket bank must carry the identical `selection.batch_schedule` (verified via `batch_schedule_sha256` and `training_budget_version`), and the noise atlas manifest must bind the resulting bucket-bank SHA-256. Stale fixed-batch banks, atlases, approvals, or `osr-resnet50-v1` checkpoints are rejected automatically.
 
 ~~~powershell
 $stageEvidence = @('--receipt', 'D:/OSR-Study/dataset-receipt.json',

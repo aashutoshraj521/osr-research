@@ -7,8 +7,11 @@ import re
 
 from convnextv2.config import validate_fields
 from models import RESNET50_MODEL_ID
+from .schedule import validate_batch_schedule
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "resnet50.json"
+ADAPTIVE_DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "resnet50_adaptive.json"
+OPTIONAL_SECTIONS = frozenset({"dynamic", "batch_schedule"})
 PROFILES = {"RESNET-ORIGINAL": "original", "RESNET-FOREGROUND": "foreground"}
 DYNAMIC_PROFILES = {f"RESNET-E{n}-v2": f"E{n}" for n in range(1, 6)}
 EVALUATIONS = {
@@ -22,7 +25,7 @@ EVALUATIONS = {
 def load_config(path):
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     reference = json.loads(DEFAULT.read_text(encoding="utf-8"))
-    validate_fields({k: v for k, v in config.items() if k != "dynamic"}, reference)
+    validate_fields({k: v for k, v in config.items() if k not in OPTIONAL_SECTIONS}, reference)
     if "dynamic" in config:
         identity = config["dynamic"]
         if (not isinstance(identity, dict) or set(identity) != {"version", "bucket_bank_sha256", "noise_atlas_sha256"}
@@ -60,4 +63,17 @@ def load_config(path):
             or not 0 < training["reference_lr"] < math.inf or not 0 <= training["momentum"] < 1
             or not 0 <= training["weight_decay"] < math.inf):
         raise ValueError("Invalid SGD or learning-rate schedule configuration")
+    if "batch_schedule" in config:
+        if training["scale_lr"]:
+            raise ValueError(
+                "Adaptive batch_schedule applies linear_noise_scale_v1 directly; "
+                "set training.scale_lr to false to avoid double scaling"
+            )
+        validate_batch_schedule(
+            config["batch_schedule"],
+            epochs=training["epochs"],
+            micro_batch_size=runtime["micro_batch_size"],
+            reference_batch_size=training["reference_batch_size"],
+            accumulation=runtime["accumulation"],
+        )
     return config

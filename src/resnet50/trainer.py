@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import contextmanager
 import hashlib
 import math
+import time
 
 import torch
 
@@ -15,8 +16,94 @@ from dinov3.trainer import environment, precision
 from models import build_resnet50
 from standard_vit.repro import bind_initialization, capture_rng, initialize_rng, restore_rng, seed
 from .buckets import update_groups
+from .schedule import (
+    adaptive_lr_values, advance_scheduler_state, build_adaptive_plan,
+    initial_scheduler_state, schedule_identity, validate_batch_schedule,
+)
 
 CHECKPOINT_FORMAT = "osr-resnet50-v1"
+ADAPTIVE_CHECKPOINT_FORMAT = "osr-resnet50-adaptive-v1"
+
+
+def checkpoint_format_for(recipe):
+    return ADAPTIVE_CHECKPOINT_FORMAT if "batch_schedule" in recipe else CHECKPOINT_FORMAT
+
+
+def _host_memory_snapshot():
+    try:
+        import psutil
+    except ImportError:
+        return {"host_rss_bytes": None, "host_peak_rss_bytes": None, "host_available_bytes": None}
+    info = psutil.Process().memory_info()
+    return {
+        "host_rss_bytes": int(info.rss),
+        "host_peak_rss_bytes": int(info.peak_wset) if hasattr(info, "peak_wset") else None,
+        "host_available_bytes": int(psutil.virtual_memory().available),
+    }
+
+
+def _group_tensor_bytes(group_batches):
+    total = 0
+    for batch in group_batches:
+        for value in batch.values():
+            if isinstance(value, torch.Tensor):
+                total += value.numel() * value.element_size()
+    return total
+
+
+def _summarize_grad_norms(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    count = len(ordered)
+    mean = sum(ordered) / count
+    variance = sum((x - mean) ** 2 for x in ordered) / count
+
+    def quantile(q):
+        pos = (count - 1) * q
+        lo = math.floor(pos)
+        hi = math.ceil(pos)
+        if lo == hi:
+            return ordered[lo]
+        return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
+
+    return {
+        "count": count,
+        "min": ordered[0],
+        "mean": mean,
+        "max": ordered[-1],
+        "std": math.sqrt(variance),
+        "p50": quantile(0.5),
+        "p95": quantile(0.95),
+    }
+
+
+def _phase_metadata(epoch_spec):
+    return {
+        "phase_index": epoch_spec["phase_index"],
+        "start_epoch": epoch_spec["start_epoch"],
+        "end_epoch": epoch_spec["end_epoch"],
+        "physical_batch_size": epoch_spec["physical_batch_size"],
+        "accumulation": epoch_spec["accumulation"],
+        "effective_batch_size": epoch_spec["effective_batch_size"],
+    }
+
+
+def _validate_epoch_plan(plan, train, expected_updates, expected_exposures, *, dynamic):
+    physical_batches = Counter(len(batch) for group in plan for batch in group)
+    group_sizes = [sum(len(batch) for batch in group) for group in plan]
+    flat_indices = [idx for group in plan for batch in group for idx in batch]
+    if len(plan) != expected_updates or sum(group_sizes) != expected_exposures:
+        raise ValueError("Training batch plan disagrees with the checkpointed exposure budget")
+    if len(flat_indices) != expected_exposures or len(set(flat_indices)) != expected_exposures:
+        raise ValueError("Training batch plan contains duplicate or omitted sample exposures")
+    if dynamic:
+        if len(flat_indices) != len(train):
+            raise ValueError("Dynamic training batch plan must cover every approved training sample")
+        if hasattr(train, "shapes") and any(
+                len({train.shapes[idx] for idx in batch}) != 1 for group in plan for batch in group):
+            raise ValueError("Dynamic training batch plan mixes incompatible tensor dimensions")
+    return physical_batches, group_sizes
 
 
 def initialize_model(base, device):
@@ -54,6 +141,256 @@ def tail_batchnorm(model, batch):
             layer.train()
 
 
+def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dtype, scaler,
+                  sampler, observed_environment, *, resume, report):
+    cfg = base["recipe"]
+    runtime, options = cfg["runtime"], cfg["training"]
+    dynamic = "dynamic" in cfg
+    if options["scale_lr"]:
+        raise ValueError(
+            "Adaptive batch_schedule applies linear_noise_scale_v1 directly; "
+            "set training.scale_lr to false to avoid double scaling"
+        )
+    batch_schedule = validate_batch_schedule(
+        cfg["batch_schedule"],
+        epochs=options["epochs"],
+        micro_batch_size=runtime["micro_batch_size"],
+        reference_batch_size=options["reference_batch_size"],
+        accumulation=runtime["accumulation"],
+    )
+    adaptive_plan = build_adaptive_plan(
+        len(train), batch_schedule, epochs=options["epochs"],
+        warmup_epochs=options["warmup_epochs"], reference_lr=options["reference_lr"], dynamic=dynamic,
+    )
+    ref_schedule = {
+        "epochs": options["epochs"],
+        "warmup_epochs": options["warmup_epochs"],
+        "updates_per_epoch": adaptive_plan["reference_updates_per_epoch"],
+        "steps": adaptive_plan["reference_steps"],
+        "warmup_steps": adaptive_plan["reference_warmup_steps"],
+        "min_lr": 0.0,
+        "lr": options["reference_lr"],
+        "reference_batch_size": batch_schedule["reference_batch_size"],
+    }
+    dyn_identity = None
+    if dynamic and {"bucket_bank_sha256", "noise_atlas_sha256"} <= set(cfg["dynamic"]):
+        dyn_identity = cfg["dynamic"]
+    sched_identity = schedule_identity(batch_schedule, dynamic=dyn_identity)
+    sched_state = initial_scheduler_state(batch_schedule, adaptive_plan, ref_schedule, learning_rate_multiplier)
+
+    optimizer = torch.optim.SGD(
+        model.parameters(), lr=sched_state["next_actual_lr"], momentum=options["momentum"],
+        weight_decay=options["weight_decay"], foreach=False,
+    )
+    provenance = {
+        "git_commit": git_head(), "environment": observed_environment, "initialization_sha256": fingerprint,
+        "master_seed": cfg["seed"], "seed_run": base["seed_run"],
+        "global_seed": seed("training", run=base["seed_run"], stream="global"),
+        "precision": str(dtype or torch.float32),
+        "checkpoint_format": ADAPTIVE_CHECKPOINT_FORMAT,
+        "recipe_kind": "adaptive",
+    }
+    budget = {
+        **adaptive_plan,
+        "policy": batch_schedule["policy"],
+        "version": batch_schedule["version"],
+        "max_effective_batch_size": batch_schedule["max_effective_batch_size"],
+        "physical_batch_size": runtime["micro_batch_size"],
+        "training_samples": len(train),
+        "known_validation_samples": len(validation),
+        "dynamic": dynamic,
+    }
+    record = best_record = best_metric = None
+    completed = 0
+    cumulative_updates = 0
+    cumulative_exposures = 0
+    if resume:
+        state, record = read_checkpoint(root, base, checkpoint_format=ADAPTIVE_CHECKPOINT_FORMAT)
+        saved = state["provenance"]
+        keys = ("python", "device", "torch", "torchvision", "cuda_runtime", "gpu", "gpu_count")
+        if (any(observed_environment.get(key) != saved["environment"].get(key) for key in keys)
+                or saved["precision"] != provenance["precision"] or saved["git_commit"] != provenance["git_commit"]
+                or saved["initialization_sha256"] != fingerprint):
+            raise ValueError("Resume requires the same code, environment and initialization")
+        if state.get("schedule_identity") != sched_identity or state.get("budget") != budget:
+            raise ValueError("Resume requires the same adaptive schedule and exposure budget")
+        saved_sched = state["scheduler"]
+        if (saved_sched.get("policy") != batch_schedule["policy"]
+                or saved_sched.get("version") != batch_schedule["version"]
+                or saved_sched.get("completed_epochs") != state["epoch"]
+                or saved_sched.get("cumulative_updates") != state["global_step"]):
+            raise ValueError("Checkpoint scheduler state disagrees with recorded epoch or optimizer updates")
+        model.load_state_dict(state["model"], strict=True)
+        optimizer.load_state_dict(state["optimizer"])
+        scaler.load_state_dict(state["scaler"])
+        restore_rng(state["rng"], sampler, device)
+        sched_state = saved_sched
+        completed = state["epoch"]
+        cumulative_updates = state["global_step"]
+        cumulative_exposures = state["sample_exposures_total"]
+        best_record = state["best_checkpoint"]
+        best_metric = state["best_metric"]
+        del state
+
+    report({"budget": budget, "schedule_identity": sched_identity, "provenance": provenance})
+    for epoch in range(completed, options["epochs"]):
+        epoch_spec = adaptive_plan["epochs"][epoch]
+        effective = epoch_spec["effective_batch_size"]
+        expected_updates = epoch_spec["planned_updates"]
+        expected_exposures = epoch_spec["planned_exposures"]
+        train.epoch = epoch
+        epoch_runtime = {
+            **runtime,
+            "micro_batch_size": epoch_spec["physical_batch_size"],
+            "accumulation": epoch_spec["accumulation"],
+        }
+        plan = (list(update_groups(train.batch_sampler(epoch_spec["physical_batch_size"]), effective)) if dynamic
+                else epoch_groups(train, epoch_runtime, epoch, sampler))
+        physical_batches, group_sizes = _validate_epoch_plan(
+            plan, train, expected_updates, expected_exposures, dynamic=dynamic
+        )
+        batches = iter(loader(train, [batch for group in plan for batch in group], epoch_runtime, device))
+
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
+            torch.cuda.synchronize(device)
+        epoch_started = time.perf_counter()
+        train_started = epoch_started
+        model.train()
+        loss = 0.0
+        exposures_before = 0
+        epoch_overflow_retries = 0
+        grad_norms = []
+        max_retained_group_bytes = 0
+        ref_step_start = ref_lr_start = actual_lr_start = None
+        ref_step_end = ref_lr_end = actual_lr_end = None
+
+        for group_index, group in enumerate(plan):
+            ref_step, ref_lr, actual_lr = adaptive_lr_values(
+                epoch_spec, ref_schedule, exposures_before, learning_rate_multiplier
+            )
+            for param_group in optimizer.param_groups:
+                param_group["lr"] = actual_lr
+            group_batches = [next(batches) for _ in group]
+            retained = _group_tensor_bytes(group_batches)
+            if retained > max_retained_group_bytes:
+                max_retained_group_bytes = retained
+            update_stats = {}
+            value, count = optimizer_update(
+                model, group_batches, optimizer, scaler, device, "finetune", dtype, 0, epoch,
+                restore_buffers_on_overflow=True, batch_context=tail_batchnorm if dynamic else None,
+                loss_denominator=effective if dynamic else None, stats_out=update_stats,
+            )
+            del group_batches
+            exposures_before += count
+            cumulative_updates += 1
+            loss += value * count
+            epoch_overflow_retries += update_stats["overflow_retries"]
+            if update_stats["grad_norm"] is not None:
+                grad_norms.append(update_stats["grad_norm"])
+            if group_index == 0:
+                ref_step_start, ref_lr_start, actual_lr_start = ref_step, ref_lr, actual_lr
+            ref_step_end, ref_lr_end, actual_lr_end = ref_step, ref_lr, actual_lr
+
+        if exposures_before != expected_exposures or cumulative_updates != epoch_spec["cumulative_updates_end"]:
+            raise ValueError("Completed epoch exposures or optimizer updates disagree with the adaptive plan")
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        train_seconds = time.perf_counter() - train_started
+
+        sched_state = advance_scheduler_state(
+            sched_state, epoch_spec, adaptive_plan, ref_schedule, learning_rate_multiplier,
+            last_ref_step=ref_step_end, last_ref_lr=ref_lr_end, last_actual_lr=actual_lr_end,
+            cumulative_updates=cumulative_updates, epoch_completed=True,
+        )
+        metrics = validate(model, validation, epoch_runtime, device, "finetune", dtype)
+        epoch_seconds = time.perf_counter() - epoch_started
+        peak_gpu_bytes = torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
+        host_memory = _host_memory_snapshot()
+        cumulative_exposures += exposures_before
+
+        if best_metric is None or metrics["validation_top1"] > best_metric:
+            best_metric = metrics["validation_top1"]
+            best_record = save_checkpoint(
+                root / "best", base, cumulative_updates, best_record,
+                checkpoint_format=ADAPTIVE_CHECKPOINT_FORMAT, model=model.state_dict(),
+                epoch=epoch + 1, provenance=provenance, schedule_identity=sched_identity,
+            )
+
+        partial_group_sizes = [size for size in group_sizes if size < effective]
+        momentum_buffers = sum(1 for st in optimizer.state.values() if "momentum_buffer" in st)
+        metrics.update(
+            train_loss=loss / exposures_before,
+            train_loss_weighting="sample_weighted",
+            physical_batch_counts=dict(physical_batches),
+            physical_batch_size=epoch_spec["physical_batch_size"],
+            accumulation=epoch_spec["accumulation"],
+            effective_batch_size=effective,
+            loss_denominator=effective if dynamic else None,
+            phase_index=epoch_spec["phase_index"],
+            phase_epoch_range=[epoch_spec["start_epoch"], epoch_spec["end_epoch"]],
+            is_batch_size_transition=epoch_spec["is_batch_size_transition"],
+            planned_optimizer_updates=expected_updates,
+            actual_optimizer_updates=len(plan),
+            cumulative_optimizer_updates=cumulative_updates,
+            planned_epoch_exposures=expected_exposures,
+            actual_epoch_exposures=exposures_before,
+            sample_exposures=cumulative_exposures,
+            final_group_size=group_sizes[-1],
+            partial_group_sizes=partial_group_sizes,
+            mean_group_size=exposures_before / len(plan),
+            reference_step_start=ref_step_start,
+            reference_step_end=ref_step_end,
+            reference_lr_start=ref_lr_start,
+            reference_lr_end=ref_lr_end,
+            actual_lr_start=actual_lr_start,
+            actual_lr_end=actual_lr_end,
+            amp_overflow_retries=epoch_overflow_retries,
+            grad_norm_stats=_summarize_grad_norms(grad_norms),
+            optimizer_state_preserved=True,
+            momentum_buffer_count=momentum_buffers,
+            train_seconds=train_seconds,
+            epoch_seconds=epoch_seconds,
+            images_per_second=(exposures_before / train_seconds) if train_seconds > 0 else None,
+            peak_gpu_allocated_bytes=peak_gpu_bytes,
+            max_retained_group_bytes=max_retained_group_bytes,
+            **host_memory,
+        )
+        if dynamic:
+            metrics["singleton_running_statistics_batches"] = physical_batches[1]
+
+        next_phase = (_phase_metadata(adaptive_plan["epochs"][epoch + 1])
+                      if epoch + 1 < options["epochs"] else None)
+        record = save_checkpoint(
+            root, base, cumulative_updates, record,
+            checkpoint_format=ADAPTIVE_CHECKPOINT_FORMAT,
+            model=model.state_dict(),
+            optimizer=optimizer.state_dict(),
+            scheduler=sched_state,
+            scaler=scaler.state_dict(),
+            rng=capture_rng(device, sampler),
+            epoch=epoch + 1,
+            global_step=cumulative_updates,
+            cumulative_optimizer_updates=cumulative_updates,
+            schedule_identity=sched_identity,
+            accumulation_phase=_phase_metadata(epoch_spec),
+            next_accumulation_phase=next_phase,
+            target_effective_batch_size=effective,
+            current_lr=actual_lr_end,
+            reference_lr=ref_lr_end,
+            reference_step=ref_step_end,
+            sample_exposures_total=cumulative_exposures,
+            best_metric=best_metric,
+            best_checkpoint=best_record,
+            metrics=metrics,
+            budget=budget,
+            provenance=provenance,
+        )
+        report({"epoch": epoch + 1, "global_step": cumulative_updates, **metrics,
+                "checkpoint_sha256": record["sha256"]})
+    return record
+
+
 def fit(train, validation, root, base, device, *, resume=False, report=print):
     cfg = base["recipe"]
     runtime, options = cfg["runtime"], cfg["training"]
@@ -68,6 +405,14 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
     model.to(device)
     dtype = amp_precision(device, runtime["precision"])
     scaler = torch.amp.GradScaler(device.type, enabled=dtype == torch.float16)
+    sampler = torch.Generator()
+    observed_environment = environment(device)
+    if "batch_schedule" in cfg:
+        return _fit_adaptive(
+            train, validation, root, base, device, model, fingerprint, dtype, scaler,
+            sampler, observed_environment, resume=resume, report=report,
+        )
+
     effective = runtime["micro_batch_size"] * runtime["accumulation"]
     dynamic = "dynamic" in cfg
     updates, dropped = divmod(len(train), effective)
@@ -83,8 +428,6 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
     schedule = {"steps": updates * options["epochs"], "warmup_steps": updates * options["warmup_epochs"],
                 "min_lr": 0.0, "lr": lr}
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: learning_rate_multiplier(step, schedule))
-    sampler = torch.Generator()
-    observed_environment = environment(device)
     provenance = {
         "git_commit": git_head(), "environment": observed_environment, "initialization_sha256": fingerprint,
         "master_seed": cfg["seed"], "seed_run": base["seed_run"],
@@ -152,12 +495,13 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
 
 
 def load_best(root, base, device):
-    final, _ = read_checkpoint(root, base, checkpoint_format=CHECKPOINT_FORMAT)
+    fmt = checkpoint_format_for(base["recipe"])
+    final, _ = read_checkpoint(root, base, checkpoint_format=fmt)
     if final["epoch"] != base["recipe"]["training"]["epochs"]:
         raise ValueError("Complete the configured training budget before using its best checkpoint")
     best_record = final["best_checkpoint"]
     del final
-    state, record = read_checkpoint(root / "best", base, checkpoint_format=CHECKPOINT_FORMAT, record=best_record)
+    state, record = read_checkpoint(root / "best", base, checkpoint_format=fmt, record=best_record)
     model = build_resnet50(len(base["class_to_index"]))
     model.load_state_dict(state["model"], strict=True)
     return model.to(device).eval(), {**record, "epoch": state["epoch"], "provenance": state["provenance"]}

@@ -20,11 +20,12 @@ from standard_vit.production import add_training_evidence, authorize_training, b
 from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
 from standard_vit.semantic import add_probe_arguments, study_diagnostics
 
-from .buckets import load_bank
+from .buckets import load_bank, validate_bank_training_budget
 from .config import DEFAULT, DYNAMIC_PROFILES, EVALUATIONS, PROFILES, load_config
 from .data import DynamicDataset, read_geometry
 from .evaluate import evaluate
-from .trainer import fit, load_best
+from .schedule import transition_epochs
+from .trainer import checkpoint_format_for, fit, load_best
 
 
 def main(argv=None):
@@ -62,9 +63,21 @@ def main(argv=None):
     args = parser.parse_args(argv)
     config = load_config(args.config)
     if args.action == "validate-config":
-        report({"model": config["model"], "variant": config["variant"],
-                "profiles": DYNAMIC_PROFILES if "dynamic" in config else PROFILES,
-                "repeats": config["repeats"], "config_sha256": json_digest(config)})
+        summary = {"model": config["model"], "variant": config["variant"],
+                   "profiles": DYNAMIC_PROFILES if "dynamic" in config else PROFILES,
+                   "repeats": config["repeats"], "config_sha256": json_digest(config)}
+        if "batch_schedule" in config:
+            sched = config["batch_schedule"]
+            summary.update(
+                recipe_kind="adaptive",
+                checkpoint_format=checkpoint_format_for(config),
+                batch_schedule_policy=sched["policy"],
+                batch_schedule_version=sched["version"],
+                lr_scaling_policy=sched["lr_scaling_policy"],
+                max_effective_batch_size=sched["max_effective_batch_size"],
+                transition_epochs=transition_epochs(sched),
+            )
+        report(summary)
         return
     if not 1 <= args.repeat <= config["repeats"]:
         parser.error("--repeat must select one of the configured paired seeds")
@@ -117,10 +130,8 @@ def main(argv=None):
         atlas = None
         if dynamic:
             bank = load_bank(args.bucket_bank, config["dynamic"]["bucket_bank_sha256"], data)
-            runtime = config["runtime"]
-            if args.action == "train" and (bank.get("selection", {}).get("batch_size") != runtime["micro_batch_size"]
-                    or bank["selection"].get("accumulation") != runtime["accumulation"]):
-                raise ValueError("Training budget differs from the frozen bucket selection")
+            if args.action == "train":
+                validate_bank_training_budget(bank, config)
             geometry = read_geometry(manifest, samples)
             if args.noise_atlas:
                 wnids = load_canonical_wnids(manifest.parent / "class_mapping.json")

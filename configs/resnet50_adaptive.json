@@ -1,0 +1,66 @@
+{
+  "seed": 42,
+  "model": "resnet50",
+  "variant": "v1_5",
+  "repeats": 3,
+  "input": {
+    "buckets": [[224, 224]],
+    "resampling": "bicubic",
+    "flip_probability": 0.5,
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225]
+  },
+  "runtime": {
+    "micro_batch_size": 32,
+    "accumulation": 8,
+    "workers": 0,
+    "precision": "auto",
+    "pin_memory": true
+  },
+  "training": {
+    "epochs": 90,
+    "warmup_epochs": 5,
+    "reference_lr": 0.1,
+    "reference_batch_size": 256,
+    "scale_lr": false,
+    "momentum": 0.9,
+    "weight_decay": 0.0001
+  },
+  "batch_schedule": {
+    "policy": "adaptive_progressive_cosine_v1",
+    "version": 1,
+    "reference_batch_size": 256,
+    "max_effective_batch_size": 1024,
+    "lr_scaling_policy": "linear_noise_scale_v1",
+    "phases": [
+      {
+        "start_epoch": 1,
+        "end_epoch": 5,
+        "physical_batch_size": 32,
+        "accumulation": 8,
+        "effective_batch_size": 256
+      },
+      {
+        "start_epoch": 6,
+        "end_epoch": 48,
+        "physical_batch_size": 32,
+        "accumulation": 8,
+        "effective_batch_size": 256
+      },
+      {
+        "start_epoch": 49,
+        "end_epoch": 62,
+        "physical_batch_size": 32,
+        "accumulation": 16,
+        "effective_batch_size": 512
+      },
+      {
+        "start_epoch": 63,
+        "end_epoch": 90,
+        "physical_batch_size": 32,
+        "accumulation": 32,
+        "effective_batch_size": 1024
+      }
+    ]
+  }
+}
