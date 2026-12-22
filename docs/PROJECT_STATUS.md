@@ -1,5 +1,21 @@
 # Project status
 
+## Production foreground extraction passed one-quarter completion (2026-12-22)
+
+- **Last updated** 2026-12-22 11:20 UTC.
+- **Current research phase** Live `foreground_extraction` for `run_prod_c992530a1e9c`.
+- **Approved tasks** Continue supervised construction on D: and publish sanitized measured aggregates following full production verification and descriptive geometry.
+- **Completed implementation** Independently verified that the original C0 + D_adapt writer has processed more than one-quarter of the expected eligible boxes, with continued durable checkpoint growth.
+- **Files created or modified** `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Ordered Git/startup checks, production progress and log reads, scheduled-task/process/lock/disk checks, read-only SQLite signature and aggregate instance/source/error counts, documentation diff and Git synchronization checks.
+- **Actual measured results** At 11:20:33 UTC the original production signature was confirmed with 182,812 committed instance records across 143,875 source IDs (27.18% of 672,578 expected eligible boxes), zero SQLite error rows and empty builder stderr. The preceding rolling rate was 4.1918 instances/s, approximately 32.46 hours of remaining extraction at that rate. D: free 742,823,424,000 B; the supervisor and writer remain running with writer lock held and no new retries or stalls.
+- **Software verification status** Existing readiness evidence retained. Live aggregate checkpoint confirmed independently; final source/instance dispositions, native pixel/mask verification and descriptive geometry remain pending.
+- **Known errors and limitations** Existing telemetry defects remain in [BUG_TRACKER.md](BUG_TRACKER.md). Intermediate counts refer to processed instance records; final accepted cohort size remains unverified. The extraction ETA is provisional and excludes post-build verification and geometry.
+- **Pending implementation tasks** Monitor the same writer through completion, then verify matching receipts and publish actual aggregate dispositions and geometry. Follow the separately documented [storage migration plan](storage/SSD_MIGRATION_AUDIT.md) after production verification under its authorized scope.
+- **Research decisions requiring approval** None for ongoing construction. Downstream experimental approvals remain pending.
+- **Paths to supporting files** `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `logs/build_supervisor_20261221-152603.out.log`, `logs/build_supervisor_20261221-152603.err.log`, scheduler `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Previous validation checkpoint `6723ff5b02f09d0ac86c596cfb797c3647014282`; storage audit `e3ae0f8b7650fa5b186a9ed83c847b3d4fe45013`; production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This documentation checkpoint is identified by its history entry.
+
 ## NVMe storage audit completed; post-extraction migration planned (2026-12-22)
 
 - **Last updated** 2026-12-22 06:59 UTC.
