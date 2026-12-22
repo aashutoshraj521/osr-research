@@ -10,6 +10,7 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
+from optimization import warmup_cosine_lr_multiplier
 from .repro import atomic_write, capture_rng, digest, exclusive_writer, restore_rng, seed, write_json
 
 
@@ -22,10 +23,13 @@ def optimizer_and_scheduler(model, recipe, total_updates):
     floor = recipe["min_lr"] / recipe["lr"]
 
     def multiplier(update):
-        if update < warmup:
-            return (update + 1) / warmup
-        progress = min(1.0, (update - warmup) / max(1, total_updates - warmup - 1))
-        return floor + (1 - floor) * (1 + math.cos(math.pi * progress)) / 2
+        return warmup_cosine_lr_multiplier(
+            update,
+            total_updates,
+            warmup_updates=warmup,
+            min_lr_ratio=floor,
+            endpoint_mode="inclusive_minus_one",
+        )
 
     return optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, multiplier)
 
@@ -45,13 +49,14 @@ def precision(device, value):
     raise ValueError(f"{value} is unavailable on {device}")
 
 
-def train_epoch(model, batches, optimizer, scheduler, recipe, device, dtype, scaler):
+def train_epoch(model, batches, optimizer, scheduler, recipe, device, dtype, scaler, *, batch_scheduler=None):
     model.train()
     optimizer.zero_grad(set_to_none=True)
-    pending = seen = correct = updates = 0
+    pending = pending_steps = seen = correct = updates = 0
     loss_sum = 0.0
     started = time.perf_counter()
     used_lrs = []
+    effective_batches = []
     for step, batch in enumerate(batches, 1):
         labels = batch["label"].to(device, non_blocking=recipe["pin_memory"])
         images = batch["image"].to(device, non_blocking=recipe["pin_memory"])
@@ -67,10 +72,12 @@ def train_epoch(model, batches, optimizer, scheduler, recipe, device, dtype, sca
             raise FloatingPointError("Nonfinite training loss")
         (loss if scaler is None else scaler.scale(loss)).backward()
         pending += len(labels)
+        pending_steps += 1
         seen += len(labels)
         correct += int((logits.detach().argmax(1) == labels).sum())
         loss_sum += loss.item()
-        if step % recipe["accumulation"] and step != len(batches):
+        target_accum = batch_scheduler.current_phase()["accumulation"] if batch_scheduler is not None else recipe["accumulation"]
+        if pending_steps < target_accum and step != len(batches):
             continue
         if scaler is not None:
             scaler.unscale_(optimizer)
@@ -81,7 +88,13 @@ def train_epoch(model, batches, optimizer, scheduler, recipe, device, dtype, sca
             param.grad.div_(pending)
         norm = torch.nn.utils.clip_grad_norm_(
             parameters, recipe["gradient_clip"] or float("inf"), error_if_nonfinite=True)
-        used_lrs.append(optimizer.param_groups[0]["lr"])
+        if batch_scheduler is not None:
+            lr_info = batch_scheduler.apply_current_lr()
+            used_lrs.append(lr_info["applied_lr"])
+            effective_batches.append(lr_info["effective_batch_size"])
+        else:
+            used_lrs.append(optimizer.param_groups[0]["lr"])
+            effective_batches.append(pending)
         if scaler is None:
             optimizer.step()
         else:
@@ -89,18 +102,27 @@ def train_epoch(model, batches, optimizer, scheduler, recipe, device, dtype, sca
             scaler.step(optimizer)
             scaler.update()
             if scaler.get_scale() < scale:
+                if batch_scheduler is not None:
+                    batch_scheduler.step(pending, succeeded=False)
                 raise FloatingPointError("AMP overflow interrupted the optimizer update")
         optimizer.zero_grad(set_to_none=True)
-        scheduler.step()
+        if batch_scheduler is not None:
+            batch_scheduler.step(pending, succeeded=True)
+        else:
+            scheduler.step()
         updates += 1
-        pending = 0
+        pending = pending_steps = 0
     if not seen:
         raise ValueError("The known training cohort is empty")
     seconds = time.perf_counter() - started
-    return {"loss": loss_sum / seen, "training_top1": correct / seen, "samples": seen,
-            "updates": updates, "train_seconds": seconds, "images_per_second": seen / seconds,
-            "updates_per_second": updates / seconds, "first_lr": used_lrs[0], "last_lr": used_lrs[-1],
-            "last_gradient_l2": float(norm)}
+    metrics = {"loss": loss_sum / seen, "training_top1": correct / seen, "samples": seen,
+               "updates": updates, "train_seconds": seconds, "images_per_second": seen / seconds,
+               "updates_per_second": updates / seconds, "first_lr": used_lrs[0], "last_lr": used_lrs[-1],
+               "last_gradient_l2": float(norm)}
+    if batch_scheduler is not None:
+        metrics["effective_batch_sizes"] = sorted(set(effective_batches))
+        metrics["progressive_phase_index"] = batch_scheduler.current_phase_index
+    return metrics
 
 
 @torch.inference_mode()

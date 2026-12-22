@@ -13,7 +13,7 @@ Hold constant across both conditions: backbone and projection architecture, scra
 
 ### Legacy cross-entropy ViT reference · 2026-12-10
 
-The earlier fully trainable cross-entropy profiles `VIT-E01` (original RGB) and `VIT-E02` (matched foreground) remain preserved as legacy reference implementations without modification. No additional cross-entropy ViT experiments are authorized by the SupCon approval. The five-condition design below remains specific to ResNet-50; Hiera, DINOv3, ConvNeXt V2, and SigLIP 2 training procedures are unchanged.
+The earlier fully trainable cross-entropy profiles `VIT-E01` (original RGB) and `VIT-E02` (matched foreground) remain preserved as legacy reference implementations without modification. No additional cross-entropy ViT experiments are authorized by the SupCon approval. The five-condition design below remains specific to ResNet-50; DINOv3, ConvNeXt V2, and SigLIP 2 training procedures are unchanged (Hiera-Base sparse MAE is documented directly below).
 
 ## Active primary Hiera comparison · 2026-12-21 (Two-stage sparse MAE)
 
@@ -24,7 +24,7 @@ On `2026-12-21`, the researcher approved replacing supervised-from-scratch Hiera
 | `HIERA-MAE-ORIGINAL` | `ImageNet-BBox` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`, padding-aware standard MSE) + end-to-end CE fine-tuning |
 | `HIERA-MAE-FOREGROUND` | `ImageNet-Instance-Foreground` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`, padding-aware standard MSE) + end-to-end CE fine-tuning |
 
-Legacy supervised profiles `HIERA-ORIGINAL` and `HIERA-FOREGROUND` remain preserved as inactive historical references. Hold constant across both conditions: architecture, initial Stage 1 encoder/decoder state, matched sample identities/exposures, known/unknown partitions, letterbox/augmentation policy, random mask draws, reconstruction objective, optimizer/scheduler, Stage 1/2 optimization budgets, and 4-cell evaluation + `S01`–`S08` calibration protocol. See [`docs/models/HIERA_MAE.md`](models/HIERA_MAE.md) and [`IMPLEMENTATION_RECORD.md §16`](IMPLEMENTATION_RECORD.md#16--hiera-base-two-stage-sparse-masked-autoencoder-mae). *(Note: parallel ViT-B/16 two-stage SupCon revision resides on branch `feat/vit-supcon` and is unaffected here.)*
+Legacy supervised profiles `HIERA-ORIGINAL` and `HIERA-FOREGROUND` remain preserved as inactive historical references. Hold constant across both conditions: architecture, initial Stage 1 encoder/decoder state, matched sample identities/exposures, known/unknown partitions, letterbox/augmentation policy, random mask draws, reconstruction objective, optimizer/scheduler, Stage 1/2 optimization budgets, and 4-cell evaluation + `S01`–`S08` calibration protocol. See [`docs/models/HIERA_MAE.md`](models/HIERA_MAE.md) and [`IMPLEMENTATION_RECORD.md §16`](IMPLEMENTATION_RECORD.md#16--hiera-base-two-stage-sparse-masked-autoencoder-mae). *(Integrated alongside ViT-B/16 two-stage SupCon `§12.1`.)*
 
 ## Architecture 06 pretrained comparison · 2026-12-11
 
@@ -123,3 +123,32 @@ Keep the source ID and SHA-256, active instance ID, WNID, partition, source dime
 ## 7. Production gates
 
 Finalize the native foreground build and verify its manifests. Obtain an approved known/unknown split and cohort before fitting the shared ResNet-50 bucket bank on known training data. Freeze the selected bank and generate all 1,000 versioned noise PNGs from its maximum height and width. Approve the resource budget and stage receipt before training. Other architecture recipes retain their own approval scope. The dog-breed XML exclusions remain under the recorded label policy.
+
+## 8. Faster-convergence optimization pilot protocol (guarded — pending verified dataset)
+
+To calibrate convergence speed across all six architectures without compromising controlled background-removal comparisons, [`configs/optimization_policies.json`](../configs/optimization_policies.json) and [`src/optimization/pilot.py`](../src/optimization/pilot.py) define **proposed pilot settings** (not empirically verified production-optimal hyperparameters). Execute pilots **only after** `C0 + D_adapt` dataset extraction and full verification complete and researcher launch approval is granted.
+
+### Candidate pilot settings (implemented in `configs/recipes/*_pilot.json` / preserved configs)
+
+| Model / stage | Ref. batch size | Peak LR (pilot) | Weight decay | Optimizer / betas or momentum | Warmup | Min LR | Progressive batch status |
+| --- | ---: | ---: | --- | --- | --- | --- | --- |
+| ViT supervised | 128 | `2.5e-4` | `0.05` | AdamW `(0.9, 0.999)` | ~5% | `1%` of peak (`2.5e-6`) | Experimental optional (`adamw_progressive_sqrt_v1`) |
+| ViT SupCon stage 1 | 128 (phys `8×4=32`, `64×64` sim) | `2.5e-4` | `0.05` | AdamW `(0.9, 0.999)` | ~10% | `1%` of peak (`2.5e-6`) | Optional accum-only (never expands sim matrix) |
+| ViT SupCon linear probe | 128 | `1e-3` | `0` | AdamW `(0.9, 0.999)` | ~5% | `1%` of peak (`1e-5`) | Experimental optional (`adamw_progressive_sqrt_v1`) |
+| Hiera supervised | 128 | `2.5e-4` | `0.05` | AdamW `(0.9, 0.999)` | ~5% | `1%` of peak (`2.5e-6`) | Experimental optional (`adamw_progressive_sqrt_v1`) |
+| Hiera MAE | 128 | `7.5e-5` | `0.05` | AdamW `(0.9, 0.95)` | ~5% | `1%` of peak (`7.5e-7`) | Experimental optional (`adamw_progressive_sqrt_v1`) |
+| Hiera fine-tuning | 128 | `2.5e-4` | `0.05` | AdamW `(0.9, 0.999)` | ~5% | `1%` of peak (`2.5e-6`) | Experimental optional (`adamw_progressive_sqrt_v1`) |
+| DINOv3 SSL and Gram | 32 | `1.77e-4` actual scaled (`0.001×sqrt(32/1024)`) | Scheduled `0.04 → 0.4` | AdamW `(0.9, 0.999)` | Existing `100/1000` | Existing `1e-6` | **Disabled** (pending EMA/temp/WD/freeze review) |
+| DINOv3 linear probe | 16 | `1e-3` | `0` | AdamW `(0.9, 0.999)` | Existing `CosineAnnealingLR` | Existing `0` | Disabled (legacy preserved) |
+| ConvNeXt V2 FCMAE | 128 | `7.5e-5` | `0.05` | AdamW `(0.9, 0.95)` | ~5% | `1%` of peak (`7.5e-7`) | Experimental optional (`adamw_progressive_sqrt_v1`) |
+| ConvNeXt V2 fine-tuning | 128 | `2.5e-4` | `0.05` | AdamW `(0.9, 0.999)` | ~5% | `1%` of peak (`2.5e-6`) | Experimental optional (`adamw_progressive_sqrt_v1`) |
+| SigLIP 2 fine-tuning | 32 | `1e-5` | `0.01` | AdamW `(0.9, 0.999)` | Existing `1/10` epochs | Existing `1e-6` | **Fixed-batch recommended initial** |
+| ResNet-50 | 256 | `0.1` | `0.0001` | SGD `momentum=0.9` | Existing `5/90` epochs | Existing `0` | **Authorized `adaptive_progressive_cosine_v1` preserved** |
+
+### Pilot protocol rules
+
+1. **Bounded LR calibration**: For stages requiring LR calibration (`requires_lr_calibration: true`), evaluate `{0.5×, 1.0×, 2.0×}` of the recommended pilot peak LR (`min_lr = 0.01 × peak_lr` for newly introduced recipes).
+2. **Paired controls**: Use identical training subsets, paired seeds (`master_seed: 42`), sample exposures, and `known_validation` procedures across `original` and `foreground`. Select **one shared winning recipe** for both conditions (`verify_shared_condition_parity`).
+3. **Batch-strategy comparison**: Compare fixed-batch vs optional experimental progressive-batch (`60% @ 1×, 20% @ 2×, 20% @ 4×` exposures; LR-only `sqrt` heuristic with bounded transition handling and no beta/eps mutation — **not** theoretically equivalent to Malladi et al., NeurIPS 2022) at matched sample-exposure budgets where supported.
+4. **Required telemetry**: Record wall-clock time, samples/second, successful optimizer updates, training and validation loss, gradient norms, LR trajectory, GPU VRAM, host RAM, known-validation accuracy (or stage-appropriate representation-quality measure), and time to reach a predefined validation target.
+5. **Leakage & interpretation guards**: Never use `unknown_test` (or `known_test`) samples for hyperparameter selection. Never treat lower MAE, FCMAE, SSL, or SupCon loss alone as proof of superior semantic learning. Keep full production OSR evaluation strictly separate from pilot selection.

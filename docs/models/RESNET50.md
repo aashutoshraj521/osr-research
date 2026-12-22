@@ -102,3 +102,7 @@ The model exposes `forward_with_features(images)`, `forward_intermediates(images
 ## Post-training OSR
 
 The global average-pooled vector feeds the TorchVision classifier. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.
+
+## Unified optimization-policy registry note
+
+The authorized ResNet-50 optimization policy (`configs/resnet50_adaptive.json` / `adaptive_progressive_cosine_v1` and preserved fixed `configs/resnet50.json`, `RD-011`) is **unmodified** by the shared `src/optimization/` framework and is indexed read-only in [`configs/optimization_policies.json`](../../configs/optimization_policies.json).

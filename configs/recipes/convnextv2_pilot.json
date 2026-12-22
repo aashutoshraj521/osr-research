@@ -1,0 +1,44 @@
+{
+  "seed": 42,
+  "model": "convnextv2_base",
+  "fcmae": {
+    "mask_ratio": 0.6,
+    "norm_pix_loss": true,
+    "reconstruction_loss": "foreground_weighted",
+    "background_weight": 0.0,
+    "target_normalization": "foreground"
+  },
+  "input": {
+    "buckets": [[224, 224]],
+    "resampling": "bicubic",
+    "flip_probability": 0.5,
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225]
+  },
+  "runtime": {
+    "micro_batch_size": 32,
+    "accumulation": 4,
+    "workers": 4,
+    "precision": "bf16",
+    "pin_memory": true,
+    "checkpoint_every": 100
+  },
+  "pretrain": {
+    "steps": 10000,
+    "lr": 0.000075,
+    "min_lr": 0.00000075,
+    "warmup_steps": 500,
+    "weight_decay": 0.05,
+    "gradient_clip": 1.0,
+    "drop_path": 0.0
+  },
+  "finetune": {
+    "steps": 10000,
+    "lr": 0.00025,
+    "min_lr": 0.0000025,
+    "warmup_steps": 500,
+    "weight_decay": 0.05,
+    "gradient_clip": 1.0,
+    "drop_path": 0.0
+  }
+}

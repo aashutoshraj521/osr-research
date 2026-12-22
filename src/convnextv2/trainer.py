@@ -15,6 +15,7 @@ from torch.nn import functional as F
 
 from dinov3.trainer import environment, precision
 from models import build_convnextv2_base
+from optimization import warmup_cosine_lr_multiplier
 from standard_vit.model import tensor_digest
 from standard_vit.repro import (
     atomic_write, bind_initialization, capture_rng, digest, initialize_rng, restore_rng, seed, write_json,
@@ -195,14 +196,13 @@ def validate(model, dataset, runtime, device, stage, amp_dtype, *, objective=Non
 
 
 def learning_rate_multiplier(step, opts):
-    warmup, steps = opts["warmup_steps"], opts["steps"]
-    if step < warmup:
-        return (step + 1) / warmup
-    if steps - warmup == 1:
-        return 1.0
-    ratio = opts["min_lr"] / opts["lr"]
-    phase = min(step - warmup, steps - warmup - 1) / (steps - warmup - 1)
-    return ratio + (1 - ratio) * (1 + math.cos(math.pi * phase)) / 2
+    return warmup_cosine_lr_multiplier(
+        step,
+        opts["steps"],
+        warmup_updates=opts["warmup_steps"],
+        min_lr_ratio=opts["min_lr"] / opts["lr"],
+        endpoint_mode="inclusive_minus_one",
+    )
 
 
 def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype, clip, epoch,

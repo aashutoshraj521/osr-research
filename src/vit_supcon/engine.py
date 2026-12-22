@@ -142,6 +142,8 @@ def train_stage1_epoch(
     device: torch.device,
     dtype,
     scaler,
+    *,
+    batch_scheduler=None,
 ) -> dict:
     """Run one Stage 1 SupCon epoch (encoder + projection head only; NO CE loss)."""
     s1 = recipe["stage1"]
@@ -153,6 +155,7 @@ def train_stage1_epoch(
     optimizer.zero_grad(set_to_none=True)
 
     pending_exposures = 0
+    pending_steps = 0
     total_exposures = 0
     total_views = 0
     updates = 0
@@ -163,6 +166,7 @@ def train_stage1_epoch(
     min_pos_cos = float("inf")
     max_neg_cos = float("-inf")
     batch_sizes: list[int] = []
+    effective_opt_batches: list[int] = []
     used_lrs: list[float] = []
     last_norm = 0.0
     started = time.perf_counter()
@@ -197,6 +201,7 @@ def train_stage1_epoch(
         (weighted_loss if scaler is None else scaler.scale(weighted_loss)).backward()
 
         pending_exposures += bsz
+        pending_steps += 1
         total_exposures += bsz
         total_views += 2 * bsz
         batch_sizes.append(bsz)
@@ -208,7 +213,8 @@ def train_stage1_epoch(
             neg_cos_count += bsz
             max_neg_cos = max(max_neg_cos, float(diag["max_negative_cosine"]))
 
-        if step % accumulation and step != total_batches:
+        target_accum = batch_scheduler.current_phase()["accumulation"] if batch_scheduler is not None else accumulation
+        if pending_steps < target_accum and step != total_batches:
             continue
 
         if scaler is not None:
@@ -226,7 +232,13 @@ def train_stage1_epoch(
             error_if_nonfinite=True,
         )
         last_norm = float(norm)
-        used_lrs.append(float(optimizer.param_groups[0]["lr"]))
+        if batch_scheduler is not None:
+            lr_info = batch_scheduler.apply_current_lr()
+            used_lrs.append(float(lr_info["applied_lr"]))
+            effective_opt_batches.append(int(lr_info["effective_batch_size"]))
+        else:
+            used_lrs.append(float(optimizer.param_groups[0]["lr"]))
+            effective_opt_batches.append(pending_exposures)
         if scaler is None:
             optimizer.step()
         else:
@@ -234,24 +246,33 @@ def train_stage1_epoch(
             scaler.step(optimizer)
             scaler.update()
             if scaler.get_scale() < scale:
+                if batch_scheduler is not None:
+                    batch_scheduler.step(pending_exposures, succeeded=False)
                 raise FloatingPointError("AMP overflow interrupted Stage 1 optimizer update")
         optimizer.zero_grad(set_to_none=True)
-        scheduler.step()
+        if batch_scheduler is not None:
+            batch_scheduler.step(pending_exposures, succeeded=True)
+        else:
+            scheduler.step()
         updates += 1
         pending_exposures = 0
+        pending_steps = 0
 
     seconds = time.perf_counter() - started
     mean_batch = float(sum(batch_sizes) / len(batch_sizes))
+    max_phys = max(batch_sizes)
     return {
         "loss": weighted_loss_sum / total_exposures,
         "temperature": temperature,
         "samples": total_exposures,
         "views": total_views,
+        "num_augmented_views_per_sample": 2,
         "updates": updates,
-        "physical_contrastive_batch_size": max(batch_sizes),
+        "physical_contrastive_batch_size": max_phys,
         "mean_physical_contrastive_batch_size": mean_batch,
-        "physical_contrastive_views": 2 * max(batch_sizes),
-        "effective_optimizer_batch_size": max(batch_sizes) * accumulation,
+        "physical_contrastive_views": 2 * max_phys,
+        "contrastive_similarity_matrix_shape": f"{2 * max_phys}x{2 * max_phys}",
+        "effective_optimizer_batch_size": max(effective_opt_batches),
         "accumulation": accumulation,
         "accumulation_expands_similarity_matrix": False,
         "mean_positive_cosine": pos_cos_weighted / total_exposures,
@@ -358,6 +379,8 @@ def train_stage2_epoch(
     dtype,
     scaler,
     expected_encoder_sha: str,
+    *,
+    batch_scheduler=None,
 ) -> dict:
     """Train only the Linear(768, K) classification head with encoder frozen in eval mode."""
     s2 = recipe["stage2"]
@@ -370,7 +393,7 @@ def train_stage2_epoch(
     optimizer.zero_grad(set_to_none=True)
 
     head_params = list(probe.head.parameters())
-    pending = seen = correct = updates = 0
+    pending = pending_steps = seen = correct = updates = 0
     loss_sum = 0.0
     used_lrs: list[float] = []
     last_norm = 0.0
@@ -401,11 +424,13 @@ def train_stage2_epoch(
             raise FloatingPointError("Nonfinite Stage 2 linear-probe loss")
         (loss if scaler is None else scaler.scale(loss)).backward()
         pending += len(labels)
+        pending_steps += 1
         seen += len(labels)
         correct += int((logits.detach().argmax(1) == labels).sum())
         loss_sum += float(loss.item())
 
-        if step % accumulation and step != total_batches:
+        target_accum = batch_scheduler.current_phase()["accumulation"] if batch_scheduler is not None else accumulation
+        if pending_steps < target_accum and step != total_batches:
             continue
         if scaler is not None:
             scaler.unscale_(optimizer)
@@ -420,7 +445,11 @@ def train_stage2_epoch(
             error_if_nonfinite=True,
         )
         last_norm = float(norm)
-        used_lrs.append(float(optimizer.param_groups[0]["lr"]))
+        if batch_scheduler is not None:
+            lr_info = batch_scheduler.apply_current_lr()
+            used_lrs.append(float(lr_info["applied_lr"]))
+        else:
+            used_lrs.append(float(optimizer.param_groups[0]["lr"]))
         if scaler is None:
             optimizer.step()
         else:
@@ -428,11 +457,17 @@ def train_stage2_epoch(
             scaler.step(optimizer)
             scaler.update()
             if scaler.get_scale() < scale:
+                if batch_scheduler is not None:
+                    batch_scheduler.step(pending, succeeded=False)
                 raise FloatingPointError("AMP overflow interrupted Stage 2 optimizer update")
         optimizer.zero_grad(set_to_none=True)
-        scheduler.step()
+        if batch_scheduler is not None:
+            batch_scheduler.step(pending, succeeded=True)
+        else:
+            scheduler.step()
         updates += 1
         pending = 0
+        pending_steps = 0
 
     verify_encoder_frozen(probe, expected_encoder_sha)
     seconds = time.perf_counter() - started

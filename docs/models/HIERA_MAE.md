@@ -78,8 +78,12 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 & $py -B scripts/hiera_mae.py summarize --evaluations $results --trials 0 1 2 --output "$results/summary.json"
 ```
 
-## 5. Deferred Verification and Pending Approvals
+## 5. Proposed Pilot Optimization Policy, Deferred Verification & Pending Approvals
 
+- **Pilot candidate recipe (unverified — [`configs/recipes/hiera_mae_pilot.json`](../../configs/recipes/hiera_mae_pilot.json), registry [`configs/optimization_policies.json`](../../configs/optimization_policies.json))**:
+  - **Stage 1 (Sparse MAE)**: Reference effective batch `128`, peak LR `7.5e-5` (bounded sweep `{3.75e-5, 7.5e-5, 1.5e-4}`), `min_lr = 1%` (`7.5e-7`), AdamW betas `(0.9, 0.95)`, WD `0.05`, ~5% linear warmup. Optional experimental `adamw_progressive_sqrt_v1` (`60/20/20` exposures, fixed `betas`/`eps`, LR-only `sqrt` heuristic — not theoretically equivalent to Malladi et al., NeurIPS 2022) supported via opt-in `batch_scheduler`.
+  - **Stage 2 (End-to-end fine-tuning)**: Reference effective batch `128`, peak LR `2.5e-4` (bounded sweep `{1.25e-4, 2.5e-4, 5.0e-4}`), `min_lr = 1%` (`2.5e-6`), AdamW betas `(0.9, 0.999)`, WD `0.05`, ~5% linear warmup.
+  - Null template [`configs/hiera_mae_recipe.template.json`](../../configs/hiera_mae_recipe.template.json) remains preserved fail-closed; sparse masking, `q_pool=3`, decoder (`512/8/16`), and padding-aware FP32 objective are unchanged.
 - Full-decoder (`depth=8, dim=512, heads=16`) GPU forward/backward, VRAM profiling, throughput assessment, and real-data runs are deferred until production dataset construction frees the GPU.
 - Final Stage 1/Stage 2 epochs, learning rates, weight decay, warmup, micro-batch size, accumulation, precision, and training authorization remain pending researcher approval.
 - Do not claim exact reproduction of published ImageNet-1K accuracy (`84.5%` in Ryali et al., ICML 2023 uses ImageNet-1K full training, `q_pool=2`, and upstream schedules).

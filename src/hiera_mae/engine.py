@@ -143,6 +143,8 @@ def train_stage1_epoch(
     device: torch.device,
     dtype,
     scaler,
+    *,
+    batch_scheduler=None,
 ) -> dict:
     """Run one sparse Hiera MAE epoch with padding-aware FP32 reconstruction loss."""
     s1 = recipe["stage1"]
@@ -156,6 +158,8 @@ def train_stage1_epoch(
     optimizer.zero_grad(set_to_none=True)
 
     pending_units = 0
+    pending_exposures = 0
+    pending_steps = 0
     total_samples = 0
     total_eligible_units = 0
     total_skipped_empty = 0
@@ -208,6 +212,8 @@ def train_stage1_epoch(
         (weighted if scaler is None else scaler.scale(weighted)).backward()
 
         pending_units += elig
+        pending_exposures += bsz
+        pending_steps += 1
         total_samples += bsz
         total_eligible_units += elig
         total_skipped_empty += int(diag["skipped_empty_padded_units"])
@@ -224,7 +230,8 @@ def train_stage1_epoch(
             fg_frac_cnt += elig
             bg_only_units_total += int(diag["bg_only_masked_units"])
 
-        if step % accumulation and step != total_batches:
+        target_accum = batch_scheduler.current_phase()["accumulation"] if batch_scheduler is not None else accumulation
+        if pending_steps < target_accum and step != total_batches:
             continue
 
         if scaler is not None:
@@ -240,7 +247,11 @@ def train_stage1_epoch(
             error_if_nonfinite=True,
         )
         last_norm = float(norm)
-        used_lrs.append(float(optimizer.param_groups[0]["lr"]))
+        if batch_scheduler is not None:
+            lr_info = batch_scheduler.apply_current_lr()
+            used_lrs.append(float(lr_info["applied_lr"]))
+        else:
+            used_lrs.append(float(optimizer.param_groups[0]["lr"]))
         if scaler is None:
             optimizer.step()
         else:
@@ -248,11 +259,18 @@ def train_stage1_epoch(
             scaler.step(optimizer)
             scaler.update()
             if scaler.get_scale() < scale:
+                if batch_scheduler is not None:
+                    batch_scheduler.step(pending_exposures, succeeded=False)
                 raise FloatingPointError("AMP overflow interrupted Stage 1 MAE update")
         optimizer.zero_grad(set_to_none=True)
-        scheduler.step()
+        if batch_scheduler is not None:
+            batch_scheduler.step(pending_exposures, succeeded=True)
+        else:
+            scheduler.step()
         updates += 1
         pending_units = 0
+        pending_exposures = 0
+        pending_steps = 0
 
     seconds = time.perf_counter() - started
     return {
@@ -348,6 +366,8 @@ def train_stage2_epoch(
     device: torch.device,
     dtype,
     scaler,
+    *,
+    batch_scheduler=None,
 ) -> dict:
     """End-to-end supervised fine-tuning of ALL Hiera stages + classification head."""
     s2 = recipe["stage2"]
@@ -359,7 +379,7 @@ def train_stage2_epoch(
     optimizer.zero_grad(set_to_none=True)
 
     all_params = list(classifier.parameters())
-    pending = seen = correct = updates = 0
+    pending = pending_steps = seen = correct = updates = 0
     loss_sum = 0.0
     used_lrs: list[float] = []
     last_norm = 0.0
@@ -388,11 +408,13 @@ def train_stage2_epoch(
             raise FloatingPointError("Nonfinite Stage 2 fine-tuning loss")
         (loss if scaler is None else scaler.scale(loss)).backward()
         pending += len(labels)
+        pending_steps += 1
         seen += len(labels)
         correct += int((logits.detach().argmax(1) == labels).sum())
         loss_sum += float(loss.item())
 
-        if step % accumulation and step != total_batches:
+        target_accum = batch_scheduler.current_phase()["accumulation"] if batch_scheduler is not None else accumulation
+        if pending_steps < target_accum and step != total_batches:
             continue
         if scaler is not None:
             scaler.unscale_(optimizer)
@@ -407,7 +429,11 @@ def train_stage2_epoch(
             error_if_nonfinite=True,
         )
         last_norm = float(norm)
-        used_lrs.append(float(optimizer.param_groups[0]["lr"]))
+        if batch_scheduler is not None:
+            lr_info = batch_scheduler.apply_current_lr()
+            used_lrs.append(float(lr_info["applied_lr"]))
+        else:
+            used_lrs.append(float(optimizer.param_groups[0]["lr"]))
         if scaler is None:
             optimizer.step()
         else:
@@ -415,11 +441,17 @@ def train_stage2_epoch(
             scaler.step(optimizer)
             scaler.update()
             if scaler.get_scale() < scale:
+                if batch_scheduler is not None:
+                    batch_scheduler.step(pending, succeeded=False)
                 raise FloatingPointError("AMP overflow interrupted Stage 2 fine-tuning update")
         optimizer.zero_grad(set_to_none=True)
-        scheduler.step()
+        if batch_scheduler is not None:
+            batch_scheduler.step(pending, succeeded=True)
+        else:
+            scheduler.step()
         updates += 1
         pending = 0
+        pending_steps = 0
 
     seconds = time.perf_counter() - started
     return {

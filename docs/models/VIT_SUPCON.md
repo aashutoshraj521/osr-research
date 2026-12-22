@@ -122,8 +122,12 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 & $py -B scripts/vit_supcon.py summarize --evaluations $results --trials 0 1 2 --output "$results/summary.json"
 ```
 
-## 8. Pending Approvals and Scientific Cautions
+## 8. Proposed Pilot Optimization Policy & Pending Approvals
 
+- **Pilot candidate recipe (unverified — [`configs/recipes/vit_supcon_pilot.json`](../../configs/recipes/vit_supcon_pilot.json), registry [`configs/optimization_policies.json`](../../configs/optimization_policies.json))**:
+  - **Stage 1 (SupCon)**: Reference effective optimizer batch `128` via `accumulation = 4` over physical class-balanced batch `8 × 4 = 32` exposures (`64` views, `64 × 64` similarity matrix — accumulation **never** expands the similarity matrix); peak LR `2.5e-4` (bounded pilot sweep `{1.25e-4, 2.5e-4, 5.0e-4}`), `min_lr = 1%` (`2.5e-6`), AdamW betas `(0.9, 0.999)`, WD `0.05`, ~10% linear warmup. Optional experimental `adamw_progressive_sqrt_v1` alters **accumulation/effective optimizer batch only**, never the physical contrastive batch or similarity matrix, and keeps `betas`/`eps` fixed (not theoretically equivalent to Malladi et al., NeurIPS 2022).
+  - **Stage 2 (Frozen linear probe `Linear(768, K)`)**: Reference batch `128`, peak LR `1e-3` (bounded sweep `{5e-4, 1e-3, 2e-3}`), `min_lr = 1%` (`1e-5`), AdamW betas `(0.9, 0.999)`, WD `0.0`, ~5% linear warmup.
+  - Null template [`configs/vit_supcon_recipe.template.json`](../../configs/vit_supcon_recipe.template.json) remains preserved fail-closed; pilot `epochs`, `warmup_updates`, `workers`, and `precision` are provisional placeholders requiring recomputation from finalized `N` and GPU VRAM assessment.
 - Final Stage 1 & Stage 2 epochs, learning rates, weight decay, warmup, gradient clipping, AMP precision, physical contrastive batch size (subject to GPU memory & resource assessment), accumulation, and augmentation policy remain **pending researcher approval** after production dataset construction frees the GPU.
 - Lower Stage 1 SupCon loss and tighter known-class clusters do **not** establish improved semantic understanding or unknown rejection on their own; evaluate strictly via held-out AUOSCR/AUROC/TNR@95TPR and controlled background perturbations.
 - Annotation-guided foreground evaluation uses privileged localization masks and must be distinguished from deployment on unmodified photographs.

@@ -1,0 +1,432 @@
+{
+  "policy_version": "1.0",
+  "status": "pilot_recipes_proposed_not_empirically_verified",
+  "adamw_progressive_experimental_policy": {
+    "name": "adamw_progressive_sqrt_v1",
+    "phase_exposure_fractions": [
+      {
+        "exposure_fraction": 0.6,
+        "batch_multiplier": 1
+      },
+      {
+        "exposure_fraction": 0.2,
+        "batch_multiplier": 2
+      },
+      {
+        "exposure_fraction": 0.2,
+        "batch_multiplier": 4
+      }
+    ],
+    "lr_scaling_formula": "scaled_lr = cosine_reference_lr * sqrt(current_effective_batch / reference_effective_batch)",
+    "mutates_adamw_betas_or_eps": false,
+    "caveat": "Experimental LR-only heuristic: scaled_lr = cosine_reference_lr * sqrt(current_effective_batch / reference_effective_batch), keeping AdamW betas and epsilon fixed across batch transitions. This is NOT theoretically equivalent to the full Adam SDE scaling rule of Malladi et al. (NeurIPS 2022), which also adjusts beta1, beta2, and epsilon with batch size."
+  },
+  "resnet50_authorized_policy": {
+    "name": "adaptive_progressive_cosine_v1",
+    "status": "authorized_preserved_unmodified",
+    "source_module": "src/resnet50/schedule.py",
+    "config_path": "configs/resnet50_adaptive.json",
+    "legacy_fixed_config_path": "configs/resnet50.json"
+  },
+  "default_warmup_policy": {
+    "supervised_and_mae_fraction": 0.05,
+    "supcon_stage1_fraction": 0.1,
+    "dinov3_and_siglip2": "retained_existing",
+    "resnet50": "retained_existing_5_of_90_epochs"
+  },
+  "default_min_lr_ratio_new_recipes": 0.01,
+  "pilot_lr_sweep_multipliers": [
+    0.5,
+    1.0,
+    2.0
+  ],
+  "recipes": {
+    "vit_supervised": {
+      "architecture": "vit_base_patch16_224",
+      "stage": "supervised",
+      "label": "ViT supervised",
+      "profiles": [
+        "VIT-E01",
+        "VIT-E02"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 128,
+      "peak_lr": 0.00025,
+      "min_lr_ratio": 0.01,
+      "min_lr": 2.5e-06,
+      "weight_decay": 0.05,
+      "weight_decay_policy": "existing_standard_vit_all_params_preserved",
+      "warmup_fraction": 0.05,
+      "warmup_policy": "approx_5pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/standard_vit_pilot.json",
+      "notes": "Preserves legacy VIT-E01/VIT-E02 baseline and configs/standard_vit_recipe.template.json."
+    },
+    "vit_supcon_stage1": {
+      "architecture": "vit_base_patch16_224",
+      "stage": "supcon_stage1",
+      "label": "ViT SupCon stage 1",
+      "profiles": [
+        "VIT-SUPCON-ORIGINAL",
+        "VIT-SUPCON-FOREGROUND"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 128,
+      "physical_contrastive_batch": {
+        "classes_per_batch": 8,
+        "samples_per_class": 4,
+        "exposures": 32,
+        "views": 64,
+        "similarity_matrix": "64x64"
+      },
+      "accumulation_note": "accumulation=4 yields effective optimizer batch 128 without enlarging the 64x64 contrastive similarity matrix.",
+      "primary_osr_feature": "768-D CLS (cls_final_layer_norm)",
+      "diagnostic_only_feature": "128-D L2-normalized projection head embedding",
+      "peak_lr": 0.00025,
+      "min_lr_ratio": 0.01,
+      "min_lr": 2.5e-06,
+      "weight_decay": 0.05,
+      "weight_decay_policy": "existing_vit_supcon_all_params_preserved",
+      "warmup_fraction": 0.1,
+      "warmup_policy": "approx_10pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional_accumulation_only_not_similarity_matrix",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/vit_supcon_pilot.json",
+      "notes": "Physical contrastive batch stays 8x4 subject to GPU VRAM assessment; accumulation never expands the similarity matrix."
+    },
+    "vit_supcon_linear_probe": {
+      "architecture": "vit_base_patch16_224",
+      "stage": "supcon_linear_probe",
+      "label": "ViT SupCon linear probe",
+      "profiles": [
+        "VIT-SUPCON-ORIGINAL",
+        "VIT-SUPCON-FOREGROUND"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 128,
+      "peak_lr": 0.001,
+      "min_lr_ratio": 0.01,
+      "min_lr": 1e-05,
+      "weight_decay": 0.0,
+      "weight_decay_policy": "zero_weight_decay_linear_head_only",
+      "warmup_fraction": 0.05,
+      "warmup_policy": "approx_5pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/vit_supcon_pilot.json",
+      "notes": "Encoder frozen in eval mode; optimizes Linear(768, K) head only."
+    },
+    "hiera_supervised": {
+      "architecture": "hiera_base_224",
+      "stage": "supervised",
+      "label": "Hiera supervised",
+      "profiles": [
+        "HIERA-ORIGINAL",
+        "HIERA-FOREGROUND"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 128,
+      "peak_lr": 0.00025,
+      "min_lr_ratio": 0.01,
+      "min_lr": 2.5e-06,
+      "weight_decay": 0.05,
+      "weight_decay_policy": "existing_hiera_all_params_preserved",
+      "warmup_fraction": 0.05,
+      "warmup_policy": "approx_5pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/hiera_supervised_pilot.json",
+      "notes": "Preserves legacy HIERA-ORIGINAL/HIERA-FOREGROUND baseline (label_smoothing=0, drop_path=0)."
+    },
+    "hiera_mae": {
+      "architecture": "hiera_base_224",
+      "stage": "mae_pretrain",
+      "label": "Hiera MAE",
+      "profiles": [
+        "HIERA-MAE-ORIGINAL",
+        "HIERA-MAE-FOREGROUND"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.95
+      ],
+      "reference_batch_size": 128,
+      "peak_lr": 7.5e-05,
+      "min_lr_ratio": 0.01,
+      "min_lr": 7.5e-07,
+      "weight_decay": 0.05,
+      "weight_decay_policy": "existing_hiera_mae_all_params_preserved",
+      "warmup_fraction": 0.05,
+      "warmup_policy": "approx_5pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/hiera_mae_pilot.json",
+      "notes": "Preserves sparse MAE (q_pool=3, mask_ratio=0.60, decoder 512/8/16, padding-aware FP32 MSE). Betas (0.9, 0.95) candidate."
+    },
+    "hiera_finetune": {
+      "architecture": "hiera_base_224",
+      "stage": "finetune",
+      "label": "Hiera fine-tuning",
+      "profiles": [
+        "HIERA-MAE-ORIGINAL",
+        "HIERA-MAE-FOREGROUND"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 128,
+      "peak_lr": 0.00025,
+      "min_lr_ratio": 0.01,
+      "min_lr": 2.5e-06,
+      "weight_decay": 0.05,
+      "weight_decay_policy": "existing_hiera_mae_all_params_preserved",
+      "warmup_fraction": 0.05,
+      "warmup_policy": "approx_5pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/hiera_mae_pilot.json",
+      "notes": "Strict encoder transfer from completed Stage 1 MAE; all stages trainable end to end."
+    },
+    "dinov3_ssl_gram": {
+      "architecture": "dinov3_vitb16",
+      "stage": "ssl_and_gram",
+      "label": "DINOv3 SSL and Gram",
+      "profiles": [
+        "DINOv3-E1",
+        "DINOv3-E2"
+      ],
+      "status": "existing_reference_preserved",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 32,
+      "base_lr_at_1024": 0.001,
+      "peak_lr": 0.0001767766952966369,
+      "peak_lr_display": "1.77e-4 actual scaled LR (0.001 * sqrt(32/1024))",
+      "min_lr_ratio": null,
+      "min_lr": 1e-06,
+      "weight_decay": "scheduled",
+      "weight_decay_schedule": {
+        "start": 0.04,
+        "final": 0.4
+      },
+      "weight_decay_policy": "existing_exclusions_bias_norm_gamma_plus_cosine_schedule",
+      "warmup_fraction": null,
+      "warmup_policy": "existing_dinov3_warmup_steps_100_of_1000",
+      "endpoint_mode": "dinov3_step",
+      "lr_scaling_rule": "sqrt_wrt_1024",
+      "preserved_schedules": [
+        "layer_decay=0.9",
+        "patch_lr_multiplier=0.2",
+        "freeze_last_steps=10",
+        "teacher_momentum=0.992->1.0",
+        "teacher_temperature=0.04->0.07 (warmup=300)",
+        "weight_decay=0.04->0.4",
+        "koleo_loss micro_batch_size>=2"
+      ],
+      "progressive_batch_policy": "disabled_pending_stage_dependencies",
+      "progressive_policy_name": null,
+      "requires_lr_calibration": false,
+      "recipe_path": "configs/dinov3.json",
+      "notes": "Existing reference scaling exposed; progressive batch transitions NOT activated."
+    },
+    "dinov3_linear_probe": {
+      "architecture": "dinov3_vitb16",
+      "stage": "linear_probe",
+      "label": "DINOv3 linear probe",
+      "profiles": [
+        "DINOv3-E1",
+        "DINOv3-E2"
+      ],
+      "status": "existing_reference_preserved",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 16,
+      "peak_lr": 0.001,
+      "min_lr_ratio": 0.0,
+      "min_lr": 0.0,
+      "weight_decay": 0.0,
+      "weight_decay_policy": "zero_weight_decay_linear_head_only",
+      "warmup_fraction": 0.0,
+      "warmup_policy": "existing_cosine_annealing_lr_epochs",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "none",
+      "progressive_batch_policy": "disabled_legacy_preserved",
+      "progressive_policy_name": null,
+      "requires_lr_calibration": false,
+      "recipe_path": "configs/dinov3.json",
+      "notes": "Preserves existing CosineAnnealingLR(T_max=epochs) on frozen EMA teacher head."
+    },
+    "convnextv2_fcmae": {
+      "architecture": "convnextv2_base",
+      "stage": "fcmae_pretrain",
+      "label": "ConvNeXt V2 FCMAE",
+      "profiles": [
+        "CNX-E01",
+        "CNX-E02"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.95
+      ],
+      "reference_batch_size": 128,
+      "peak_lr": 7.5e-05,
+      "min_lr_ratio": 0.01,
+      "min_lr": 7.5e-07,
+      "weight_decay": 0.05,
+      "weight_decay_policy": "existing_timm_param_groups_weight_decay",
+      "warmup_fraction": 0.05,
+      "warmup_policy": "approx_5pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/convnextv2_pilot.json",
+      "notes": "Preserves FG-FCMAE foreground-weighted objective (b=0, target_normalization='foreground', mask_ratio=0.60) and AdamW betas (0.9, 0.95)."
+    },
+    "convnextv2_finetune": {
+      "architecture": "convnextv2_base",
+      "stage": "finetune",
+      "label": "ConvNeXt V2 fine-tuning",
+      "profiles": [
+        "CNX-E01",
+        "CNX-E02"
+      ],
+      "status": "proposed_pilot_unverified",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 128,
+      "peak_lr": 0.00025,
+      "min_lr_ratio": 0.01,
+      "min_lr": 2.5e-06,
+      "weight_decay": 0.05,
+      "weight_decay_policy": "existing_timm_param_groups_weight_decay",
+      "warmup_fraction": 0.05,
+      "warmup_policy": "approx_5pct_linear_warmup",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "sqrt",
+      "progressive_batch_policy": "experimental_optional",
+      "progressive_policy_name": "adamw_progressive_sqrt_v1",
+      "requires_lr_calibration": true,
+      "recipe_path": "configs/recipes/convnextv2_pilot.json",
+      "notes": "Preserves strict encoder transfer and AdamW betas (0.9, 0.999)."
+    },
+    "siglip2_finetune": {
+      "architecture": "siglip2_base_patch16_224",
+      "stage": "finetune",
+      "label": "SigLIP 2 fine-tuning",
+      "profiles": [
+        "SIGLIP2-E01",
+        "SIGLIP2-E02"
+      ],
+      "status": "existing_reference_preserved",
+      "optimizer": "adamw",
+      "betas": [
+        0.9,
+        0.999
+      ],
+      "reference_batch_size": 32,
+      "peak_lr": 1e-05,
+      "min_lr_ratio": 0.1,
+      "min_lr": 1e-06,
+      "weight_decay": 0.01,
+      "weight_decay_policy": "existing_timm_param_groups_weight_decay",
+      "warmup_fraction": 0.1,
+      "warmup_policy": "existing_siglip2_warmup_epochs_1_of_10",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "none",
+      "progressive_batch_policy": "fixed_batch_recommended_initial",
+      "progressive_policy_name": null,
+      "requires_lr_calibration": false,
+      "recipe_path": "configs/siglip2.json",
+      "notes": "Fixed-batch fine-tuning retained as recommended initial policy; clip_grad_norm=1.0."
+    },
+    "resnet50": {
+      "architecture": "resnet50_v1_5",
+      "stage": "supervised",
+      "label": "ResNet-50",
+      "profiles": [
+        "RESNET-E1-v2",
+        "RESNET-E2-v2",
+        "RESNET-E3-v2",
+        "RESNET-E4-v2",
+        "RESNET-E5-v2"
+      ],
+      "status": "approved_software_verified_empirical_unverified",
+      "optimizer": "sgd",
+      "momentum": 0.9,
+      "betas": null,
+      "reference_batch_size": 256,
+      "peak_lr": 0.1,
+      "min_lr_ratio": 0.0,
+      "min_lr": 0.0,
+      "weight_decay": 0.0001,
+      "weight_decay_policy": "existing_resnet50_sgd_all_params_preserved",
+      "warmup_fraction": 0.05555555555555555,
+      "warmup_policy": "existing_resnet50_warmup_5_of_90_epochs",
+      "endpoint_mode": "inclusive_minus_one",
+      "lr_scaling_rule": "linear",
+      "progressive_batch_policy": "authorized_preserved_unmodified",
+      "progressive_policy_name": "adaptive_progressive_cosine_v1",
+      "requires_lr_calibration": false,
+      "recipe_path": "configs/resnet50_adaptive.json",
+      "legacy_fixed_recipe_path": "configs/resnet50.json",
+      "notes": "Authorized ResNet-50 adaptive policy (RD-011, 1-5:256, 6-48:256, 49-62:512, 63-90:1024, linear_noise_scale_v1) preserved completely unmodified."
+    }
+  }
+}
