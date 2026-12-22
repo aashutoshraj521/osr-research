@@ -1,5 +1,21 @@
 # Project status
 
+## Production foreground extraction started (2026-12-22)
+
+- **Last updated** 2026-12-22 00:08 UTC.
+- **Current research phase** `foreground_extraction` for researcher-approved C0 + D_adapt production run `run_prod_c992530a1e9c`. Source ingestion and duplicate indexing completed; full dataset verification and descriptive foreground geometry are pending.
+- **Approved tasks** Continue the existing supervised build through matching production completion, full verification and descriptive geometry receipts, then publish measured aggregate results.
+- **Completed implementation** Independently confirmed the committed source inventory, duplicate-index completion and first thousands of persisted foreground instance records. The same supervisor and writer recovered from the documented read contention without restart or intervention.
+- **Files created or modified** `docs/PROJECT_STATUS.md`, `docs/BUG_TRACKER.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Git/startup checks, live production progress and log reads, task/process/disk inspection, read-only SQLite signature, source, instance, duplicate-pair and error aggregates, documentation diff and Git synchronization checks.
+- **Actual measured results** SQLite signature `c992530a1e9cc29bb93f2bc8fd8bdaea115dacdfad97a54d7509837250dfad9a`; all 1,331,167 enumerated source rows committed. Duplicate indexing recorded 39,536 pairs (1,808 exact, including 357 crossing splits); the temporary `bands` table is absent. Independent count at 00:08:32 UTC recorded 4,515 instance rows across 2,834 source IDs (0.67% of the 672,578 expected eligible boxes), and zero error rows. These are processed instance records; accepted and rejected dispositions await final verification. The preceding supervisor report recorded 4,413 records and a provisional 4.7691 instances/s rolling rate. Supervisor 60712 and writer 48832 (worker 52368) remain active with one historical retry/stall, no new retry or stall, zero consecutive failures, and empty builder stderr. D: free 760,513,863,680 B.
+- **Software verification status** Prior readiness and repaired-source verification remains valid. Normal strengthened full production verification has yet to run. Ingestion and duplicate-index progress confirmed by independent read-only counts, with no repeat of prior audits.
+- **Known errors and limitations** BUG-005 contention recovered; counters need future stale-read handling. BUG-017 continues to cap the displayed source count at 594,546. The initial rolling-rate and ETA readings are provisional. Full source/crop/mask integrity, duplicate dispositions and final validated counts remain pending.
+- **Pending implementation tasks** Preserve the healthy writer; monitor the extraction stage, then full verification and descriptive geometry analysis. Publish aggregate counts and geometry only once matching completion receipts establish their validity.
+- **Research decisions requiring approval** None for approved production continuation. Final downstream bucketing, atlas and recognition decisions remain subject to their established review gates.
+- **Paths to supporting files** [Bug register](BUG_TRACKER.md), `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `logs/build_supervisor_20261221-152603.out.log`, `logs/supervisor.log`, scheduled task `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Prior duplicate-index checkpoint `a5a75517f2a32e34172509ec2d16b9312b5ad155`; repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This documentation checkpoint is identified by its history entry.
+
 ## Production ingestion reached duplicate-index interval (2026-12-21)
 
 - **Last updated** 2026-12-21 23:07 UTC.

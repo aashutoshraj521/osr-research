@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-22 — Confirmed original-image ingestion (1,331,167 committed source rows), completed duplicate indexing (39,536 candidate pairs) and the start of C0 + D_adapt foreground extraction (4,515 committed instance rows, zero error rows). The same supervised production writer remains healthy; final dispositions and strengthened full verification are pending.
+
 - 2026-12-21 — Recorded the final logged ingestion checkpoint (1,331,000 of 1,331,167 enumerated sources), ongoing duplicate-index database growth and sustained SQLite read contention (BUG-005 follow-up). Same production writer and supervisor remain active, with exact final ingestion and duplicate totals pending a readable committed snapshot.
 
 - 2026-12-21 — Confirmed same-run staging recovery and initial original-image ingestion: both XML archives fully staged (594,546 XMLs), actual full inventory 1,331,167 images and 66,000 persisted source rows; no new stalls/retries. Logged BUG-017 (XML-count-based ingestion display denominator) and verified BUG-016 mitigation through staging. Production writer preserved; extraction and final verification pending.
