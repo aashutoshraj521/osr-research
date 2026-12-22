@@ -1,5 +1,21 @@
 # Project status
 
+## NVMe storage audit completed; post-extraction migration planned (2026-12-22)
+
+- **Last updated** 2026-12-22 06:59 UTC.
+- **Current research phase** Live C0 + D_adapt foreground extraction, `run_prod_c992530a1e9c`, with an operational SSD staging audit.
+- **Approved tasks** Inspect storage, monitor extraction without stopping it, plan safe resumable migration after production completion and verification, preserve original data and methodology.
+- **Completed implementation** Audited active locations, disk models, free capacity, dataset size projections, supervisor, performance counters and recognition data consumers. Documented the copy, digest, provenance and path activation procedure. Recommended finish on D: and subsequently stage both datasets on C:.
+- **Files created or modified** `docs/storage/SSD_MIGRATION_AUDIT.md`, `docs/BUG_TRACKER.md`, `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Ordered Git/startup checks, Windows CIM physical disk and process queries, read-only SQLite counts, archive manifest/log reads, two performance windows using Windows performance counters and NVIDIA SMI, source-code inspection and documentation diff checks. Stopped the overlapping audit directory census when it competed with extraction.
+- **Actual measured results** C: NVMe 768,413,085,696 B free; D: RAID-exposed HDD 749,862,301,696 B free. In the independent 19-sample window (06:54:06–06:57:26 UTC), D: averaged 22.35% active, 0.052 queue, 0.64 ms latency, 0.506 MB/s reads and 1.226 MB/s writes; CPU 50.65%, sampled GPU 36.68%. The committed instance count advanced 113,513 to 114,324 (17.00% of 672,578), source count 81,393 to 82,199; 3.85 instances/s and 3.83 sources/s over 210.508 s. Estimated 40.25 hours remaining extraction at that rate, then final verification and geometry. The earlier independent SQLite query recorded zero errors; supervisor/writer continued under the original PIDs. Launch size projection 136 GB final, 171 GB streaming peak; both datasets fit on C: with a 20% reserve.
+- **Software verification status** Read-only live measurements and source inspection complete. Final SQLite check at approximately 06:58 UTC returned 114,647 processed instances, 82,522 distinct sources, zero errors and the original signature. D: free 749,704,544,256 B; writer lock held, builder stderr empty. No training or migration executed. The planned copy and alternate-location support remain unverified until finalized source artifacts are available.
+- **Known errors and limitations** BUG-018 records the existing canonical training path/provenance constraint. The initial census was stopped and separate exact live dataset byte counts are deferred. Final size and time estimates are projections. Per-stage profiler and matched C:/D: benchmark are unavailable during the active extraction.
+- **Pending implementation tasks** Finish production and full verification on D:, collect measured final counts/size, copy both complete datasets and required receipts to `C:/OSR-Training/v1.3-c0` (allow approximately 2–6 hours for copy and integrity verification), implement/test explicit alternate-location evidence in the shared data gate, verify destination file inventory, checksums and loader paths, then activate the centralized study configuration. Retain source data and update implementation record only after verified migration.
+- **Research decisions requiring approval** Earlier migration would require explicit approval; the audit recommends against interruption. Existing cohort, split and training approval gates remain pending.
+- **Paths to supporting files** [SSD storage audit](storage/SSD_MIGRATION_AUDIT.md), [bug tracker](BUG_TRACKER.md), live `D:/osr_c0_v13.yaml`, `D:/OSR-Datasets-v1.3-c0/{state.sqlite,build_progress.json,supervisor_state.json,logs/}`.
+- **Relevant Git commit identifiers** Starting baseline `6723ff5`; another authorized ResNet-50 session had committed `dba5746` while this audit ran. This audit is identified by its documentation commit.
+
 ## ResNet-50 adaptive progressive batch-size scheduling implemented (2026-12-22)
 
 - **Last updated** 2026-12-22 UTC.
