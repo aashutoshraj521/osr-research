@@ -1,10 +1,19 @@
 # OSR Research — Approved Experimental Plan (`E1`–`E5`)
 
-## Active primary ViT comparison · 2026-12-10
+## Active primary ViT comparison · 2026-12-21 (Two-stage SupCon)
 
-The researcher selected a fully trainable standard ViT-B/16 for the primary background study. The two approved conditions are `VIT-E01` (complete eligible original photographs) and `VIT-E02` (matched extracted foreground instances). Both use the same scratch initialization within each trial, known-class cross-entropy, and maximum logit score for OSR. Evaluation crosses the two trained checkpoints with the two shared input conditions. The paired ViT protocol is active for this comparison. The five-condition design below is initially approved for ResNet-50. Additional preprocessing ablations and a separate pretrained comparison require explicit authorization.
+On `2026-12-21`, the researcher approved replacing standard cross-entropy as the **primary** ViT-B/16 training procedure with canonical two-stage Supervised Contrastive Learning (Khosla et al., NeurIPS 2020) while preserving the two-condition experiment design:
 
-Match source-instance exposures and target WNIDs across conditions. Preserve source-image grouping and original split provenance. Both conditions share the recipe, effective batch, training budget, sampling and applicable augmentations. Evaluate the same held-out source instances in all four training-by-input cells. Each checkpoint uses known validation images from its training input condition to calibrate score thresholds, which transfer unchanged across test conditions. Checkpoint selection uses the single known validation input condition specified in the shared recipe. Semantic and background probes are downstream inference with the same two checkpoints. See [project status](PROJECT_STATUS.md) for pending cohort, class split, exposure policy, shared recipe, validation, and resource decisions.
+| Profile | Dataset | Training method |
+| --- | --- | --- |
+| `VIT-SUPCON-ORIGINAL` | `ImageNet-BBox` | Two-stage SupCon (`τ = 0.1` ref, 128-D projection) + frozen linear probe (`Linear(768, K)`) |
+| `VIT-SUPCON-FOREGROUND` | `ImageNet-Instance-Foreground` | Two-stage SupCon (`τ = 0.1` ref, 128-D projection) + frozen linear probe (`Linear(768, K)`) |
+
+Hold constant across both conditions: backbone and projection architecture, scratch initial parameters (encoder, projection head, and Stage 2 classifier), known/unknown class partitions, source-instance cohort, augmentation policy, contrastive batch schedule, temperature, optimizer/scheduler, exposure and optimization budget, and validation/evaluation protocol. Evaluate both completed Stage 2 checkpoints across all four cross-evaluation cells on identical held-out source-instance identities using `S01`–`S08` (native 768-D CLS for COSTARR; 128-D projection isolated as diagnostic-only), known-validation threshold transfer, and representation/background diagnostics. See [`docs/models/VIT_SUPCON.md`](models/VIT_SUPCON.md) and [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md#121--approved-primary-vit-b16-strategy-two-stage-supervised-contrastive-learning-supcon). Final training epochs, learning rates, physical contrastive batch size, accumulation, augmentation policy, and GPU resource budgets remain pending researcher approval.
+
+### Legacy cross-entropy ViT reference · 2026-12-10
+
+The earlier fully trainable cross-entropy profiles `VIT-E01` (original RGB) and `VIT-E02` (matched foreground) remain preserved as legacy reference implementations without modification. No additional cross-entropy ViT experiments are authorized by the SupCon approval. The five-condition design below remains specific to ResNet-50; Hiera, DINOv3, ConvNeXt V2, and SigLIP 2 training procedures are unchanged.
 
 ## Architecture 06 pretrained comparison · 2026-12-11
 
