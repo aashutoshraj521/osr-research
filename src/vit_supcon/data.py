@@ -105,7 +105,7 @@ class SupConTwoViewDataset(Dataset):
     ):
         if condition not in {"original", "foreground"}:
             raise ValueError(f"Unknown image condition: {condition!r}")
-        if "known_train" not in partitions or any(p != "known_train" for p in partitions):
+        if partitions not in ({"known_train"}, {"known_validation"}):
             raise ValueError("SupCon Stage 1 contrastive dataset is strictly restricted to known_train")
         self.rows = [sample for sample in samples if sample.partition in partitions]
         if not self.rows:
@@ -115,8 +115,8 @@ class SupConTwoViewDataset(Dataset):
         self.condition = condition
         self.recipe = recipe
         self.transform = InputTransform(recipe, size=size)
-        self.flip_probability = float(recipe["flip_probability"])
-        self.use_candidate_aug = (
+        self.flip_probability = float(recipe["flip_probability"]) if partitions == {"known_train"} else 0.0
+        self.use_candidate_aug = partitions == {"known_train"} and (
             recipe.get("augmentation_policy") == "candidate_strong"
             and recipe.get("candidate_augmentations", {}).get("enabled") is True
         )
@@ -463,7 +463,7 @@ class DynamicSupConTwoViewDataset(Dataset):
     ):
         from experiments.adapters import SharedDynamicDataset
 
-        if "known_train" not in partitions or any(p != "known_train" for p in partitions):
+        if partitions not in ({"known_train"}, {"known_validation"}):
             raise ValueError("SupCon Stage 1 contrastive dataset is strictly restricted to known_train")
         self.shared = SharedDynamicDataset(
             samples,
@@ -476,7 +476,7 @@ class DynamicSupConTwoViewDataset(Dataset):
             mean=recipe["mean"],
             std=recipe["std"],
             flip_probability=float(recipe["flip_probability"]),
-            training=True,
+            training=partitions == {"known_train"},
             seed_run=run,
             atlas=atlas,
             known=known,
@@ -487,7 +487,7 @@ class DynamicSupConTwoViewDataset(Dataset):
         self.operation = self.shared.operation
         self.recipe = recipe
         self.run = run
-        self.use_candidate_aug = (
+        self.use_candidate_aug = partitions == {"known_train"} and (
             recipe.get("augmentation_policy") == "candidate_strong"
             and recipe.get("candidate_augmentations", {}).get("enabled") is True
         )
@@ -499,6 +499,9 @@ class DynamicSupConTwoViewDataset(Dataset):
     @epoch.setter
     def epoch(self, value: int) -> None:
         self.shared.epoch = int(value)
+
+    def batch_sampler(self, batch_size):
+        return self.shared.batch_sampler(batch_size)
 
     @property
     def masks(self):

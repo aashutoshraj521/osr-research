@@ -77,7 +77,14 @@ def classification_from_rankings(ranked, labels, count):
         raise ValueError("Invalid ranked class IDs or empty classification cohort")
     matrix = confusion_matrix(labels, ranked[:, 0], count)
     totals = matrix.sum(1)
+    recall = np.divide(matrix.diagonal(), totals, out=np.zeros(count, dtype=float), where=totals > 0)
+    predicted = matrix.sum(0)
+    precision = np.divide(matrix.diagonal(), predicted, out=np.zeros(count, dtype=float), where=predicted > 0)
+    present = totals > 0
     return {
+        "balanced_accuracy": float(recall[present].mean()),
+        "macro_recall": float(recall[present].mean()),
+        "macro_precision": float(precision[(totals + predicted) > 0].mean()),
         "top1": float(matrix.trace() / len(labels)),
         "top5": float((ranked[:, :5] == labels[:, None]).any(axis=1).mean()) if count > 5 else None,
         "macro_f1": macro_f1(matrix), "confusion_matrix": matrix.tolist(),
@@ -131,7 +138,7 @@ def unknown_detection(scores, labels, predictions, num_classes, *, threshold):
         "auroc": area(fpr, tpr), "oscr": area(fpr, ccr),
         "fpr_at_95_tpr": float(fpr[index]), "tnr_at_95_tpr": float(1 - fpr[index]),
         "actual_tpr_at_95_tpr": float(tpr[index]),
-        "auin": pr_area(scores, known), "auout": pr_area(-scores, ~known),
+        "pr_auc": pr_area(scores, known), "auin": pr_area(scores, known), "auout": pr_area(-scores, ~known),
         "balanced_detection_accuracy_test_optimum": float((.5 * (tpr + 1 - fpr)).max()),
         "balanced_detection_accuracy_calibrated": float(
             .5 * (accepted[known].mean() + (~accepted[~known]).mean())

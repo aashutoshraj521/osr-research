@@ -1,5 +1,21 @@
 # Project status
 
+## Unified checkpointing and validation monitoring (2026-12-23)
+
+- **Last updated** 2026-12-23.
+- **Current research phase** Dataset-independent training infrastructure preparation during production foreground extraction.
+- **Approved tasks** Implement shared selection, early stopping, best restoration, monitoring and focused verification across six finalized architectures.
+- **Completed implementation** Shared policy and metric accumulation; stage-specific integration in ResNet-50, ViT-SupCon/linear, Hiera MAE/fine-tuning, DINOv3 linear, ConvNeXt V2 FCMAE/fine-tuning, SigLIP 2 fine-tuning; final registry checkpoint selection and OSR metrics.
+- **Files created or modified** `src/experiments/checkpointing.py`, `configs/checkpoint_policy.json`, `tests/test_checkpoint_policy.py`, architecture trainers/data/study/CLI modules, `src/standard_vit/metrics.py`, `src/osr/{detector,evaluation}.py`, `scripts/run_study.py` and authoritative records.
+- **Commands executed** Mandatory repository and read-only runtime startup checks; Python compile checks; focused `test_checkpoint_policy`; `scripts/run_study.py --validate`; Git diff checks.
+- **Actual measured results** Seven focused CPU policy/metric checks passed (0.138 s); registry validation six architectures, five conditions, 30 planned primary runs, seed 42, zero pending adapters.
+- **Software verification status** Checkpoint policy and registry tests pass; actual dataset-stage training, resume and evaluation are pending. No dataset training, synthetic dataset experiment, GPU benchmark, or extraction process intervention.
+- **Known errors and limitations** BUG-021 remains awaiting dataset-dependent verification. DINOv3 SSL/Gram retain their fixed-step protocol. Historical checkpoints without the new validation state are not certifiable under the new policy.
+- **Pending implementation tasks** Complete dataset extraction and verification, existing relocation/cohort/recipe/approval gates, real-data stage resume/transition verification and final scoring.
+- **Research decisions requiring approval** Existing production recipe and stage readiness approvals, as recorded previously. No new class partition or model family proposed.
+- **Paths to supporting files** [RD-020](RESEARCH_DECISIONS.md), [checkpoint policy](../configs/checkpoint_policy.json), [focused tests](../tests/test_checkpoint_policy.py), [Implementation Record v2.4](IMPLEMENTATION_RECORD.md).
+- **Relevant Git commit identifiers** Baseline `f37c224`; implementation commit recorded in Git history.
+
 ## Dataset-independent final preparation (2026-12-23)
 
 - **Last updated** 2026-12-23 07:04 UTC (last observed extraction telemetry).

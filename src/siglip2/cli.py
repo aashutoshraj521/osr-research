@@ -228,7 +228,7 @@ def main(argv=None):
             # Bind the prompt/cache identity across both profiles and all paired repeats.
             bind_pair(args.run_dir / "text", {**base, "data": base["text"]})
             training = dataset({"known_train"}, condition, training=True)
-            validation = dataset({"known_validation"}, cohort.identity["selection_condition"])
+            validation = dataset({"known_validation", "unknown_validation"}, cohort.identity["selection_condition"])
             report({**base, "exposure": cohort.exposure, "training": training.summary(),
                     "validation": validation.summary()})
             fit(model, training, validation, root, base, device, resume=args.resume, report=report)

@@ -67,7 +67,7 @@ class HieraMAEDataset(Dataset):
     ):
         if condition not in {"original", "foreground"}:
             raise ValueError(f"Unknown image condition: {condition!r}")
-        if not partitions or any(p != "known_train" for p in partitions):
+        if partitions not in ({"known_train"}, {"known_validation"}):
             raise ValueError("Hiera MAE Stage 1 pretraining is strictly restricted to known_train")
         self.rows = [sample for sample in samples if sample.partition in partitions]
         if not self.rows:
@@ -86,7 +86,7 @@ class HieraMAEDataset(Dataset):
         self.normalize = transforms.Compose(
             (transforms.ToTensor(), transforms.Normalize(recipe["mean"], recipe["std"]))
         )
-        self.flip_probability = float(recipe["flip_probability"])
+        self.flip_probability = float(recipe["flip_probability"]) if partitions == {"known_train"} else 0.0
         self.mask_ratio = float(recipe["mask_ratio"])
         self.num_units = (size[0] // recipe["mask_unit_pixels"]) * (size[1] // recipe["mask_unit_pixels"])
         self.fg_masks_by_instance = fg_masks_by_instance
@@ -176,7 +176,7 @@ class DynamicHieraMAEDataset(Dataset):
     ):
         from experiments.adapters import SharedDynamicDataset
 
-        if not partitions or any(p != "known_train" for p in partitions):
+        if partitions not in ({"known_train"}, {"known_validation"}):
             raise ValueError("Hiera MAE Stage 1 pretraining is strictly restricted to known_train")
         self.mask_unit_pixels = int(recipe["mask_unit_pixels"])
         self.mask_ratio = float(recipe["mask_ratio"])
@@ -192,7 +192,7 @@ class DynamicHieraMAEDataset(Dataset):
             mean=recipe["mean"],
             std=recipe["std"],
             flip_probability=float(recipe["flip_probability"]),
-            training=True,
+            training=partitions == {"known_train"},
             seed_run=run,
             atlas=atlas,
             known=known,

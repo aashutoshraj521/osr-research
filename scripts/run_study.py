@@ -81,6 +81,16 @@ def experiment_root_dir(entry: dict[str, Any], run_dir: Path) -> Path:
     return Path(entry["checkpoint_dir_template"].format(run_root=str(Path(run_dir))))
 
 
+def selection_summary(state, directory):
+    selection = state.get("selection")
+    if not selection:
+        return None
+    history = selection["history"]
+    return {**{key: value for key, value in selection.items() if key != "history"},
+            "stopped_epoch": history[-1]["epoch"], "total_completed_epochs": len(history),
+            "best_checkpoint": str(directory / "best.pt"), "resume_checkpoint": str(directory / "last.pt")}
+
+
 def inspect_resnet50_completion(run_dir: Path, profile: str, repeat: int, config: dict[str, Any]) -> dict[str, Any]:
     """Inspect a ResNet-50 experiment directory without mutating state (skip/resume/train/error)."""
     profile_dir = Path(run_dir) / f"repeat-{repeat}" / profile
@@ -120,12 +130,12 @@ def inspect_resnet50_completion(run_dir: Path, profile: str, repeat: int, config
             }
         epoch = int(state["epoch"])
         target_epochs = int(config["training"]["epochs"])
-        if epoch == target_epochs:
+        if epoch == target_epochs or state.get("selection", {}).get("stopping_reason") == "early_stopping":
             best_latest = profile_dir / "best" / "latest.json"
             if not best_latest.is_file():
                 return {"action": "error", "status": "missing_best_checkpoint", "profile_dir": str(profile_dir)}
-            best_rec = read_json(best_latest)
-            best_path = profile_dir / "best" / best_rec["path"]
+            best_rec = state["best_checkpoint"]
+            best_path = profile_dir / "best.pt"
             if not best_path.is_file() or digest(best_path) != best_rec["sha256"]:
                 return {"action": "error", "status": "corrupt_best_checkpoint", "profile_dir": str(profile_dir)}
             return {
@@ -135,6 +145,7 @@ def inspect_resnet50_completion(run_dir: Path, profile: str, repeat: int, config
                 "epoch": epoch,
                 "latest_sha256": record["sha256"],
                 "best_sha256": best_rec["sha256"],
+                "selection": selection_summary(state, profile_dir),
                 "final_checkpoint": str(best_path),
             }
         if 0 < epoch < target_epochs:
@@ -273,7 +284,7 @@ def _inspect_registry_stage(
                 }
                 if require_best:
                     best_epoch = int(prog["best_epoch"])
-                    best_path = stage_dir / f"epoch-{best_epoch:06}.pt"
+                    best_path = stage_dir / "best.pt"
                     if not best_path.is_file() or digest(best_path) != prog["best_sha256"]:
                         return {"action": "error", "status": "corrupt_best_checkpoint", "stage_dir": str(stage_dir)}
                     if parent_stage1_sha256:
@@ -289,6 +300,7 @@ def _inspect_registry_stage(
                                 "expected": parent_stage1_sha256,
                                 "found": found_parent,
                             }
+                    out["selection"] = selection_summary(prog, stage_dir)
                     out["best_epoch"] = best_epoch
                     out["best_sha256"] = prog["best_sha256"]
                     out["final_checkpoint"] = str(best_path)
@@ -332,7 +344,7 @@ def _inspect_dinov3_stage(
                     "expected": expected_cfg_sha,
                     "found": found_cfg_sha,
                 }
-        if expected_parent_sha256 and identity.get("parent_sha256") != expected_parent_sha256:
+        if expected_parent_sha256 and identity.get("pretrain_sha256", identity.get("parent_sha256")) != expected_parent_sha256:
             return {
                 "action": "error",
                 "status": "parent_stage_sha256_mismatch",
@@ -348,9 +360,16 @@ def _inspect_dinov3_stage(
             done = int(progress["step"]) == target
         else:
             target = int(config["linear"]["epochs"])
-            done = int(progress["epoch"]) == target
+            done = int(progress["epoch"]) == target or state.get("selection", {}).get("stopping_reason") == "early_stopping"
         sha = digest(ckpt_path)
         if done:
+            selected = ckpt_path
+            best_sha = sha
+            if stage_id == "linear_probe":
+                selected = stage_dir / "best.pt"
+                best_sha = state["best_sha256"]
+                if not selected.is_file() or digest(selected) != best_sha:
+                    raise ValueError("Missing or corrupt DINOv3 best linear checkpoint")
             return {
                 "action": "skip",
                 "status": "completed_verified",
@@ -358,7 +377,9 @@ def _inspect_dinov3_stage(
                 "progress": progress,
                 "latest_sha256": sha,
                 "parent_sha256": identity.get("parent_sha256"),
-                "final_checkpoint": str(ckpt_path),
+                "final_checkpoint": str(selected),
+                "best_sha256": best_sha,
+                "selection": selection_summary(state, stage_dir),
             }
         return {
             "action": "resume",
@@ -404,7 +425,7 @@ def _inspect_convnextv2_stage(
                     "expected": expected_cfg_sha,
                     "found": found_cfg_sha,
                 }
-        if expected_parent_sha256 and identity.get("parent_sha256") != expected_parent_sha256:
+        if expected_parent_sha256 and identity.get("pretrain_sha256", identity.get("parent_sha256")) != expected_parent_sha256:
             return {
                 "action": "error",
                 "status": "parent_stage_sha256_mismatch",
@@ -415,15 +436,21 @@ def _inspect_convnextv2_stage(
         key = "pretrain" if stage_id == "fcmae_pretrain" else "finetune"
         target_steps = None if config is None else config[key]["steps"]
         done_steps = int(state["progress"]["optimizer_steps"])
-        if target_steps is not None and done_steps == int(target_steps):
+        if target_steps is not None and (done_steps == int(target_steps) or state.get("selection", {}).get("stopping_reason") == "early_stopping"):
+            best = state["best_checkpoint"]
+            best_path = stage_dir / "best.pt"
+            if not best_path.is_file() or digest(best_path) != best["sha256"]:
+                raise ValueError("Missing or corrupt ConvNeXt best checkpoint")
             return {
                 "action": "skip",
                 "status": "completed_verified",
                 "stage_dir": str(stage_dir),
                 "optimizer_steps": done_steps,
+                "best_sha256": best["sha256"],
+                "selection": selection_summary(state, stage_dir),
                 "latest_sha256": rec["sha256"],
                 "parent_sha256": identity.get("parent_sha256"),
-                "final_checkpoint": str(ckpt_path),
+                "final_checkpoint": str(best_path),
             }
         return {
             "action": "resume",
@@ -461,23 +488,14 @@ def _inspect_siglip2_stage(exp_dir: Path, config: dict[str, Any]) -> dict[str, A
             return {"action": "error", "status": "incompatible_checkpoint_format", "stage_dir": str(exp_dir)}
         epoch = int(state["epoch"])
         target = int(config["training"]["epochs"])
-        if epoch == target:
+        if epoch == target or state.get("selection", {}).get("stopping_reason") == "early_stopping":
             best_ptr = exp_dir / "best" / "latest.json"
             if not best_ptr.is_file():
                 return {"action": "error", "status": "missing_best_checkpoint", "stage_dir": str(exp_dir)}
-            best_rec = read_json(best_ptr)
-            recorded_best = state.get("best_checkpoint") or {}
-            if recorded_best and recorded_best.get("sha256") != best_rec.get("sha256"):
-                return {
-                    "action": "error",
-                    "status": "best_checkpoint_provenance_mismatch",
-                    "stage_dir": str(exp_dir),
-                    "expected": recorded_best.get("sha256"),
-                    "found": best_rec.get("sha256"),
-                }
+            best_rec = state["best_checkpoint"]
             if best_rec.get("config_sha256") not in (None, expected_cfg_sha):
                 return {"action": "error", "status": "best_config_sha256_mismatch", "stage_dir": str(exp_dir)}
-            best_path = exp_dir / "best" / f"state-{best_rec['slot']}.pt"
+            best_path = exp_dir / "best.pt"
             if not best_path.is_file() or digest(best_path) != best_rec["sha256"]:
                 return {"action": "error", "status": "corrupt_best_checkpoint", "stage_dir": str(exp_dir)}
             return {
@@ -487,6 +505,7 @@ def _inspect_siglip2_stage(exp_dir: Path, config: dict[str, Any]) -> dict[str, A
                 "epoch": epoch,
                 "latest_sha256": rec["sha256"],
                 "best_sha256": best_rec["sha256"],
+                "selection": selection_summary(state, exp_dir),
                 "final_checkpoint": str(best_path),
             }
         return {
@@ -517,11 +536,11 @@ def inspect_experiment_completion(
                 "final_checkpoint": st.get("final_checkpoint"), "best_sha256": st.get("best_sha256")}
     if arch == "vit":
         cfg_sha = json_digest(_load_architecture_config(entry, config_path)[1]) if (config_path and config_path.is_file()) else None
-        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_supcon", require_best=False, expected_recipe_sha256=cfg_sha)
+        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_supcon", require_best=True, expected_recipe_sha256=cfg_sha)
         s2 = _inspect_registry_stage(
             exp_dir / "stage2", "stage2_linear_probe", require_best=True,
             expected_recipe_sha256=cfg_sha,
-            parent_stage1_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+            parent_stage1_sha256=s1.get("best_sha256") if s1["action"] == "skip" else None,
         )
         stages = {"supcon_stage1": s1, "linear_probe": s2}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
@@ -534,11 +553,11 @@ def inspect_experiment_completion(
                 "final_checkpoint": s2.get("final_checkpoint"), "best_sha256": s2.get("best_sha256")}
     if arch == "hiera":
         cfg_sha = json_digest(_load_architecture_config(entry, config_path)[1]) if (config_path and config_path.is_file()) else None
-        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_mae", require_best=False, expected_recipe_sha256=cfg_sha)
+        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_mae", require_best=True, expected_recipe_sha256=cfg_sha)
         s2 = _inspect_registry_stage(
             exp_dir / "stage2", "stage2_finetune", require_best=True,
             expected_recipe_sha256=cfg_sha,
-            parent_stage1_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+            parent_stage1_sha256=s1.get("best_sha256") if s1["action"] == "skip" else None,
         )
         stages = {"mae_pretrain": s1, "finetune": s2}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
@@ -568,13 +587,13 @@ def inspect_experiment_completion(
         )
         return {"experiment_id": entry["experiment_id"], "architecture": arch, "exp_dir": str(exp_dir),
                 "stages": stages, "action": overall, "completed_verified": overall == "skip",
-                "final_checkpoint": s3.get("final_checkpoint"), "latest_sha256": s3.get("latest_sha256")}
+                "final_checkpoint": s3.get("final_checkpoint"), "best_sha256": s3.get("best_sha256")}
     if arch == "convnextv2":
         cfg = load_convnextv2_config(config_path) if (config_path and config_path.is_file()) else None
         s1 = _inspect_convnextv2_stage(exp_dir / "pretrain", "fcmae_pretrain", cfg)
         s2 = _inspect_convnextv2_stage(
             exp_dir / "finetune", "finetune", cfg,
-            expected_parent_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+            expected_parent_sha256=s1.get("best_sha256") if s1["action"] == "skip" else None,
         )
         stages = {"fcmae_pretrain": s1, "finetune": s2}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
@@ -584,7 +603,7 @@ def inspect_experiment_completion(
         )
         return {"experiment_id": entry["experiment_id"], "architecture": arch, "exp_dir": str(exp_dir),
                 "stages": stages, "action": overall, "completed_verified": overall == "skip",
-                "final_checkpoint": s2.get("final_checkpoint"), "latest_sha256": s2.get("latest_sha256")}
+                "final_checkpoint": s2.get("final_checkpoint"), "best_sha256": s2.get("best_sha256")}
     if arch == "siglip2":
         cfg = load_siglip2_config(config_path or (ROOT / entry["config_path"]))
         st = _inspect_siglip2_stage(exp_dir, cfg)
@@ -1244,6 +1263,7 @@ def _register_final_model(
         "final_checkpoint_sha256": post_check.get("best_sha256") or post_check.get("latest_sha256"),
         "stage_logs": stage_logs,
         "completed_verified": True,
+        "stage_selection": {sid: record.get("selection") for sid, record in (post_check.get("stages") or {}).items() if record.get("selection")},
     })
     return reg_path
 

@@ -216,6 +216,27 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                     settings,
                     run=s1_run["paired_run"],
                 )
+            if dynamic:
+                validation = DynamicHieraMAEDataset(
+                    cohort.samples,
+                    {"known_validation"},
+                    settings["selection_condition"],
+                    settings,
+                    cohort.manifest,
+                    geometry,
+                    bank,
+                    run=s1_run["paired_run"],
+                    atlas=atlas,
+                    known=tuple(cohort.classes.classes.keys()),
+                )
+            else:
+                validation = HieraMAEDataset(
+                    cohort.samples,
+                    {"known_validation"},
+                    settings["selection_condition"],
+                    settings,
+                    run=s1_run["paired_run"],
+                )
             history = fit_stage1(
                 model,
                 ds,
@@ -223,6 +244,7 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                 device,
                 s1_run,
                 stage1_dir,
+                validation_dataset=validation,
                 resume=bool(args.resume and (stage1_dir / "progress.json").is_file()),
                 check_resources=(lambda: check_capacity(device, 0)) if device.type == "cuda" else None,
             )
@@ -288,7 +310,7 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                     seed_run=s2_run["paired_run"], atlas=atlas, known=tuple(cohort.classes.classes.keys()),
                 )
                 val_ds = SharedDynamicDataset(
-                    cohort.samples, {"known_validation"}, settings["selection_condition"],
+                    cohort.samples, {"known_validation", "unknown_validation"}, settings["selection_condition"],
                     cohort.manifest, geometry, bank, arch_key="hiera",
                     mean=settings["mean"], std=settings["std"], flip_probability=0.0, training=False,
                     seed_run=s2_run["paired_run"],
@@ -298,7 +320,7 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                     cohort.samples, {"known_train"}, profile["condition"], img_cfg, run=s2_run["paired_run"], training=True
                 )
                 val_ds = PairedDataset(
-                    cohort.samples, {"known_validation"}, settings["selection_condition"], img_cfg
+                    cohort.samples, {"known_validation", "unknown_validation"}, settings["selection_condition"], img_cfg
                 )
             history = fit_stage2(
                 classifier,
@@ -343,7 +365,7 @@ def _load_stage2_classifier(args, profile: dict, cohort: Cohort):
         raise ValueError("Stage 2 Hiera-MAE checkpoint registry is incomplete or mismatched")
     _s1_path, s1_sha, _s1_state = verify_stage1_artifact(stage1_dir, expected_s1_run, require_complete=True)
     progress = read_json(stage2_dir / "progress.json")
-    best_path = stage_epoch_path(stage2_dir, progress["best_epoch"])
+    best_path = stage2_dir / "best.pt"
     best_sha = progress["best_sha256"]
     state = read_checkpoint(best_path, best_sha)
     if state.get("stage") != "stage2_finetune" or state.get("run") != s2_run or state["parent_stage1"]["checkpoint_sha256"] != s1_sha:

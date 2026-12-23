@@ -16,6 +16,7 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
+from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
 from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
 from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
 
@@ -41,6 +42,7 @@ def save_stage1_checkpoint(
     device: torch.device,
     run: dict,
     history: list[dict],
+    *, selection=None,
 ) -> None:
     enc_state = model.encoder_state_dict()
     proj_state = {k: v.detach().cpu() for k, v in model.projection_head.state_dict().items()}
@@ -60,6 +62,7 @@ def save_stage1_checkpoint(
         "epoch": history[-1]["epoch"],
         "step": history[-1]["global_step"],
         "history": history,
+        "selection": selection,
     }
     atomic_write(path, lambda target: torch.save(state, target))
 
@@ -112,20 +115,20 @@ def verify_stage1_artifact(stage1_dir: Path, expected_run: dict, *, require_comp
     expected_epochs = expected_run["recipe"]["stage1"]["epochs"]
     if not history or [row["epoch"] for row in history] != list(range(1, progress["epoch"] + 1)):
         raise ValueError("Stage 1 progress history is incomplete or malformed")
-    if require_complete and progress["epoch"] != expected_epochs:
+    if require_complete and not progress.get("selection", {}).get("stopping_reason") and progress["epoch"] != expected_epochs:
         raise ValueError(
             f"Stage 1 is incomplete ({progress['epoch']}/{expected_epochs} epochs); "
             "Stage 2 requires a completed Stage 1 run"
         )
-    ckpt_path = stage_epoch_path(stage1_dir, progress["epoch"])
-    ckpt_sha = progress["latest_sha256"]
+    ckpt_path = stage1_dir / "best.pt"
+    ckpt_sha = progress["best_sha256"]
     state = read_checkpoint(ckpt_path, ckpt_sha)
     if (
         state.get("schema") != 1
         or state.get("stage") != "stage1_supcon"
         or state.get("run") != expected_run
-        or state.get("epoch") != progress["epoch"]
-        or state.get("history") != history
+        or state.get("epoch") != progress["best_epoch"]
+        or state.get("history") != history[:progress["best_epoch"]]
     ):
         raise ValueError("Stage 1 checkpoint identity or provenance differs from expected Stage 2 parent")
     if state_dict_digest(state["encoder"]) != state.get("encoder_tensor_sha256"):
@@ -299,6 +302,7 @@ def save_stage2_checkpoint(
     run: dict,
     parent_stage1: dict,
     history: list[dict],
+    *, selection=None,
 ) -> None:
     enc_state = {k: v.detach().cpu() for k, v in probe.encoder.state_dict().items()}
     head_state = {k: v.detach().cpu() for k, v in probe.head.state_dict().items()}
@@ -309,6 +313,7 @@ def save_stage2_checkpoint(
         "parent_stage1": parent_stage1,
         "encoder_tensor_sha256": state_dict_digest(enc_state),
         "head": head_state,
+        "model": probe.state_dict(),
         "head_tensor_sha256": state_dict_digest(head_state),
         "optimizer": optimizer.state_dict(),
         "scheduler": scheduler.state_dict(),
@@ -317,6 +322,7 @@ def save_stage2_checkpoint(
         "epoch": history[-1]["epoch"],
         "step": history[-1]["global_step"],
         "history": history,
+        "selection": selection,
     }
     atomic_write(path, lambda target: torch.save(state, target))
 
@@ -486,6 +492,43 @@ def train_stage2_epoch(
     }
 
 
+@torch.inference_mode()
+def validate_stage1(model, batches, recipe, device, dtype):
+    model.eval()
+    first, second, targets = [], [], []
+    for batch in batches:
+        if any(p != "known_validation" for p in batch["partition"]):
+            raise ValueError("Invalid validation partition")
+        with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
+            z1 = model(batch["view1"].to(device))["projection"]
+            z2 = model(batch["view2"].to(device))["projection"]
+        first.append(z1.float().cpu())
+        second.append(z2.float().cpu())
+        targets.append(batch["label"].cpu())
+    first, second, targets = torch.cat(first), torch.cat(second), torch.cat(targets)
+    sampler = recipe["sampler"]
+    size = sampler["classes_per_batch"] * sampler["samples_per_class"]
+    order = torch.randperm(len(targets), generator=torch.Generator().manual_seed(42))
+    groups = list(order.split(size))
+    if len(groups) > 1 and len(groups[-1]) == 1:
+        groups[-2] = torch.cat((groups[-2], groups.pop()))
+    # Merge a degenerate fixed validation group with its neighbor to retain negatives.
+    i = 0
+    while i < len(groups) and len(groups) > 1:
+        if targets[groups[i]].unique().numel() < 2:
+            neighbor = 1 if i == 0 else i - 1
+            groups[neighbor] = torch.cat((groups[neighbor], groups[i]))
+            groups.pop(i)
+            i = max(0, i - 1)
+        else:
+            i += 1
+    total = 0.
+    for indices in groups:
+        loss, _ = supcon_loss(first[indices], second[indices], targets[indices], temperature=recipe["temperature"])
+        total += float(loss) * len(indices)
+    return total / len(targets)
+
+
 def fit_stage1(
     model: ViTSupConEncoder,
     training_dataset,
@@ -494,15 +537,16 @@ def fit_stage1(
     run: dict,
     stage1_dir: Path,
     *,
+    validation_dataset=None,
     resume: bool = False,
     check_resources=None,
 ) -> list[dict]:
     stage1_dir = Path(stage1_dir)
     with exclusive_writer(stage1_dir / "writer.lock"):
-        return _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume, check_resources)
+        return _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume, check_resources, validation_dataset)
 
 
-def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume, check_resources):
+def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume, check_resources, validation_dataset):
     s1 = recipe["stage1"]
     sampler_cfg = recipe["sampler"]
     run_id = run["paired_run"]
@@ -549,13 +593,24 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
     progress_path = stage1_dir / "progress.json"
     history: list[dict] = []
     status: dict = {}
+    monitor = CheckpointManager(classification=False, contrastive=True, warmup=math.ceil(s1["warmup_updates"] / updates_per_epoch))
+    if any(r.partition != "known_train" for r in training_dataset.rows):
+        raise ValueError("Stage 1 requires known training")
+    if validation_dataset is None or any(r.partition != "known_validation" for r in validation_dataset.rows):
+        raise ValueError("Stage 1 requires known validation")
+    validation_dataset.epoch = 1
+    validation_size = sampler_cfg["classes_per_batch"] * sampler_cfg["samples_per_class"]
+    validation_loader = (DataLoader(validation_dataset, batch_sampler=validation_dataset.batch_sampler(validation_size), num_workers=s1["workers"]) if hasattr(validation_dataset, "batch_sampler") else DataLoader(validation_dataset, batch_size=validation_size, shuffle=False, num_workers=s1["workers"]))
 
     if resume:
         status = json.loads(progress_path.read_text(encoding="utf-8"))
+        monitor.load_state(status["selection"])
         state = read_checkpoint(stage_epoch_path(stage1_dir, status["epoch"]), status["latest_sha256"])
         history = restore_stage1_checkpoint(
             state, model, optimizer, scheduler, scaler, batch_sampler, torch_gen, device, run
         )
+        if state["selection"] != monitor.state:
+            raise ValueError("Stage selection state disagrees with checkpoint")
         del state
         if history != status["history"]:
             raise ValueError("Stage 1 progress history disagrees with checkpoint")
@@ -563,6 +618,9 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
         raise FileExistsError("Existing Stage 1 run requires explicit resume")
 
     for epoch in range(len(history) + 1, s1["epochs"] + 1):
+        if monitor.stopped:
+            break
+        epoch_started = time.perf_counter()
         if check_resources is not None:
             check_resources()
         if device.type == "cuda":
@@ -599,7 +657,13 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
             raise ValueError(
                 f"Stage 1 actual updates ({row['updates']}) differ from scheduled ({updates_per_epoch})"
             )
+        validation_loss = validate_stage1(model, validation_loader, recipe, device, dtype)
+        row.update(epoch_seconds=time.perf_counter() - epoch_started, accumulation=s1["accumulation"], effective_batch_size=validation_size * s1["accumulation"])
+        improved = monitor.observe(epoch, {**row, "validation_loss": validation_loss}, limit=epoch == s1["epochs"])
         entry = {
+            "validation_loss": validation_loss,
+        "accumulation": s1["accumulation"],
+            "selection": {k: v for k, v in monitor.state.items() if k != "history"},
             **row,
             "epoch": epoch,
             "global_step": epoch * updates_per_epoch,
@@ -610,20 +674,32 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
         previous = status
         ckpt = stage_epoch_path(stage1_dir, epoch)
         sampler_state = batch_sampler.state_dict() if batch_sampler is not None else {"mode": "standard_shuffle", "epoch": epoch}
-        save_stage1_checkpoint(ckpt, model, optimizer, scheduler, scaler, sampler_state, torch_gen, device, run, history)
+        save_stage1_checkpoint(ckpt, model, optimizer, scheduler, scaler, sampler_state, torch_gen, device, run, history, selection=monitor.state)
         actual_sha = digest(ckpt)
+        previous_best = status.get("best_epoch")
+        previous_best_sha = status.get("best_sha256")
         status = {
+            "selection": monitor.state,
+            "best_epoch": epoch if improved else previous_best,
+            "best_sha256": actual_sha if improved else previous_best_sha,
             "stage": "stage1_supcon",
             "epoch": epoch,
             "latest_sha256": actual_sha,
             "encoder_tensor_sha256": state_dict_digest(model.encoder.state_dict()),
             "history": history,
         }
+        publish_checkpoint(ckpt, stage1_dir / "last.pt")
+        if improved:
+            publish_checkpoint(ckpt, stage1_dir / "best.pt")
         write_json(progress_path, status)
         stale = previous.get("epoch")
-        if stale is not None and stale != epoch:
-            stage_epoch_path(stage1_dir, stale).unlink(missing_ok=True)
+        for obsolete in {stale, previous_best} - {None, epoch, status["best_epoch"]}:
+            stage_epoch_path(stage1_dir, obsolete).unlink(missing_ok=True)
         print(json.dumps(entry, allow_nan=False), flush=True)
+    publish_checkpoint(stage_epoch_path(stage1_dir, status["best_epoch"]), stage1_dir / "best.pt")
+    best_state = read_checkpoint(stage1_dir / "best.pt", status["best_sha256"])
+    model.encoder.load_state_dict(best_state["encoder"], strict=True)
+    model.projection_head.load_state_dict(best_state["projection_head"], strict=True)
     return history
 
 
@@ -690,6 +766,7 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
     progress_path = stage2_dir / "progress.json"
     history: list[dict] = []
     status: dict = {}
+    monitor = CheckpointManager(warmup=math.ceil(s2["warmup_updates"] / updates_per_epoch))
     if resume:
         status = json.loads(progress_path.read_text(encoding="utf-8"))
         state = read_checkpoint(stage_epoch_path(stage2_dir, status["epoch"]), status["latest_sha256"])
@@ -697,7 +774,8 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
             state, probe, optimizer, scheduler, scaler, torch_gen, device, run, parent_stage1
         )
         del state
-        selected = max(history, key=lambda row: row["known_validation_top1"])["epoch"]
+        monitor.load_state(status["selection"])
+        selected = monitor.state["best_epoch"]
         if (
             history != status["history"]
             or selected != status["best_epoch"]
@@ -708,6 +786,9 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
         raise FileExistsError("Existing Stage 2 run requires explicit resume")
 
     for epoch in range(len(history) + 1, s2["epochs"] + 1):
+        if monitor.stopped:
+            break
+        epoch_started = time.perf_counter()
         if check_resources is not None:
             check_resources()
         if device.type == "cuda":
@@ -718,19 +799,24 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
         )
         if row["updates"] != updates_per_epoch:
             raise ValueError("Stage 2 actual optimizer update count differs from schedule")
-        score = validation_top1(probe, val_loader, device)
+        metrics = classification_validation(probe, val_loader, device)
+        row.update(epoch_seconds=time.perf_counter() - epoch_started, accumulation=s2["accumulation"], effective_batch_size=s2["micro_batch_size"] * s2["accumulation"])
         previous = status
-        improved = score > max((item["known_validation_top1"] for item in history), default=-1.0)
+        improved = monitor.observe(epoch, {**row, **metrics}, limit=epoch == s2["epochs"])
         entry = {
             **row,
             "epoch": epoch,
             "global_step": epoch * updates_per_epoch,
-            "known_validation_top1": score,
+            **metrics,
+            "known_validation_top1": metrics["validation_top1"],
+            "accumulation": s2["accumulation"],
+            "effective_batch_size": s2["micro_batch_size"] * s2["accumulation"],
+            "selection": {k: v for k, v in monitor.state.items() if k != "history"},
             "peak_gpu_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None,
         }
         history.append(entry)
         ckpt = stage_epoch_path(stage2_dir, epoch)
-        save_stage2_checkpoint(ckpt, probe, optimizer, scheduler, scaler, torch_gen, device, run, parent_stage1, history)
+        save_stage2_checkpoint(ckpt, probe, optimizer, scheduler, scaler, torch_gen, device, run, parent_stage1, history, selection=monitor.state)
         actual_sha = digest(ckpt)
         status = {
             "stage": "stage2_linear_probe",
@@ -738,12 +824,19 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
             "latest_sha256": actual_sha,
             "parent_stage1": parent_stage1,
             "history": history,
+            "selection": monitor.state,
             "best_epoch": epoch if improved else previous["best_epoch"],
             "best_sha256": actual_sha if improved else previous["best_sha256"],
         }
+        publish_checkpoint(ckpt, stage2_dir / "last.pt")
+        if improved:
+            publish_checkpoint(ckpt, stage2_dir / "best.pt")
         write_json(progress_path, status)
         stale = {previous.get("epoch"), previous.get("best_epoch")} - {None, epoch, status["best_epoch"]}
         for obsolete in stale:
             stage_epoch_path(stage2_dir, obsolete).unlink(missing_ok=True)
         print(json.dumps(entry, allow_nan=False), flush=True)
+    publish_checkpoint(stage_epoch_path(stage2_dir, status["best_epoch"]), stage2_dir / "best.pt")
+    best_state = read_checkpoint(stage2_dir / "best.pt", status["best_sha256"])
+    probe.load_state_dict(best_state["model"], strict=True)
     return history

@@ -1,9 +1,11 @@
 """Known-label linear probe, evaluation and feature export on a frozen EMA teacher."""
 
 import json
+import time
 from pathlib import Path
 
 import torch
+from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
 from torch.nn import functional as F
 
 from models import DinoLinearClassifier, build_dinov3
@@ -78,7 +80,7 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
     model.to(device)
     fit = make_dataset(samples, {"known_train"}, base["condition"], base, train=True,
                        manifest=manifest, geometry=geometry, bank=bank, atlas=atlas, known=known)
-    validation = make_dataset(samples, {"known_validation"}, base["data"]["selection_condition"], base,
+    validation = make_dataset(samples, {"known_validation", "unknown_validation"}, base["data"]["selection_condition"], base,
                               manifest=manifest, geometry=geometry, bank=bank)
     if not len(fit) or not len(validation):
         raise ValueError("Linear training requires nonempty known training and validation partitions")
@@ -86,7 +88,10 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=opts["epochs"])
     generator = torch.Generator()
     progress = {"epoch": 0, "best_epoch": 0, "best_top1": -1.0}
+    monitor = CheckpointManager()
     best = None
+    best_sha = None
+    global_step = 0
     provenance = resume_provenance(device)
     if resume:
         state = read_checkpoint(path, identity)
@@ -96,7 +101,12 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
         scheduler.load_state_dict(state["scheduler"])
         restore_rng(state["rng"], generator, device)
         progress, best = state["progress"], state["best"]
+        monitor.load_state(state["selection"])
+        best_sha = state["best_sha256"]
+        global_step = state["global_step"]
     for epoch in range(progress["epoch"], opts["epochs"]):
+        if monitor.stopped:
+            break
         model.train()
         fit.epoch = epoch
         if hasattr(fit, "batch_sampler") and getattr(fit, "operation", "E1") != "E1":
@@ -107,38 +117,66 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
             order = torch.randperm(len(fit), generator=generator).tolist()
             batches = loader(fit, runtime, device, sampler=order, batch_size=opts["batch_size"])
             val_batches = loader(validation, runtime, device, batch_size=opts["batch_size"])
+        started = time.perf_counter()
         train_loss = 0.0
+        train_correct = 0
         for batch in batches:
             optimizer.zero_grad(set_to_none=True)
             logits = model(batch["image"].to(device, non_blocking=True))
             targets = batch["label"].to(device, non_blocking=True)
+            train_correct += int((logits.argmax(1) == targets).sum())
             loss = F.cross_entropy(logits, targets)
             if not loss.isfinite():
                 raise FloatingPointError("Nonfinite linear probe loss")
             loss.backward()
             optimizer.step()
+            global_step += 1
             train_loss += loss.item() * len(targets)
         scheduler.step()
-        accuracy = top1(model, val_batches, device)
+        metrics = classification_validation(model, val_batches, device)
+        metrics.update(train_top1=train_correct / len(fit), train_loss=train_loss / len(fit),
+                       learning_rate=scheduler.get_last_lr()[0], effective_batch_size=opts["batch_size"],
+                       accumulation=1, epoch_seconds=time.perf_counter() - started)
+        accuracy = metrics["validation_top1"]
         progress["epoch"] = epoch + 1
-        if accuracy > progress["best_top1"]:
+        previous_best_epoch = progress["best_epoch"]
+        if monitor.observe(epoch + 1, {**metrics, "train_loss": train_loss / len(fit)}, limit=epoch + 1 == opts["epochs"]):
             progress.update(best_top1=accuracy, best_epoch=epoch + 1)
             best = {key: value.detach().cpu().clone() for key, value in model.head.state_dict().items()}
-        checkpoint_state(path, identity, progress=progress, head=model.head.state_dict(), best=best,
+            selected = path.with_name(f"best-{epoch + 1:06}.pt")
+            checkpoint_state(selected, identity, progress=progress, model=model.state_dict(), head=best, metrics=metrics)
+            best_sha = digest(selected)
+        checkpoint_state(path, identity, selection=monitor.state, progress=progress, best_sha256=best_sha, global_step=global_step, model=model.state_dict(), head=model.head.state_dict(), best=best,
                          optimizer=optimizer.state_dict(), scheduler=scheduler.state_dict(),
                          rng=capture_rng(device, generator), resume_provenance=provenance)
+        publish_checkpoint(path, path.with_name("last.pt"))
+        selected = path.with_name(f"best-{progress['best_epoch']:06}.pt")
+        publish_checkpoint(selected, path.with_name("best.pt"))
+        if previous_best_epoch and previous_best_epoch != progress["best_epoch"]:
+            path.with_name(f"best-{previous_best_epoch:06}.pt").unlink(missing_ok=True)
         report({**progress, "known_validation_top1": accuracy, "train_cross_entropy": train_loss / len(fit)})
+
+    selected = path.with_name(f"best-{progress['best_epoch']:06}.pt")
+    if digest(selected) != best_sha:
+        raise ValueError("Best linear checkpoint failed integrity verification")
+    model.load_state_dict(read_checkpoint(selected, identity)["model"], strict=True)
 
 
 def load_probe(num_classes, directory, base, source_stage, device):
     model, identity = classifier_from_ssl(Path(directory), base, source_stage, num_classes)
     path = Path(directory) / "linear" / source_stage / "latest.pt"
     state = read_checkpoint(path, identity)
-    if state["progress"]["epoch"] != base["recipe"]["linear"]["epochs"]:
+    if not state.get("selection", {}).get("stopping_reason") and state["progress"]["epoch"] != base["recipe"]["linear"]["epochs"]:
         raise ValueError("Complete the linear probe before final test evaluation")
-    model.head.load_state_dict(state["best"], strict=True)
+    selected = path.with_name(f"best-{state['progress']['best_epoch']:06}.pt")
+    if digest(selected) != state["best_sha256"] or digest(path.with_name("best.pt")) != state["best_sha256"]:
+        raise ValueError("Missing or corrupt best linear checkpoint")
+    best_state = read_checkpoint(selected, identity)
+    if best_state["progress"]["best_epoch"] != state["progress"]["best_epoch"]:
+        raise ValueError("Best linear checkpoint disagrees with resume state")
+    model.load_state_dict(best_state["model"], strict=True)
     provenance = {"teacher_stage": source_stage, "teacher_sha256": identity["parent_sha256"],
-                  "linear_checkpoint": state["progress"], "linear_checkpoint_sha256": digest(path)}
+                  "linear_checkpoint": state["progress"], "linear_checkpoint_sha256": state["best_sha256"]}
     return model.to(device).eval(), provenance
 
 
@@ -156,7 +194,7 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
     runtime = settings["runtime"]
     batch_size = settings["linear"]["batch_size"]
     cal_condition = base["data"]["selection_condition"] if base["condition"] == "E5" else base["condition"]
-    validation = make_dataset(samples, {"known_validation"}, cal_condition, base,
+    validation = make_dataset(samples, {"known_validation", "unknown_validation"}, cal_condition, base,
                               manifest=manifest, geometry=geometry, bank=bank)
     test = make_dataset(samples, {"known_test", "unknown_test"}, test_condition, base,
                         manifest=manifest, geometry=geometry, bank=bank)

@@ -1,10 +1,12 @@
 """Paired full visual fine-tuning with class-aware sigmoid loss and epoch resume."""
 
 from collections import Counter
+import time
 from hashlib import sha256
 from pathlib import Path
 
 import torch
+from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
 from timm.optim import param_groups_weight_decay
 
 from convnextv2.data import epoch_groups, loader
@@ -24,10 +26,12 @@ def update(model, batches, optimizer, scaler, device, dtype, clip):
     for _ in range(16):
         optimizer.zero_grad(set_to_none=True)
         totals = [0., 0., 0.]
+        correct = 0
         for batch in batches:
             images, labels = batch["image"].to(device), batch["label"].to(device)
             with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
                 logits = model(images)
+            correct += int((logits.argmax(1) == labels).sum())
             terms = class_aware_loss(logits, labels)
             scaler.scale(terms[0] * (len(images) / count)).backward()
             for i, value in enumerate(terms):
@@ -39,22 +43,14 @@ def update(model, batches, optimizer, scaler, device, dtype, clip):
             continue
         scaler.step(optimizer)
         scaler.update()
-        return dict(zip(LOSS_KEYS, totals, strict=True))
+        return {**dict(zip(LOSS_KEYS, totals, strict=True)), "correct": correct}
     raise FloatingPointError("SigLIP 2 exceeded the retry budget for nonfinite FP16 gradients")
 
 
 @torch.inference_mode()
 def validate(model, validation, base, device):
-    model.eval()
-    totals = Counter()
-    for batch in batches_for(validation, base, device):
-        labels = batch["label"].to(device)
-        logits = model(batch["image"].to(device))
-        terms = class_aware_loss(logits, labels)
-        totals.update({name: float(value) * len(labels) for name, value in zip(LOSS_KEYS, terms, strict=True)})
-        totals["correct"] += int((logits.argmax(1) == labels).sum())
-    return {"validation_top1": totals["correct"] / len(validation),
-            **{f"validation_{name}": totals[name] / len(validation) for name in LOSS_KEYS}}
+    return classification_validation(model, batches_for(validation, base, device), device,
+                                     loss_fn=lambda logits, labels: class_aware_loss(logits, labels)[0])
 
 
 def run_provenance(base, device, dtype):
@@ -80,7 +76,7 @@ def run_provenance(base, device, dtype):
 def fit(model, train, validation, root, base, device, *, resume=False, report=print):
     runtime, training = (base["recipe"][key] for key in ("runtime", "training"))
     for dataset, partition in ((train, "known_train"), (validation, "known_validation")):
-        if not len(dataset) or any(row.partition != partition or row.label < 0 for row in dataset.rows):
+        if not len(dataset) or any((row.partition != "known_train" or row.label < 0) if partition == "known_train" else (row.partition not in {"known_validation", "unknown_validation"} or (row.partition == "known_validation") != (row.label >= 0)) for row in dataset.rows):
             raise ValueError(f"Require exclusively labeled {partition} exposures")
     if resume != (root / "latest.json").is_file():
         raise ValueError("An existing run requires --resume, and --resume requires latest.json")
@@ -102,9 +98,10 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
     scaler = torch.amp.GradScaler(device.type, enabled=dtype == torch.float16)
     sampler = torch.Generator()
     budget = {"effective_batch_size": effective, "updates_per_epoch": updates, "epochs": training["epochs"],
-              "training_samples": len(train), "known_validation_samples": len(validation),
+              "training_samples": len(train), "known_validation_samples": sum(row.partition == "known_validation" for row in validation.rows), "unknown_validation_samples": sum(row.partition == "unknown_validation" for row in validation.rows),
               "planned_optimizer_steps": schedule["steps"], "dropped_tail_per_epoch": dropped,
               "planned_sample_exposures": schedule["steps"] * effective}
+    monitor = CheckpointManager(warmup=training["warmup_epochs"])
     record = best_record = best_metric = None
     completed = 0
     if resume:
@@ -120,9 +117,13 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
         completed, best_record, best_metric = state["epoch"], state["best_checkpoint"], state["best_metric"]
         if record["optimizer_steps"] != completed * updates or state["global_step"] != completed * updates:
             raise ValueError("Stored optimizer progress disagrees with the epoch boundary")
+        monitor.load_state(state["selection"])
         del state
     report({"budget": budget, "provenance": provenance})
     for epoch in range(completed, training["epochs"]):
+        if monitor.stopped:
+            break
+        started = time.perf_counter()
         train.epoch = epoch
         plan = epoch_groups(train, runtime, epoch, sampler)
         batches = iter(loader(train, [batch for group in plan for batch in group], runtime, device))
@@ -134,31 +135,40 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
             scheduler.step()
         metrics = validate(model, validation, base, device)
         step = (epoch + 1) * updates
-        if best_metric is None or metrics["validation_top1"] > best_metric:
-            best_metric = metrics["validation_top1"]
+        if monitor.observe(epoch + 1, metrics, limit=epoch + 1 == training["epochs"]):
+            best_metric = monitor.state["best_metric"]
             best_record = save_checkpoint(root / "best", base, step, best_record,
                                           checkpoint_format=CHECKPOINT_FORMAT, model=model.state_dict(),
-                                          epoch=epoch + 1, provenance=provenance)
+                                          epoch=epoch + 1, provenance=provenance, metrics=metrics, selection=monitor.state)
         metrics.update({f"train_{key}": totals[key] / (updates * effective) for key in LOSS_KEYS},
-                       sample_exposures=step * effective,
+                       sample_exposures=step * effective, train_top1=totals["correct"] / (updates * effective),
+                       effective_batch_size=effective, accumulation=runtime["accumulation"],
+                       learning_rate=scheduler.get_last_lr()[0], epoch_seconds=time.perf_counter() - started,
                        physical_batch_counts=dict(Counter(len(batch) for group in plan for batch in group)),
                        log_similarity_scale=float(model.logit_scale.detach().item()),
                        similarity_bias=float(model.logit_bias.detach().item()))
+        monitor.state["history"][-1].update(metrics)
+        publish_checkpoint(root / "best" / f"state-{best_record['slot']}.pt", root / "best.pt")
         record = save_checkpoint(root, base, step, record, checkpoint_format=CHECKPOINT_FORMAT,
                                  model=model.state_dict(), optimizer=optimizer.state_dict(),
                                  scheduler=scheduler.state_dict(), scaler=scaler.state_dict(),
                                  rng=capture_rng(device, sampler), epoch=epoch + 1, global_step=step,
-                                 best_metric=best_metric, best_checkpoint=best_record, metrics=metrics,
+                                 best_metric=best_metric, best_checkpoint=best_record, metrics=metrics, selection=monitor.state,
                                  budget=budget, provenance=provenance)
         report({"epoch": epoch + 1, "global_step": step, **metrics, "checkpoint_sha256": record["sha256"]})
+    state, _ = read_checkpoint(root / "best", base, checkpoint_format=CHECKPOINT_FORMAT, record=best_record)
+    model.load_state_dict(state["model"], strict=True)
+    publish_checkpoint(root / "best" / f"state-{best_record['slot']}.pt", root / "best.pt")
     return record
 
 
 def restore_best(model, root, base):
     final, _ = read_checkpoint(root, base, checkpoint_format=CHECKPOINT_FORMAT)
-    if final["epoch"] != base["recipe"]["training"]["epochs"]:
+    if not final.get("selection", {}).get("stopping_reason") and final["epoch"] != base["recipe"]["training"]["epochs"]:
         raise ValueError("Complete the configured run before evaluating its best checkpoint")
     best_record = final["best_checkpoint"]
+    if digest(root / "best.pt") != best_record["sha256"]:
+        raise ValueError("Missing or corrupt best checkpoint")
     del final
     state, record = read_checkpoint(root / "best", base, checkpoint_format=CHECKPOINT_FORMAT, record=best_record)
     model.load_state_dict(state["model"], strict=True)

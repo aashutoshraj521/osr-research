@@ -97,7 +97,11 @@ class Detector:
                 scores, extra = score_batch(self, values, batch.logits, primary)
                 if not np.isfinite(scores).all():
                     raise FloatingPointError("Detector produced a nonfinite knownness score")
-                yield Scores(scores, primary, extra, batch.rows)
+                rows = batch.rows
+                if predictions:
+                    rankings = np.argsort(-batch.logits, axis=1, kind="stable")[:, :5]
+                    rows = [{**row, "top_classes": ranking.tolist()} for row, ranking in zip(rows, rankings, strict=True)]
+                yield Scores(scores, primary, extra, rows)
 
     def save(self, path):
         write_package(path, {

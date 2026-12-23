@@ -1,0 +1,5 @@
+{
+  "classification": {"patience": 15, "min_delta": 0.001},
+  "reconstruction": {"patience": 20, "min_delta": 0.0},
+  "contrastive": {"patience": 15, "min_delta": 0.0}
+}

@@ -13,6 +13,7 @@ from timm.optim import param_groups_weight_decay
 import torch
 from torch.nn import functional as F
 
+from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
 from dinov3.trainer import environment, precision
 from models import build_convnextv2_base
 from optimization import warmup_cosine_lr_multiplier
@@ -55,9 +56,17 @@ def read_checkpoint(directory, identity, *, complete=False, checkpoint_format=CH
     state = torch.load(path, map_location="cpu", weights_only=True)
     if state["format"] != checkpoint_format or state["identity"] != identity:
         raise ValueError(f"Checkpoint condition, data, recipe or stage mismatch: {path}")
-    if complete and state["progress"]["optimizer_steps"] != identity["recipe"][identity["stage"]]["steps"]:
+    if complete and not state.get("selection", {}).get("stopping_reason") and state["progress"]["optimizer_steps"] != identity["recipe"][identity["stage"]]["steps"]:
         raise ValueError(f"Complete {identity['stage']} before using its checkpoint")
     return state, record
+
+
+def read_best(directory, identity):
+    state, _ = read_checkpoint(directory, identity, complete=True)
+    record = state["best_checkpoint"]
+    if digest(directory / "best.pt") != record["sha256"]:
+        raise ValueError("Missing or corrupt best checkpoint")
+    return read_checkpoint(directory / "best", identity, record=record)
 
 
 def save_checkpoint(directory, identity, step, previous, *, checkpoint_format=CHECKPOINT_FORMAT, **state):
@@ -65,7 +74,8 @@ def save_checkpoint(directory, identity, step, previous, *, checkpoint_format=CH
     path = directory / f"state-{slot}.pt"
     atomic_write(path, lambda stream: torch.save(
         {"format": checkpoint_format, "identity": identity, **state}, stream))
-    record = {"slot": slot, "sha256": digest(path), "optimizer_steps": step}
+    publish_checkpoint(path, directory / "last.pt")
+    record = {"slot": slot, "path": path.name, "sha256": digest(path), "optimizer_steps": step}
     write_json(directory / "latest.json", record)
     return record
 
@@ -89,12 +99,8 @@ def setup_model(root, base, stage, *, resume=False):
     initialization = tensor_digest(model)
     if stage == "finetune":
         identity = stage_identity(base, "pretrain")
-        if resume:
-            _, record = latest(root / "pretrain")
-        else:
-            checkpoint, record = read_checkpoint(
-                root / "pretrain", identity, complete=True, checkpoint_format=CHECKPOINT_FORMAT,
-            )
+        checkpoint, record = read_best(root / "pretrain", identity)
+        if not resume:
             transfer = transfer_encoder(model, checkpoint["model"])
         return model, stage_identity(base, stage, parent=record["sha256"]), transfer, initialization
     return model, stage_identity(base, stage), transfer, initialization
@@ -172,6 +178,8 @@ def batch_terms(model, batch, device, stage, hidden=None, *, objective=None):
 
 @torch.inference_mode()
 def validate(model, dataset, runtime, device, stage, amp_dtype, *, objective=None):
+    if stage == "finetune":
+        return classification_validation(model, loader(dataset, evaluation_batches(dataset, runtime["micro_batch_size"]), runtime, device), device, dtype=amp_dtype)
     model.eval()
     total = numerator = hits = 0
     coverage = Counter()
@@ -237,10 +245,13 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
     for _ in range(16):
         optimizer.zero_grad(set_to_none=True)
         total = 0.0
+        correct = 0
         for batch, mask in zip(batches, masks, strict=True):
             with (batch_context(model, batch) if batch_context else nullcontext(),
                   torch.autocast(device.type, dtype=amp_dtype, enabled=amp_dtype is not None)):
-                numerator, _, _ = batch_terms(model, batch, device, stage, mask, objective=objective)
+                numerator, _, hits = batch_terms(model, batch, device, stage, mask, objective=objective)
+            if hits is not None:
+                correct += int(hits)
             value = float(numerator.detach())
             if not math.isfinite(value):
                 raise FloatingPointError(f"Nonfinite {stage} objective")
@@ -274,6 +285,7 @@ def optimizer_update(model, batches, optimizer, scaler, device, stage, amp_dtype
             if coverage is not None and stage == "pretrain":
                 coverage.update(stats)
             if stats_out is not None:
+                stats_out["correct"] = correct
                 stats_out["overflow_retries"] = retries
                 stats_out["attempts"] = retries + 1
                 stats_out["grad_norm"] = grad_norm if grad_norm is not None and math.isfinite(grad_norm) else None
@@ -298,7 +310,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
     runtime, opts = config["runtime"], config[stage]
     if (not len(validation) or not len(train)
             or any(row.partition != "known_train" or row.label < 0 for row in train.rows)
-            or any(row.partition != "known_validation" or row.label < 0 for row in validation.rows)):
+            or any(row.partition not in ({"known_validation"} if stage == "pretrain" else {"known_validation", "unknown_validation"}) or (row.partition == "known_validation") != (row.label >= 0) for row in validation.rows)):
         raise ValueError("Require exclusively known training and known validation data in each respective loader")
     directory = root / stage
     if resume != (directory / "latest.json").is_file():
@@ -326,7 +338,8 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
     provenance = {"git_commit": git_head(), "environment": current_environment,
                   "scratch_initialization_sha256": initialization}
     progress = {"optimizer_steps": 0, "epoch": 0, "update_in_epoch": 0, "sample_exposures": 0}
-    record = None
+    record = best_record = None
+    monitor = CheckpointManager(classification=stage == "finetune", warmup=math.ceil(opts["warmup_steps"] / per_epoch))
     if resume:
         state, record = read_checkpoint(directory, identity, checkpoint_format=checkpoint_format)
         saved_environment = state["provenance"]["environment"]
@@ -342,12 +355,19 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
         scaler.load_state_dict(state["scaler"])
         restore_rng(state["rng"], sampler, device)
         progress, transfer, provenance = state["progress"], state["encoder_transfer"], state["provenance"]
+        monitor.load_state(state["selection"])
+        best_record = state["best_checkpoint"]
         del state
     bind_initialization(root.parent / f"{directory.name}-initialization", initialization)
     report({"stage": stage, "budget": budget, "environment": current_environment, "encoder_transfer": transfer})
-    train_numerator = train_units = 0
+    train_numerator = train_units = train_correct = epoch_seconds = 0
     train_coverage = Counter()
-    while progress["optimizer_steps"] < opts["steps"]:
+    if resume:
+        saved, _ = read_checkpoint(directory, identity, checkpoint_format=checkpoint_format)
+        train_numerator, train_units, train_correct, epoch_seconds, coverage = saved["epoch_accumulators"]
+        train_coverage.update(coverage)
+        del saved
+    while progress["optimizer_steps"] < opts["steps"] and not monitor.stopped:
         epoch = progress["epoch"]
         train.epoch = epoch
         epoch_plan = epoch_groups(train, runtime, epoch, sampler)[progress["update_in_epoch"]:]
@@ -359,15 +379,18 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
                 torch.cuda.synchronize(device)
             started = time.perf_counter()
             lr = scheduler.get_last_lr()[0]
+            update_stats = {}
             loss, units = optimizer_update(model, [next(batches) for _ in group], optimizer, scaler,
                                            device, stage, amp_dtype, opts["gradient_clip"], epoch,
-                                           objective=objective, coverage=train_coverage)
+                                           objective=objective, coverage=train_coverage, stats_out=update_stats)
+            train_correct += update_stats["correct"]
             train_numerator += loss * units
             train_units += units
             scheduler.step()
             if device.type == "cuda":
                 torch.cuda.synchronize(device)
             elapsed = time.perf_counter() - started
+            epoch_seconds += elapsed
             peak = torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None
             progress["optimizer_steps"] += 1
             progress["sample_exposures"] += effective
@@ -377,21 +400,35 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
             if end_epoch:
                 progress.update(epoch=epoch + 1, update_in_epoch=0)
             if end_epoch or step == opts["steps"] or step % runtime["checkpoint_every"] == 0:
-                metrics = validate(model, validation, runtime, device, stage, amp_dtype, objective=objective)
+                boundary = end_epoch or step == opts["steps"]
+                metrics = validate(model, validation, runtime, device, stage, amp_dtype, objective=objective) if boundary else {}
                 if stage == "pretrain":
                     metrics.update(**objective, train_reconstruction_denominator=train_units,
                                    train_mask_coverage=summarize_coverage(train_coverage))
                 metrics.update(train_loss=train_numerator / train_units, train_units=train_units, learning_rate=lr,
-                               train_images_per_second=effective / elapsed, peak_gpu_allocated_bytes=peak)
+                               train_images_per_second=effective / elapsed, peak_gpu_allocated_bytes=peak,
+                               train_top1=train_correct / train_units if stage == "finetune" else None,
+                               effective_batch_size=effective, accumulation=runtime["accumulation"], epoch_seconds=epoch_seconds)
+                if boundary:
+                    if monitor.observe(epoch + 1, metrics, limit=step == opts["steps"]):
+                        best_record = save_checkpoint(directory / "best", identity, step, best_record,
+                            model=model.state_dict(), metrics=metrics, selection=monitor.state,
+                            progress=progress, checkpoint_format=checkpoint_format)
+                        publish_checkpoint(directory / "best" / f"state-{best_record['slot']}.pt", directory / "best.pt")
                 record = save_checkpoint(
                     directory, identity, step, record, model=model.state_dict(), optimizer=optimizer.state_dict(),
                     scheduler=scheduler.state_dict(), scaler=scaler.state_dict(), progress=progress,
                     rng=capture_rng(device, sampler), provenance=provenance, budget=budget,
                     encoder_transfer=transfer, metrics=metrics, checkpoint_format=checkpoint_format,
+                    selection=monitor.state, best_checkpoint=best_record,
+                    epoch_accumulators=(0, 0, 0, 0, {}) if boundary else (train_numerator, train_units, train_correct, epoch_seconds, dict(train_coverage)),
                 )
                 report({**progress, **metrics, "checkpoint_sha256": record["sha256"]})
-                train_numerator = train_units = 0
-                train_coverage.clear()
-            if step == opts["steps"]:
+                if boundary:
+                    train_numerator = train_units = train_correct = epoch_seconds = 0
+                    train_coverage.clear()
+            if step == opts["steps"] or monitor.stopped:
                 break
+    best_state, _ = read_best(directory, identity)
+    model.load_state_dict(best_state["model"], strict=True)
     return record

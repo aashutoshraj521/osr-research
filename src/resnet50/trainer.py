@@ -7,6 +7,7 @@ import math
 import time
 
 import torch
+from experiments.checkpointing import CheckpointManager, publish_checkpoint
 
 from convnextv2.data import epoch_groups, loader
 from convnextv2.trainer import (
@@ -14,7 +15,7 @@ from convnextv2.trainer import (
 )
 from dinov3.trainer import environment, precision
 from models import build_resnet50
-from standard_vit.repro import bind_initialization, capture_rng, initialize_rng, restore_rng, seed
+from standard_vit.repro import bind_initialization, capture_rng, digest, initialize_rng, restore_rng, seed
 from .buckets import update_groups
 from .schedule import (
     adaptive_lr_values, advance_scheduler_state, build_adaptive_plan,
@@ -197,9 +198,11 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         "max_effective_batch_size": batch_schedule["max_effective_batch_size"],
         "physical_batch_size": runtime["micro_batch_size"],
         "training_samples": len(train),
-        "known_validation_samples": len(validation),
+        "known_validation_samples": sum(row.partition == "known_validation" for row in validation.rows), "unknown_validation_samples": sum(row.partition == "unknown_validation" for row in validation.rows),
         "dynamic": dynamic,
     }
+    transitions = [phase["start_epoch"] for phase in batch_schedule["phases"]]
+    monitor = CheckpointManager(warmup=max(options["warmup_epochs"], max(transitions)))
     record = best_record = best_metric = None
     completed = 0
     cumulative_updates = 0
@@ -230,10 +233,13 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         cumulative_exposures = state["sample_exposures_total"]
         best_record = state["best_checkpoint"]
         best_metric = state["best_metric"]
+        monitor.load_state(state["selection"])
         del state
 
     report({"budget": budget, "schedule_identity": sched_identity, "provenance": provenance})
     for epoch in range(completed, options["epochs"]):
+        if monitor.stopped:
+            break
         epoch_spec = adaptive_plan["epochs"][epoch]
         effective = epoch_spec["effective_batch_size"]
         expected_updates = epoch_spec["planned_updates"]
@@ -258,6 +264,7 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         train_started = epoch_started
         model.train()
         loss = 0.0
+        train_correct = 0
         exposures_before = 0
         epoch_overflow_retries = 0
         grad_norms = []
@@ -285,6 +292,7 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
             exposures_before += count
             cumulative_updates += 1
             loss += value * count
+            train_correct += update_stats["correct"]
             epoch_overflow_retries += update_stats["overflow_retries"]
             if update_stats["grad_norm"] is not None:
                 grad_norms.append(update_stats["grad_norm"])
@@ -309,18 +317,19 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         host_memory = _host_memory_snapshot()
         cumulative_exposures += exposures_before
 
-        if best_metric is None or metrics["validation_top1"] > best_metric:
-            best_metric = metrics["validation_top1"]
+        if monitor.observe(epoch + 1, metrics, limit=epoch + 1 == options["epochs"]):
+            best_metric = monitor.state["best_metric"]
             best_record = save_checkpoint(
                 root / "best", base, cumulative_updates, best_record,
                 checkpoint_format=ADAPTIVE_CHECKPOINT_FORMAT, model=model.state_dict(),
-                epoch=epoch + 1, provenance=provenance, schedule_identity=sched_identity,
+                epoch=epoch + 1, provenance=provenance, schedule_identity=sched_identity, metrics=metrics, selection=monitor.state,
             )
 
         partial_group_sizes = [size for size in group_sizes if size < effective]
         momentum_buffers = sum(1 for st in optimizer.state.values() if "momentum_buffer" in st)
         metrics.update(
             train_loss=loss / exposures_before,
+            train_top1=train_correct / exposures_before,
             train_loss_weighting="sample_weighted",
             physical_batch_counts=dict(physical_batches),
             physical_batch_size=epoch_spec["physical_batch_size"],
@@ -361,6 +370,8 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
 
         next_phase = (_phase_metadata(adaptive_plan["epochs"][epoch + 1])
                       if epoch + 1 < options["epochs"] else None)
+        monitor.state["history"][-1].update(metrics)
+        publish_checkpoint(root / "best" / f"state-{best_record['slot']}.pt", root / "best.pt")
         record = save_checkpoint(
             root, base, cumulative_updates, record,
             checkpoint_format=ADAPTIVE_CHECKPOINT_FORMAT,
@@ -382,12 +393,16 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
             sample_exposures_total=cumulative_exposures,
             best_metric=best_metric,
             best_checkpoint=best_record,
+            selection=monitor.state,
             metrics=metrics,
             budget=budget,
             provenance=provenance,
         )
         report({"epoch": epoch + 1, "global_step": cumulative_updates, **metrics,
                 "checkpoint_sha256": record["sha256"]})
+    state, _ = read_checkpoint(root / "best", base, checkpoint_format=checkpoint_format_for(base["recipe"]), record=best_record)
+    model.load_state_dict(state["model"], strict=True)
+    publish_checkpoint(root / "best" / f"state-{best_record['slot']}.pt", root / "best.pt")
     return record
 
 
@@ -395,7 +410,7 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
     cfg = base["recipe"]
     runtime, options = cfg["runtime"], cfg["training"]
     for dataset, partition in ((train, "known_train"), (validation, "known_validation")):
-        if not len(dataset) or any(row.partition != partition or row.label < 0 for row in dataset.rows):
+        if not len(dataset) or any((row.partition != "known_train" or row.label < 0) if partition == "known_train" else (row.partition not in {"known_validation", "unknown_validation"} or (row.partition == "known_validation") != (row.label >= 0)) for row in dataset.rows):
             raise ValueError(f"Require exclusively labeled {partition} exposures")
     if resume != (root / "latest.json").is_file():
         raise ValueError("An existing run requires --resume, and --resume requires latest.json")
@@ -435,9 +450,10 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
         "precision": str(dtype or torch.float32),
     }
     budget = {**schedule, "updates_per_epoch": updates, "effective_batch_size": effective,
-              "training_samples": len(train), "known_validation_samples": len(validation),
+              "training_samples": len(train), "known_validation_samples": sum(row.partition == "known_validation" for row in validation.rows), "unknown_validation_samples": sum(row.partition == "unknown_validation" for row in validation.rows),
               "dropped_tail_per_epoch": dropped,
               "planned_sample_exposures": options["epochs"] * (len(train) - dropped)}
+    monitor = CheckpointManager(warmup=options["warmup_epochs"])
     record = best_record = best_metric = None
     completed = 0
     if resume:
@@ -454,9 +470,12 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
         scaler.load_state_dict(state["scaler"])
         restore_rng(state["rng"], sampler, device)
         completed, best_record, best_metric = state["epoch"], state["best_checkpoint"], state["best_metric"]
+        monitor.load_state(state["selection"])
         del state
     report({"budget": budget, "provenance": provenance})
     for epoch in range(completed, options["epochs"]):
+        if monitor.stopped:
+            break
         train.epoch = epoch
         plan = (list(update_groups(train.batch_sampler(runtime["micro_batch_size"]), effective)) if dynamic
                 else epoch_groups(train, runtime, epoch, sampler))
@@ -466,40 +485,54 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
         batches = iter(loader(train, [batch for group in plan for batch in group], runtime, device))
         model.train()
         loss = 0.0
+        train_correct = 0
+        epoch_started = time.perf_counter()
         for group in plan:
+            update_stats = {}
             value, count = optimizer_update(
                 model, [next(batches) for _ in group], optimizer, scaler, device, "finetune", dtype, 0, epoch,
                 restore_buffers_on_overflow=True, batch_context=tail_batchnorm if dynamic else None,
-                loss_denominator=effective if dynamic else None)
+                loss_denominator=effective if dynamic else None, stats_out=update_stats)
+            train_correct += update_stats["correct"]
             scheduler.step()
             loss += value * count
         metrics = validate(model, validation, runtime, device, "finetune", dtype)
         step = (epoch + 1) * updates
-        if best_metric is None or metrics["validation_top1"] > best_metric:
-            best_metric = metrics["validation_top1"]
+        if monitor.observe(epoch + 1, metrics, limit=epoch + 1 == options["epochs"]):
+            best_metric = monitor.state["best_metric"]
             best_record = save_checkpoint(root / "best", base, step, best_record,
                                           checkpoint_format=CHECKPOINT_FORMAT, model=model.state_dict(),
-                                          epoch=epoch + 1, provenance=provenance)
-        metrics.update(train_loss=loss / (len(train) - dropped), physical_batch_counts=dict(physical_batches),
+                                          epoch=epoch + 1, provenance=provenance, metrics=metrics, selection=monitor.state)
+        metrics.update(train_loss=loss / (len(train) - dropped), train_top1=train_correct / (len(train) - dropped),
+                       effective_batch_size=effective, accumulation=runtime["accumulation"],
+                       learning_rate=scheduler.get_last_lr()[0], epoch_seconds=time.perf_counter() - epoch_started,
+                       physical_batch_counts=dict(physical_batches),
                        sample_exposures=(epoch + 1) * (len(train) - dropped))
         if dynamic:
             metrics["singleton_running_statistics_batches"] = physical_batches[1]
+        monitor.state["history"][-1].update(metrics)
+        publish_checkpoint(root / "best" / f"state-{best_record['slot']}.pt", root / "best.pt")
         record = save_checkpoint(root, base, step, record, checkpoint_format=CHECKPOINT_FORMAT,
                                  model=model.state_dict(), optimizer=optimizer.state_dict(),
                                  scheduler=scheduler.state_dict(), scaler=scaler.state_dict(),
                                  rng=capture_rng(device, sampler), epoch=epoch + 1, global_step=step,
-                                 best_metric=best_metric, best_checkpoint=best_record, metrics=metrics,
+                                 best_metric=best_metric, best_checkpoint=best_record, metrics=metrics, selection=monitor.state,
                                  budget=budget, provenance=provenance)
         report({"epoch": epoch + 1, "global_step": step, **metrics, "checkpoint_sha256": record["sha256"]})
+    state, _ = read_checkpoint(root / "best", base, checkpoint_format=checkpoint_format_for(base["recipe"]), record=best_record)
+    model.load_state_dict(state["model"], strict=True)
+    publish_checkpoint(root / "best" / f"state-{best_record['slot']}.pt", root / "best.pt")
     return record
 
 
 def load_best(root, base, device):
     fmt = checkpoint_format_for(base["recipe"])
     final, _ = read_checkpoint(root, base, checkpoint_format=fmt)
-    if final["epoch"] != base["recipe"]["training"]["epochs"]:
+    if not final.get("selection", {}).get("stopping_reason") and final["epoch"] != base["recipe"]["training"]["epochs"]:
         raise ValueError("Complete the configured training budget before using its best checkpoint")
     best_record = final["best_checkpoint"]
+    if digest(root / "best.pt") != best_record["sha256"]:
+        raise ValueError("Missing or corrupt best checkpoint")
     del final
     state, record = read_checkpoint(root / "best", base, checkpoint_format=fmt, record=best_record)
     model = build_resnet50(len(base["class_to_index"]))

@@ -271,6 +271,27 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                     settings,
                     run=s1_run["paired_run"],
                 )
+            if dynamic:
+                validation = DynamicSupConTwoViewDataset(
+                    cohort.samples,
+                    {"known_validation"},
+                    settings["selection_condition"],
+                    settings,
+                    cohort.manifest,
+                    geometry,
+                    bank,
+                    run=s1_run["paired_run"],
+                    atlas=atlas,
+                    known=tuple(cohort.classes.classes.keys()),
+                )
+            else:
+                validation = SupConTwoViewDataset(
+                    cohort.samples,
+                    {"known_validation"},
+                    settings["selection_condition"],
+                    settings,
+                    run=s1_run["paired_run"],
+                )
             history = fit_stage1(
                 model,
                 dataset,
@@ -278,6 +299,7 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                 device,
                 s1_run,
                 stage1_dir,
+                validation_dataset=validation,
                 resume=bool(args.resume and (stage1_dir / "progress.json").is_file()),
                 check_resources=(lambda: check_capacity(device, 0)) if device.type == "cuda" else None,
             )
@@ -348,7 +370,7 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                     seed_run=s2_run["paired_run"], atlas=atlas, known=tuple(cohort.classes.classes.keys()),
                 )
                 validation = SharedDynamicDataset(
-                    cohort.samples, {"known_validation"}, settings["selection_condition"],
+                    cohort.samples, {"known_validation", "unknown_validation"}, settings["selection_condition"],
                     cohort.manifest, geometry, bank, arch_key="vit",
                     mean=settings["mean"], std=settings["std"], flip_probability=0.0, training=False,
                     seed_run=s2_run["paired_run"],
@@ -364,7 +386,7 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                 )
                 validation = PairedDataset(
                     cohort.samples,
-                    {"known_validation"},
+                    {"known_validation", "unknown_validation"},
                     settings["selection_condition"],
                     s2_img_recipe,
                 )
@@ -420,7 +442,7 @@ def _load_stage2_inference_model(args, profile: dict, cohort: Cohort):
     progress = read_json(stage2_dir / "progress.json")
     best_epoch = progress["best_epoch"]
     best_sha = progress["best_sha256"]
-    best_path = stage_epoch_path(stage2_dir, best_epoch)
+    best_path = stage2_dir / "best.pt"
     state = read_checkpoint(best_path, best_sha)
     if (
         state.get("stage") != "stage2_linear_probe"
@@ -433,7 +455,7 @@ def _load_stage2_inference_model(args, profile: dict, cohort: Cohort):
     encoder = build_vit_backbone(dynamic_img_size=allow_rect)
     encoder.load_state_dict(s1_state["encoder"], strict=True)
     probe = build_stage2_probe(encoder, len(s2_run["class_mapping"]))
-    probe.head.load_state_dict(state["head"], strict=True)
+    probe.load_state_dict(state["model"], strict=True)
     probe.freeze_encoder()
     device = torch.device(args.device)
     probe.to(device).eval()

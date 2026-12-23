@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from standard_vit.metrics import calibration_threshold, unknown_detection
+from standard_vit.metrics import calibration_threshold, classification_from_rankings, unknown_detection
 from standard_vit.repro import json_digest
 from .estimators import require_memory
 
@@ -58,7 +58,7 @@ def metrics(rows, classes, threshold, *, curves=True):
     detection = unknown_detection(values, labels, predictions, classes, threshold=threshold)
     result = {
         "closed_set_top1": float(correct[known].mean()),
-        "auroc": detection["auroc"], "auoscr": detection["oscr"],
+        "pr_auc": detection["pr_auc"], "auroc": detection["auroc"], "auoscr": detection["oscr"],
         "fpr_at_95_tpr": detection["fpr_at_95_tpr"], "tnr_at_95_tpr": detection["tnr_at_95_tpr"],
         "actual_test_tpr_at_95_tpr": detection["actual_tpr_at_95_tpr"],
         "known_acceptance": detection["calibrated_known_tpr"],
@@ -66,6 +66,9 @@ def metrics(rows, classes, threshold, *, curves=True):
         "unknown_false_acceptance": detection["calibrated_unknown_fpr"],
         "known_correct_and_accepted": float((correct & accepted)[known].mean()),
     }
+    known_rows = [row for row in rows if row["label"] >= 0]
+    if all("top_classes" in row for row in known_rows):
+        result["known_classification"] = classification_from_rankings([row["top_classes"] for row in known_rows], labels[known], classes)
     if curves:
         result.update(oscr_curve=detection["curve"],
                       distributions={"known": quantiles(values[known]), "unknown": quantiles(values[~known])})

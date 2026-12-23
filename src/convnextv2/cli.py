@@ -187,7 +187,7 @@ def main(argv=None):
                     include_fg_mask=True, read_masks_for_e1_diag=True,
                 )
                 validation = SharedDynamicDataset(
-                    samples, {"known_validation"}, data["selection_condition"], manifest, geometry, bank,
+                    samples, ({"known_validation"} if stage == "pretrain" else {"known_validation", "unknown_validation"}), data["selection_condition"], manifest, geometry, bank,
                     arch_key="convnextv2", mean=settings["mean"], std=settings["std"],
                     flip_probability=0.0, training=False, seed_run=f"convnextv2:{stage}",
                     include_fg_mask=True, read_masks_for_e1_diag=True,
@@ -197,7 +197,7 @@ def main(argv=None):
             else:
                 train = BucketDataset(samples, {"known_train"}, condition, settings, training=True,
                                       masks=masks, require_masks=require_masks)
-                validation = BucketDataset(samples, {"known_validation"}, data["selection_condition"], settings,
+                validation = BucketDataset(samples, ({"known_validation"} if stage == "pretrain" else {"known_validation", "unknown_validation"}), data["selection_condition"], settings,
                                            masks=masks, require_masks=require_masks)
             report({**base, "exposure": exposure, "training": train.summary(), "validation": validation.summary()})
             fit(train, validation, root, base, action, device, resume=args.resume, report=report)

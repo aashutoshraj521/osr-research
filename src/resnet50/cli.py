@@ -149,7 +149,7 @@ def main(argv=None):
             bind_pair(args.run_dir, base)
             bind_training_approval(root, approval, resume=args.resume)
             train = dataset(samples, {"known_train"}, condition, training=True)
-            validation = dataset(samples, {"known_validation"}, data["selection_condition"])
+            validation = dataset(samples, {"known_validation", "unknown_validation"}, data["selection_condition"])
             report({**base, "exposure": exposure, "training": train.summary(), "validation": validation.summary()})
             fit(train, validation, root, base, device, resume=args.resume, report=report)
             return

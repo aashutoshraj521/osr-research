@@ -316,3 +316,10 @@ The review at `243acfa66b85df75d72759a37b08fe0300a11a9c` retains all prior verif
 - `partition.py::validate_partition_manifest` accepts missing canonical classes, incomplete tiers and an unverified stored digest. `evaluate_study.py` creates absent diagnostic commands for five architectures. `standard_vit/study.py::load_cohort` dereferences original YAML acquisition paths before relocation validation. Reproduced by inspection of these exact branches on `6c43d86`.
 
 - Repair sequence: confirmed, in progress, fixed awaiting verification, then seven focused CPU tests passed in 3.992 seconds (`test_pretraining_integration`, `test_revision_readiness`, `test_standard_vit`, `test_experiments_e1_e5`). Independent candidate regeneration and CLI validation passed. The separate physical relocation gate remains open (BUG-018).
+
+
+### BUG-021 — Inconsistent trained-stage checkpoint selection and ConvNeXt latest-weight evaluation
+
+- **Severity** High. **Status** Fixed — awaiting dataset-dependent verification.
+- **Reproduction / evidence** Code inspection at baseline `f37c224`: `src/convnextv2/evaluate.py::load_model` loaded the terminal optimizer checkpoint; `src/{resnet50,siglip2}/trainer.py`, `src/{vit_supcon,hiera_mae}/engine.py` and `src/dinov3/linear.py` used ordinary top-1 for classification selection, and separate ViT/Hiera pretraining selected the terminal epoch. No consistent patience history.
+- **Repair** Shared `CheckpointManager`, known-class balanced selection and tie breaking, objective-specific validation, independent patience, best snapshot restoration, safe evaluation provenance and monitoring-only unknown-validation metrics. Focused CPU policy tests and registry validation passed. Full stage-wise resume, training and evaluation require completed production data and approval gates.

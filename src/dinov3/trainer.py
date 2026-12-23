@@ -8,6 +8,7 @@ import platform
 import time
 
 import torch
+from experiments.checkpointing import publish_checkpoint
 import torchvision
 
 from models import build_dinov3
@@ -309,6 +310,7 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
                          scaler=scaler.state_dict(), rng=capture_rng(device, sampler),
                          anchor=model.anchor.state_dict() if gram else None,
                          initial_weights_sha256=fingerprint, environment=topology, resume_provenance=provenance)
+        publish_checkpoint(path, path.with_name("last.pt"))
 
     if not resume:
         save()
