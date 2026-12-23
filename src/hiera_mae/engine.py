@@ -484,16 +484,27 @@ def fit_stage1(
     with exclusive_writer(stage1_dir / "writer.lock"):
         s1 = recipe["stage1"]
         sampler_rng = torch.Generator().manual_seed(seed("hiera_mae_stage1_sampler", run=run["paired_run"], stream="train"))
-        loader = DataLoader(
-            training_dataset,
-            batch_size=s1["micro_batch_size"],
-            shuffle=True,
-            generator=sampler_rng,
-            num_workers=s1["workers"],
-            pin_memory=s1["pin_memory"],
-            worker_init_fn=make_worker_init_fn(run["paired_run"]),
-            drop_last=False,
-        )
+        use_bucketed = hasattr(training_dataset, "shapes") and getattr(training_dataset, "operation", "E1") != "E1"
+        batch_sampler = training_dataset.batch_sampler(s1["micro_batch_size"]) if use_bucketed else None
+        if batch_sampler is not None:
+            loader = DataLoader(
+                training_dataset,
+                batch_sampler=batch_sampler,
+                num_workers=s1["workers"],
+                pin_memory=s1["pin_memory"],
+                worker_init_fn=make_worker_init_fn(run["paired_run"]),
+            )
+        else:
+            loader = DataLoader(
+                training_dataset,
+                batch_size=s1["micro_batch_size"],
+                shuffle=True,
+                generator=sampler_rng,
+                num_workers=s1["workers"],
+                pin_memory=s1["pin_memory"],
+                worker_init_fn=make_worker_init_fn(run["paired_run"]),
+                drop_last=False,
+            )
         updates_per_epoch = math.ceil(len(loader) / s1["accumulation"])
         optimizer, scheduler = optimizer_and_scheduler(model, s1, updates_per_epoch * s1["epochs"])
         dtype, scaler = precision(device, s1["precision"])
@@ -564,10 +575,25 @@ def fit_stage2(
         sampler_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="train"))
         val_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="known_validation"))
         opts = {"batch_size": s2["micro_batch_size"], "num_workers": s2["workers"], "pin_memory": s2["pin_memory"], "drop_last": False}
-        train_loader = DataLoader(training_dataset, shuffle=True, generator=sampler_rng,
-                                  worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
-        val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_rng,
-                                worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
+        use_bucketed_s2 = hasattr(training_dataset, "shapes") and getattr(training_dataset, "operation", "E1") != "E1"
+        if use_bucketed_s2:
+            train_bs = training_dataset.batch_sampler(s2["micro_batch_size"])
+            val_bs = validation_dataset.batch_sampler(s2["micro_batch_size"]) if hasattr(validation_dataset, "batch_sampler") else None
+            train_loader = DataLoader(
+                training_dataset, batch_sampler=train_bs, num_workers=s2["workers"],
+                pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run["paired_run"]),
+            )
+            val_loader = (
+                DataLoader(validation_dataset, batch_sampler=val_bs, num_workers=s2["workers"],
+                           pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run["paired_run"]))
+                if val_bs is not None else DataLoader(validation_dataset, shuffle=False, generator=val_rng,
+                                                      worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
+            )
+        else:
+            train_loader = DataLoader(training_dataset, shuffle=True, generator=sampler_rng,
+                                      worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
+            val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_rng,
+                                    worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
         updates_per_epoch = math.ceil(len(train_loader) / s2["accumulation"])
         optimizer, scheduler = optimizer_and_scheduler(classifier, s2, updates_per_epoch * s2["epochs"])
         dtype, scaler = precision(device, s2["precision"])

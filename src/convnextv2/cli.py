@@ -85,13 +85,15 @@ def main(argv=None):
         cmd.add_argument("--run-dir", type=Path, required=True)
         cmd.add_argument("--config", type=Path, default=DEFAULT)
         cmd.add_argument("--device", default="cuda:0")
+        cmd.add_argument("--bucket-bank", type=Path, help="Stride-32 bucket bank JSON required for CONVNEXTV2-E2/E3/E5.")
+        cmd.add_argument("--noise-atlas", type=Path, help="Verified noise atlas manifest JSON required for CONVNEXTV2-E5.")
         if name in TRAINING:
             cmd.add_argument("--resume", action="store_true")
             cmd.add_argument("--authorize-training", action="store_true", required=True)
             add_training_evidence(cmd)
         else:
             cmd.add_argument("--output", type=Path, required=True)
-            cmd.add_argument("--condition", choices=tuple(PROFILES.values()))
+            cmd.add_argument("--condition", choices=("original", "foreground", "E1", "E2", "E3", "E4", "E5"))
         if name == "evaluate":
             cmd.add_argument("--artifacts", type=Path, required=True)
             cmd.add_argument("--test-images", type=Path)
@@ -116,13 +118,13 @@ def main(argv=None):
         require_budget(config, action)
     elif config["runtime"]["micro_batch_size"] is None:
         parser.error("Set a micro_batch_size in the resolved recipe")
-    if args.profile in PENDING_ADAPTER_PROFILES:
-        parser.error(
-            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
-            "refusing to silently substitute original/foreground or square stretching."
-        )
     if action == "reconstruct" and (args.grids < 0 or (args.grids and args.grid_dir is None)):
         parser.error("--grids needs a nonnegative count and --grid-dir when positive")
+    cond_code = ALL_CANONICAL_PROFILES[args.profile]
+    if cond_code in {"E2", "E3", "E5"} and action in TRAINING and args.bucket_bank is None:
+        parser.error(f"{args.profile} requires --bucket-bank (stride-32 aligned buckets >= 64)")
+    if cond_code == "E5" and action in TRAINING and args.noise_atlas is None:
+        parser.error("CONVNEXTV2-E5 requires --noise-atlas bound to the frozen bucket bank")
     outputs = []
     if action not in TRAINING:
         outputs.append((args.output, ".parquet" if action == "features" else ".json"))
@@ -164,10 +166,39 @@ def main(argv=None):
             bind_training_approval(root / stage, approval, resume=args.resume)
             if require_masks:
                 exposure["training_geometry"] = training_geometry(manifest, samples)
-            train = BucketDataset(samples, {"known_train"}, condition, settings, training=True,
-                                  masks=masks, require_masks=require_masks)
-            validation = BucketDataset(samples, {"known_validation"}, data["selection_condition"], settings,
-                                       masks=masks, require_masks=require_masks)
+            if args.bucket_bank is not None or cond_code in {"E2", "E3", "E5"}:
+                from experiments.adapters import (
+                    SharedDynamicDataset, close_dataset_masks, load_atlas_for_bank,
+                    load_bucket_bank_dict, load_geometry_for_samples,
+                )
+
+                bank = load_bucket_bank_dict(args.bucket_bank, None, "convnextv2")
+                geometry = load_geometry_for_samples(manifest, samples)
+                atlas = None
+                if cond_code == "E5":
+                    atlas = load_atlas_for_bank(
+                        args.noise_atlas, args.bucket_bank, bank, classes.classes, manifest.parent / "class_mapping.json"
+                    )
+                train = SharedDynamicDataset(
+                    samples, {"known_train"}, cond_code, manifest, geometry, bank,
+                    arch_key="convnextv2", mean=settings["mean"], std=settings["std"],
+                    flip_probability=float(settings["flip_probability"]), training=True,
+                    seed_run=f"convnextv2:{stage}", atlas=atlas, known=tuple(classes.classes.keys()),
+                    include_fg_mask=True, read_masks_for_e1_diag=True,
+                )
+                validation = SharedDynamicDataset(
+                    samples, {"known_validation"}, data["selection_condition"], manifest, geometry, bank,
+                    arch_key="convnextv2", mean=settings["mean"], std=settings["std"],
+                    flip_probability=0.0, training=False, seed_run=f"convnextv2:{stage}",
+                    include_fg_mask=True, read_masks_for_e1_diag=True,
+                )
+                resources.callback(lambda: close_dataset_masks(train))
+                resources.callback(lambda: close_dataset_masks(validation))
+            else:
+                train = BucketDataset(samples, {"known_train"}, condition, settings, training=True,
+                                      masks=masks, require_masks=require_masks)
+                validation = BucketDataset(samples, {"known_validation"}, data["selection_condition"], settings,
+                                           masks=masks, require_masks=require_masks)
             report({**base, "exposure": exposure, "training": train.summary(), "validation": validation.summary()})
             fit(train, validation, root, base, action, device, resume=args.resume, report=report)
             return
@@ -181,14 +212,38 @@ def main(argv=None):
             normalization=("spatial_mean_then_affine_layer_norm" if stage == "finetune"
                            else "spatial_mean_then_nonaffine_layer_norm_eps_1e-6"),
         )
+        use_dynamic = args.bucket_bank is not None or cond_code in {"E2", "E3", "E5"}
+        cal_condition = data["selection_condition"] if condition == "E5" else condition
+        dyn_bank = dyn_geom = None
+        if use_dynamic:
+            from experiments.adapters import (
+                SharedDynamicDataset, close_dataset_masks, load_bucket_bank_dict, load_geometry_for_samples,
+            )
+
+            dyn_bank = load_bucket_bank_dict(args.bucket_bank, None, "convnextv2")
+            dyn_geom = load_geometry_for_samples(manifest, samples)
+
+        def make_eval_ds(rows_in, partitions_in, view_in, *, images=None, with_masks=False):
+            if use_dynamic and images is None:
+                ds_out = SharedDynamicDataset(
+                    rows_in, partitions_in, view_in, manifest, dyn_geom, dyn_bank,
+                    arch_key="convnextv2", mean=settings["mean"], std=settings["std"],
+                    flip_probability=0.0, training=False, seed_run=f"convnextv2:{stage}",
+                    include_fg_mask=with_masks, read_masks_for_e1_diag=with_masks,
+                )
+                resources.callback(lambda: close_dataset_masks(ds_out))
+                return ds_out
+            return BucketDataset(rows_in, partitions_in, view_in, settings, images=images,
+                                 masks=masks if with_masks else None, require_masks=with_masks and require_masks)
+
         if action == "evaluate":
-            validation = BucketDataset(samples, {"known_validation"}, condition, settings)
+            validation = make_eval_ds(samples, {"known_validation"}, cal_condition)
             partitions = {"known_test", "unknown_test"}
             images = None
             if args.test_images is not None:
                 rows = [row for row in samples if row.partition in partitions]
                 images, provenance["diagnostic_images_sha256"] = test_images(args.test_images, rows)
-            test = BucketDataset(samples, partitions, chosen, settings, images=images)
+            test = make_eval_ds(samples, partitions, chosen, images=images)
             bind_export(provenance, model)
             metadata = {"osr": json.dumps(provenance)}
             probes = {}
@@ -196,18 +251,18 @@ def main(argv=None):
                 probes["background_probes"] = study_diagnostics(model, samples, args.data, settings, device,
                                                                 args.probes, attribution=args.attribution)
             metrics = evaluate(model, validation, test, base, device, args.artifacts, metadata)
-            write_json(args.output, {**provenance, "calibration_condition": condition, **metrics, **probes})
+            write_json(args.output, {**provenance, "calibration_condition": cal_condition, **metrics, **probes})
         elif action == "features":
             bind_export(provenance, model, args.classifier_parameters)
-            dataset = BucketDataset(samples, {args.partition}, chosen, settings)
+            dataset = make_eval_ds(samples, {args.partition}, chosen)
             metadata = {"osr": json.dumps(provenance)}
             extract_features(model, dataset, base, device, stage, args.output, metadata)
         else:
             rows = [row for row in samples if row.partition == args.partition]
-            if masks is None:
+            if masks is None and not use_dynamic:
                 masks = PackedMaskIndex(manifest, rows)
                 resources.callback(masks.close)
-            dataset = BucketDataset(rows, {args.partition}, chosen, settings, masks=masks, require_masks=require_masks)
+            dataset = make_eval_ds(rows, {args.partition}, chosen, with_masks=True)
             metrics = reconstruct(model, dataset, base, device, grid_dir=args.grid_dir, grids=args.grids)
             write_json(args.output, {**provenance, "partition": args.partition, **metrics})
         report({"profile": args.profile, "checkpoint_sha256": checkpoint["sha256"], "output": str(args.output)})

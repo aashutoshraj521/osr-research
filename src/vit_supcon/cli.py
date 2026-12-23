@@ -66,6 +66,8 @@ def parse_args(argv=None):
             sub.add_argument("--recipe", type=Path, required=True)
             continue
         sub.add_argument("--device", default="cuda")
+        sub.add_argument("--bucket-bank", type=Path, help="Stride-16 bucket bank JSON required for VIT-E2..VIT-E5.")
+        sub.add_argument("--noise-atlas", type=Path, help="Verified noise atlas manifest JSON required for VIT-E5.")
         if cmd in {"check-readiness", "train-stage1", "resume-stage1", "train-stage2", "resume-stage2"}:
             sub.add_argument("--recipe", type=Path, required=True)
             sub.add_argument("--resources", type=Path)
@@ -165,11 +167,6 @@ def dispatch(args):
     if args.trial < 0:
         raise ValueError("Trial index must be nonnegative")
     profile = config[args.profile] if cmd != "cross-evaluate" else None
-    if args.profile in PENDING_ADAPTER_PROFILES if cmd != "cross-evaluate" else False:
-        raise NotImplementedError(
-            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
-            "refusing to silently substitute original/foreground or square stretching."
-        )
 
     if cmd == "initialize":
         settings = validate_recipe(args.recipe)

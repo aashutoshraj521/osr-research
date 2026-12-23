@@ -188,7 +188,7 @@ class Siglip2IntegrationTests(unittest.TestCase):
             cache_dir = root / "cache"
             common = ["--config", str(recipe_path), "--cache-dir", str(cache_dir)]
             paired = [*common, "--data", str(study), "--device", "cpu"]
-            original, foreground = PROFILES
+            original, foreground = "SIGLIP2-E1", "SIGLIP2-E4"
             runs = root / "runs"
 
             def invoke(action, profile, *args, run_dir=runs):

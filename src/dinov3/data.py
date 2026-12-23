@@ -219,6 +219,192 @@ class SSLDataset(Dataset):
         return self.transform(Image.fromarray(rgb), mask, augmentation_seed)
 
 
+def _round_stride16(value: float) -> int:
+    return max(16, int(round(value / 16.0)) * 16)
+
+
+class DynamicMultiCrop:
+    """Aspect-preserving, background-control-safe E2-E5 MultiCrop for DINOv3 + axial RoPE.
+
+    - Global views retain full bucket ``(H_b, W_b)`` framing (never RandomResizedCrop).
+    - Local views use aspect-preserving stride-16 grids with deterministic shared coordinates
+      across comparable ``E3``/``E4``/``E5`` samples.
+    - For ``E5``, color/blur/solarize apply strictly before mask-based noise compositing so
+      foreground pixels ``E4[M]`` and ``E5[M]`` remain bit-identical before normalization.
+    """
+
+    def __init__(self, crops, *, anchor_size=None, nearly_empty=0.01):
+        self.crops = crops
+        self.anchor_size = anchor_size
+        self.nearly_empty = nearly_empty
+        self.color = v2.Compose([
+            v2.RandomApply([v2.ColorJitter(*crops["jitter_strength"])], p=crops["jitter_probability"]),
+            v2.RandomGrayscale(p=crops["grayscale_probability"]),
+        ])
+        self.blur = v2.GaussianBlur(9, sigma=tuple(crops["blur_sigma"]))
+        self.solarize = v2.RandomSolarize(crops["solarize_threshold"], p=crops["solarize_probability"])
+        self.normalize = v2.Compose([
+            v2.ToImage(), v2.ToDtype(torch.float32, scale=True),
+            v2.Normalize(mean=crops["mean"], std=crops["std"]),
+        ])
+
+    def _apply_e5_safe_aug(self, pil_img: Image.Image, fg_mask: np.ndarray | None,
+                           bg_noise: np.ndarray | None, valid_mask: np.ndarray, *,
+                           blur_prob: float, do_solarize: bool) -> Image.Image:
+        # Apply view transforms deterministically on the image before re-compositing E5 noise/padding.
+        out = self.color(pil_img)
+        if torch.rand(()).item() < blur_prob:
+            out = self.blur(out)
+        if do_solarize:
+            out = self.solarize(out)
+        arr = np.asarray(out, dtype=np.uint8)
+        if bg_noise is not None and fg_mask is not None:
+            return Image.fromarray(np.where(fg_mask[..., None], arr, bg_noise))
+        return Image.fromarray(np.where(valid_mask[..., None], arr, np.uint8(0)))
+
+    def __call__(self, base_rgb: np.ndarray, valid_mask: np.ndarray, fg_mask: np.ndarray | None,
+                 seed_value: int, *, bg_noise: np.ndarray | None = None,
+                 fg_only_rgb: np.ndarray | None = None):
+        h, w = base_rgb.shape[:2]
+        if h % 16 or w % 16:
+            raise ValueError(f"DynamicMultiCrop requires stride-16 bucket dimensions, got {(h, w)}")
+        local_ratio = float(self.crops["local_size"]) / float(self.crops["global_size"])
+        lh, lw = _round_stride16(h * local_ratio), _round_stride16(w * local_ratio)
+        lh, lw = min(lh, h), min(lw, w)
+
+        global_views, local_views, anchor_views = [], [], []
+        diagnostic = [0, 0, 0, 0]
+        src_for_aug = fg_only_rgb if (bg_noise is not None and fg_only_rgb is not None) else base_rgb
+        base_pil = Image.fromarray(src_for_aug)
+
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(seed_value)
+            for index in range(self.crops["global_count"]):
+                flip = torch.rand(()).item() < self.crops["flip_probability"]
+                img = TF.horizontal_flip(base_pil) if flip else base_pil
+                m_fg = np.ascontiguousarray(fg_mask[:, ::-1]) if (flip and fg_mask is not None) else fg_mask
+                m_val = np.ascontiguousarray(valid_mask[:, ::-1]) if flip else valid_mask
+                bg = np.ascontiguousarray(bg_noise[:, ::-1]) if (flip and bg_noise is not None) else bg_noise
+                if self.anchor_size is not None:
+                    anc_ratio = float(self.anchor_size) / float(self.crops["global_size"])
+                    ah, aw = _round_stride16(h * anc_ratio), _round_stride16(w * anc_ratio)
+                    anc_img = TF.resize(img, [ah, aw], InterpolationMode.BICUBIC)
+                    if bg is not None and m_fg is not None:
+                        anc_m = np.asarray(Image.fromarray(m_fg.astype(np.uint8)).resize((aw, ah), Image.Resampling.NEAREST)).astype(bool)
+                        anc_bg = np.asarray(Image.fromarray(bg).resize((aw, ah), Image.Resampling.NEAREST))
+                        anc_img = Image.fromarray(np.where(anc_m[..., None], np.asarray(anc_img), anc_bg))
+                    anchor_views.append(self.normalize(anc_img))
+                prob = self.crops["global_blur_probability"][index % 2]
+                aug_img = self._apply_e5_safe_aug(
+                    img, m_fg, bg, m_val, blur_prob=prob, do_solarize=bool(index % 2),
+                )
+                global_views.append(self.normalize(aug_img))
+
+            for index in range(self.crops["local_count"]):
+                top = int(torch.randint(0, max(h - lh + 1, 1), (1,)).item())
+                left = int(torch.randint(0, max(w - lw + 1, 1), (1,)).item())
+                flip = torch.rand(()).item() < self.crops["flip_probability"]
+                crop_img = base_pil.crop((left, top, left + lw, top + lh))
+                crop_fg = fg_mask[top:top + lh, left:left + lw] if fg_mask is not None else None
+                crop_val = valid_mask[top:top + lh, left:left + lw]
+                crop_bg = bg_noise[top:top + lh, left:left + lw] if bg_noise is not None else None
+                if flip:
+                    crop_img = TF.horizontal_flip(crop_img)
+                    if crop_fg is not None:
+                        crop_fg = np.ascontiguousarray(crop_fg[:, ::-1])
+                    crop_val = np.ascontiguousarray(crop_val[:, ::-1])
+                    if crop_bg is not None:
+                        crop_bg = np.ascontiguousarray(crop_bg[:, ::-1])
+                aug_local = self._apply_e5_safe_aug(
+                    crop_img, crop_fg, crop_bg, crop_val,
+                    blur_prob=self.crops["local_blur_probability"], do_solarize=False,
+                )
+                local_views.append(self.normalize(aug_local))
+                if crop_fg is not None:
+                    fraction = float(crop_fg.mean())
+                    diagnostic[0] += 1
+                    diagnostic[1] += fraction == 0
+                    diagnostic[2] += fraction <= self.nearly_empty
+                    diagnostic[3] += fraction
+
+        return {
+            "global": torch.stack(global_views),
+            "local": torch.stack(local_views) if local_views else torch.empty(0, 3, lh, lw),
+            "anchor": torch.stack(anchor_views) if anchor_views else torch.empty(0),
+            "foreground_diagnostic": torch.tensor(diagnostic),
+            "bucket_hw": torch.tensor([h, w], dtype=torch.long),
+        }
+
+
+class DynamicSSLDataset(Dataset):
+    """E2-E5 DINOv3 SSL/Gram dataset reusing ``SharedDynamicDataset`` + ``DynamicMultiCrop``."""
+
+    def __init__(self, samples, condition, transform: DynamicMultiCrop, manifest, geometry, bank, *,
+                 run_seed, atlas=None, known=(), crops_cfg=None):
+        from experiments.adapters import SharedDynamicDataset
+
+        self.transform = transform
+        self.run_seed = str(run_seed)
+        self.shared = SharedDynamicDataset(
+            samples, {"known_train"}, condition, manifest, geometry, bank,
+            arch_key="dinov3",
+            mean=(crops_cfg or transform.crops)["mean"],
+            std=(crops_cfg or transform.crops)["std"],
+            flip_probability=0.0,  # flip drawn identically per view inside DynamicMultiCrop
+            training=True,
+            seed_run=self.run_seed,
+            atlas=atlas,
+            known=known,
+            include_fg_mask=True,
+        )
+        self.rows = self.shared.rows
+        self.shapes = self.shared.shapes
+        self.condition = condition
+        self.operation = self.shared.operation
+        self.atlas = atlas
+
+    @property
+    def epoch(self):
+        return self.shared.epoch
+
+    @epoch.setter
+    def epoch(self, value):
+        self.shared.epoch = int(value)
+
+    @property
+    def masks(self):
+        return self.shared.masks
+
+    def batch_sampler(self, batch_size):
+        return self.shared.batch_sampler(batch_size)
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, index):
+        row = self.rows[index]
+        # Render deterministic base geometry (flip=False); DynamicMultiCrop applies matched view flips.
+        from experiments.dynamic import Augmentation
+
+        op_for_base = "E4" if self.operation == "E5" else self.operation
+        base_view = self.shared.render_sample(index, operation=op_for_base, draw=Augmentation())
+        bg_noise = None
+        if self.operation == "E5":
+            bg_noise = self.atlas.sample(row.wnid, *base_view.rgb_uint8.shape[:2], require_active=True)
+        aug_seed = seed(
+            "dinov3_multicrop", source=row.source_id, instance=row.instance_id,
+            run=self.run_seed, epoch=self.epoch, stream="augmentation",
+        )
+        return self.transform(
+            base_view.rgb_uint8,
+            base_view.valid_content_mask,
+            base_view.mask,
+            aug_seed,
+            bg_noise=bg_noise,
+            fg_only_rgb=base_view.rgb_uint8 if self.operation == "E5" else None,
+        )
+
+
 def block_mask(grid, count, rng):
     rows, cols = grid
     mask = np.zeros(grid, dtype=bool)

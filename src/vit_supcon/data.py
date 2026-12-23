@@ -437,3 +437,226 @@ class ClassBalancedBatchSampler(Sampler[list[int]]):
         self.plan_epoch(int(state["epoch"]))
         if state.get("plan_sha256") and self.last_telemetry.get("plan_sha256") != state["plan_sha256"]:
             raise ValueError("Restored contrastive batch sampler plan digest mismatch")
+
+
+class DynamicSupConTwoViewDataset(Dataset):
+    """Matched E1-E5 two-view ViT-SupCon dataset backed by ``SharedDynamicDataset``.
+
+    Both augmented views of one instance share the exact same assigned stride-16 bucket
+    while drawing independent deterministic ``view_1`` / ``view_2`` flips and photometric
+    (plus optional ``candidate_strong``) streams.
+    """
+
+    def __init__(
+        self,
+        samples: list[Sample],
+        partitions: set[str],
+        condition: str,
+        recipe: dict,
+        manifest,
+        geometry: dict,
+        bank: dict | None,
+        *,
+        run: str = "",
+        atlas=None,
+        known=(),
+    ):
+        from experiments.adapters import SharedDynamicDataset
+
+        if "known_train" not in partitions or any(p != "known_train" for p in partitions):
+            raise ValueError("SupCon Stage 1 contrastive dataset is strictly restricted to known_train")
+        self.shared = SharedDynamicDataset(
+            samples,
+            partitions,
+            condition,
+            manifest,
+            geometry,
+            bank,
+            arch_key="vit",
+            mean=recipe["mean"],
+            std=recipe["std"],
+            flip_probability=float(recipe["flip_probability"]),
+            training=True,
+            seed_run=run,
+            atlas=atlas,
+            known=known,
+        )
+        self.rows = self.shared.rows
+        self.shapes = self.shared.shapes
+        self.condition = condition
+        self.operation = self.shared.operation
+        self.recipe = recipe
+        self.run = run
+        self.use_candidate_aug = (
+            recipe.get("augmentation_policy") == "candidate_strong"
+            and recipe.get("candidate_augmentations", {}).get("enabled") is True
+        )
+
+    @property
+    def epoch(self) -> int:
+        return self.shared.epoch
+
+    @epoch.setter
+    def epoch(self, value: int) -> None:
+        self.shared.epoch = int(value)
+
+    @property
+    def masks(self):
+        return self.shared.masks
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def _view_tensor(self, index: int, sample: Sample, stream: str) -> tuple[torch.Tensor, torch.Tensor, dict]:
+        from experiments.conditions import normalize_uint8_to_chw_float32
+
+        draw = self.shared.draw_for(sample, stream=stream)
+        if self.use_candidate_aug and self.operation == "E5":
+            # Render E4 foreground on black first so candidate augmentations never bleed noise into foreground.
+            view = self.shared.render_sample(index, operation="E4", draw=draw)
+            rgb = _apply_candidate_rgb_augmentations(view.rgb_uint8, sample, self.recipe, self.run, self.epoch, stream)
+            if view.mask is None:
+                raise ValueError("VIT-E5 candidate augmentation requires an explicit foreground mask")
+            bg = self.shared.atlas.sample(sample.wnid, *rgb.shape[:2], require_active=True)
+            rgb = np.where(view.mask[..., None], rgb, bg)
+        else:
+            view = self.shared.render_sample(index, draw=draw)
+            rgb = view.rgb_uint8
+            if self.use_candidate_aug:
+                rgb = _apply_candidate_rgb_augmentations(rgb, sample, self.recipe, self.run, self.epoch, stream)
+                rgb = np.where(view.valid_content_mask[..., None], rgb, np.uint8(0))
+        tensor = torch.from_numpy(
+            normalize_uint8_to_chw_float32(rgb, mean=self.shared.mean, std=self.shared.std)
+        )
+        valid = torch.from_numpy(view.valid_content_mask.copy())
+        return tensor, valid, {"stream": stream, "flipped": bool(draw.flip)}
+
+    def __getitem__(self, index: int) -> dict:
+        sample = self.rows[index]
+        view1, valid1, meta1 = self._view_tensor(index, sample, "view_1")
+        view2, valid2, meta2 = self._view_tensor(index, sample, "view_2")
+        return {
+            "view1": view1,
+            "view2": view2,
+            "valid1": valid1,
+            "valid2": valid2,
+            "label": sample.label,
+            "instance_id": sample.instance_id,
+            "source_image_id": sample.source_id,
+            "source_split": sample.source_split,
+            "box_idx": sample.box_idx,
+            "wnid": sample.wnid,
+            "partition": sample.partition,
+            "condition": self.condition,
+            "operation": self.operation,
+            "difficulty": sample.difficulty,
+            "view1_flipped": meta1["flipped"],
+            "view2_flipped": meta2["flipped"],
+        }
+
+
+class ClassBalancedBucketBatchSampler(Sampler[list[int]]):
+    """Homogeneous-bucket class-balanced contrastive sampler with zero silent drops or oversampling."""
+
+    def __init__(
+        self,
+        rows: list[Sample],
+        bucket_assignments: list[tuple[int, int]],
+        *,
+        classes_per_batch: int = 8,
+        samples_per_class: int = 4,
+        run: str = "",
+        prefer_distinct_sources: bool = True,
+        rare_class_policy: str = "report_and_fail",
+        drop_last: bool = False,
+    ):
+        if len(rows) != len(bucket_assignments):
+            raise ValueError("bucket_assignments length must match rows length")
+        if rare_class_policy not in {"report_and_fail", "allow_partial_no_oversample"}:
+            raise ValueError(f"Unknown rare_class_policy: {rare_class_policy!r}")
+        self.rows = rows
+        self.bucket_assignments = [tuple(hw) for hw in bucket_assignments]
+        self.classes_per_batch = classes_per_batch
+        self.samples_per_class = samples_per_class
+        self.run = run
+        self.prefer_distinct_sources = prefer_distinct_sources
+        self.rare_class_policy = rare_class_policy
+        self.drop_last = drop_last
+        self.epoch = 1
+        self._batches: list[list[int]] = []
+        self.last_telemetry: dict = {}
+        self.plan_epoch(1)
+
+    def plan_epoch(self, epoch: int) -> dict:
+        self.epoch = int(epoch)
+        groups: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for idx, hw in enumerate(self.bucket_assignments):
+            groups[hw].append(idx)
+        all_batches: list[list[int]] = []
+        per_bucket: dict[str, dict] = {}
+        single_class_buckets: dict[str, list[str]] = {}
+        dropped_ids: list[str] = []
+        for hw in sorted(groups, key=lambda pair: (math.log(pair[1] / pair[0]), pair[0], pair[1])):
+            g_indices = groups[hw]
+            g_rows = [self.rows[i] for i in g_indices]
+            label_set = {r.label for r in g_rows}
+            key = f"{hw[0]}x{hw[1]}"
+            if len(label_set) < 2:
+                msg = (
+                    f"Bucket {key} contains only {len(label_set)} known class(es) "
+                    f"({len(g_indices)} sample(s)); SupCon requires >= 2 classes per contrastive batch"
+                )
+                if self.rare_class_policy == "report_and_fail":
+                    raise ValueError(msg)
+                single_class_buckets[key] = [r.instance_id for r in g_rows]
+                dropped_ids.extend(r.instance_id for r in g_rows)
+                continue
+            local_batches, local_tel = build_class_balanced_batches(
+                g_rows,
+                classes_per_batch=self.classes_per_batch,
+                samples_per_class=self.samples_per_class,
+                run=f"{self.run}:bucket={key}",
+                epoch=self.epoch,
+                prefer_distinct_sources=self.prefer_distinct_sources,
+                rare_class_policy=self.rare_class_policy,
+                drop_last=self.drop_last,
+            )
+            for batch in local_batches:
+                all_batches.append([g_indices[i] for i in batch])
+            per_bucket[key] = local_tel
+            dropped_ids.extend(local_tel["dropped_instance_ids"])
+        rng = random.Random(seed("supcon_bucket_batch_order", run=self.run, epoch=self.epoch, stream="order"))
+        rng.shuffle(all_batches)
+        self._batches = all_batches
+        batch_ids = [[self.rows[i].instance_id for i in b] for b in all_batches]
+        self.last_telemetry = {
+            "mode": "class_balanced_bucketed",
+            "epoch": self.epoch,
+            "num_buckets": len(groups),
+            "num_batches": len(all_batches),
+            "homogeneous_buckets_verified": all(
+                len({self.bucket_assignments[i] for i in b}) == 1 for b in all_batches
+            ),
+            "accumulation_expands_similarity_matrix": False,
+            "single_class_bucket_leftovers": single_class_buckets,
+            "dropped_sample_count": len(dropped_ids),
+            "dropped_instance_ids": dropped_ids,
+            "per_bucket": per_bucket,
+            "total_sample_exposures": sum(len(b) for b in all_batches),
+            "plan_sha256": json_digest(batch_ids),
+        }
+        return self.last_telemetry
+
+    def __iter__(self) -> Iterator[list[int]]:
+        return iter(self._batches)
+
+    def __len__(self) -> int:
+        return len(self._batches)
+
+    def state_dict(self) -> dict:
+        return {"epoch": self.epoch, "plan_sha256": self.last_telemetry.get("plan_sha256")}
+
+    def load_state_dict(self, state: dict) -> None:
+        self.plan_epoch(int(state["epoch"]))
+        if state.get("plan_sha256") and self.last_telemetry.get("plan_sha256") != state["plan_sha256"]:
+            raise ValueError("Restored bucketed contrastive batch sampler plan digest mismatch")

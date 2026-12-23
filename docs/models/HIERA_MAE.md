@@ -1,6 +1,6 @@
 # Hiera-Base Two-Stage Sparse Masked Autoencoder (MAE)
 
-Runbook for the **sole active** Hiera-Base (`hiera_base_224`) training pipeline: two-stage sparse MAE pretraining + end-to-end supervised fine-tuning (`HIERA-E1`–`HIERA-E5`, migrated from `HIERA-MAE-ORIGINAL`/`HIERA-MAE-FOREGROUND`). Standalone supervised-from-scratch Hiera (`HIERA-ORIGINAL`/`HIERA-FOREGROUND`, `configs/hiera.json`, `scripts/hiera.py`) was removed on `2026-12-23`. `E1`/`E4` are implemented (`224×224` letterbox); `E2`/`E3`/`E5` runtime adapters remain explicitly pending before production launch. HQ-SAM 2 Hiera-Large extraction is completely separate and untouched.
+Runbook for the **sole active** Hiera-Base (`hiera_base_224`) training pipeline: two-stage sparse MAE pretraining + end-to-end supervised fine-tuning (`HIERA-E1`–`HIERA-E5`, migrated from `HIERA-MAE-ORIGINAL`/`HIERA-MAE-FOREGROUND`). Standalone supervised-from-scratch Hiera (`HIERA-ORIGINAL`/`HIERA-FOREGROUND`, `configs/hiera.json`, `scripts/hiera.py`) was removed on `2026-12-23`. All five `E1`–`E5` runtime adapters (`hiera_rectangular_forward`, cached zero-param `Unroll`/`Reroll`, bicubic `pos_embed`/`decoder_pos_embed`, `DynamicHieraMAEDataset`, `--bucket-bank`, `--noise-atlas`, exact `224×224` parity) are implemented and CPU-verified; GPU verification, finalized dataset artifacts, and stage approvals remain pending. Use [`scripts/run_study.py`](../../scripts/run_study.py) and [`scripts/evaluate_study.py`](../../scripts/evaluate_study.py) for unified lifecycle orchestration. HQ-SAM 2 Hiera-Large extraction is completely separate and untouched.
 
 Primary references:
 - Ryali et al., *Hiera: A Hierarchical Vision Transformer without the Bells-and-Whistles*, ICML 2023 — https://arxiv.org/abs/2306.00989
@@ -43,11 +43,11 @@ Primary references:
 
 | Profile | Dataset | Training method |
 | --- | --- | --- |
-| `HIERA-E1` | `ImageNet-BBox` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`) + end-to-end CE fine-tuning (implemented) |
-| `HIERA-E2` | `ImageNet-BBox` | Bucketed aspect-preserved sparse MAE + fine-tuning (pending runtime adapter) |
-| `HIERA-E3` | `ImageNet-BBox` | Tight-rect sparse MAE + fine-tuning (pending runtime adapter) |
-| `HIERA-E4` | `ImageNet-Instance-Foreground` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`) + end-to-end CE fine-tuning (implemented) |
-| `HIERA-E5` | `ImageNet-Instance-Foreground` | Fixed class-noise sparse MAE + fine-tuning (pending runtime adapter) |
+| `HIERA-E1` | `ImageNet-BBox` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`, `224×224` letterbox) + end-to-end CE fine-tuning (implemented & CPU-verified; GPU/data pending) |
+| `HIERA-E2` | `ImageNet-BBox` | Stride-32 bucketed aspect-preserved sparse MAE + fine-tuning (implemented & CPU-verified via `--bucket-bank`; GPU/data pending) |
+| `HIERA-E3` | `ImageNet-BBox` | Stride-32 tight-rect natural-bg sparse MAE + fine-tuning (implemented & CPU-verified via `--bucket-bank`; GPU/data pending) |
+| `HIERA-E4` | `ImageNet-Instance-Foreground` | Stride-32 foreground-on-black sparse MAE + fine-tuning matched to `E3`/`E5` (implemented & CPU-verified via `--bucket-bank`; GPU/data pending) |
+| `HIERA-E5` | `ImageNet-Instance-Foreground` | Stride-32 fixed WNID noise-atlas sparse MAE + fine-tuning (implemented & CPU-verified via `--bucket-bank`/`--noise-atlas`; GPU/data pending) |
 
 - Native **768-D pooled classifier features** (`mean_pool_then_layer_norm`) and raw `[B, K]` logits integrate directly with unmodified `src/osr/` (`S01`–`S08`: MLS, Energy, Gaussian, Mahalanobis, GMM, COSTARR, Euclidean centroid, Cosine centroid).
 - Four cross-evaluation cells (`orig→orig`, `orig→fg`, `fg→orig`, `fg→fg`) preserve identical held-out source-instance identities and training-matched known-validation threshold transfer.

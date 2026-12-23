@@ -4,7 +4,7 @@ Production training requires the canonical receipt and the researcher’s stage-
 
 The run root binds both profiles to the same recipe and cohort and records a shared scratch tensor digest per stage before encoder transfer. Resume verifies that digest along with code revision, environment, stage and complete recipe. Older compatible files can still be evaluated. Checkpoints without the scratch digest lack the provenance required for resume.
 
-Canonical profiles are `CONVNEXTV2-E1` through `CONVNEXTV2-E5` (migrated from `CNX-E01`/`CNX-E02`). **Only FG-FCMAE** (`reconstruction_loss="foreground_weighted"`, `background_weight=0.0`, `target_normalization="foreground"`, `norm_pix_loss=true`) followed by end-to-end supervised fine-tuning is active; `standard_fcmae` and `--supervised-only` were removed on `2026-12-23`. `E1`/`E4` are implemented; `E2`/`E3`/`E5` runtime adapters remain explicitly pending.
+Canonical profiles are `CONVNEXTV2-E1` through `CONVNEXTV2-E5` (migrated from `CNX-E01`/`CNX-E02`). **Only FG-FCMAE** (`reconstruction_loss="foreground_weighted"`, `background_weight=0.0`, `target_normalization="foreground"`, `norm_pix_loss=true`) followed by end-to-end supervised fine-tuning is active; `standard_fcmae` and `--supervised-only` were removed on `2026-12-23`. All five `E1`–`E5` runtime adapters (`SharedDynamicDataset` with aligned `valid`/`foreground_mask`/random masks, `--bucket-bank`, `--noise-atlas`, `selection_condition` calibration for `E5`) are implemented and CPU-verified; GPU verification, finalized dataset artifacts, and stage approvals remain pending. Use [`scripts/run_study.py`](../../scripts/run_study.py) and [`scripts/evaluate_study.py`](../../scripts/evaluate_study.py) for unified lifecycle orchestration.
 
 ## Prepare the inputs
 

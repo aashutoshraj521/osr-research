@@ -7,9 +7,15 @@ from pathlib import Path
 from .fcmae import patch_grid
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "convnextv2.json"
-PROFILES = {"CONVNEXTV2-E1": "original", "CONVNEXTV2-E4": "foreground"}
+PROFILES = {
+    "CONVNEXTV2-E1": "original",
+    "CONVNEXTV2-E2": "E2",
+    "CONVNEXTV2-E3": "E3",
+    "CONVNEXTV2-E4": "foreground",
+    "CONVNEXTV2-E5": "E5",
+}
 ALL_CANONICAL_PROFILES = {f"CONVNEXTV2-E{n}": f"E{n}" for n in range(1, 6)}
-PENDING_ADAPTER_PROFILES = frozenset({"CONVNEXTV2-E2", "CONVNEXTV2-E3", "CONVNEXTV2-E5"})
+PENDING_ADAPTER_PROFILES: frozenset[str] = frozenset()
 FINALIZED_LOSS = {
     "reconstruction_loss": "foreground_weighted",
     "background_weight": 0.0,

@@ -25,7 +25,13 @@ from timm.models.hiera import HieraBlock, undo_windowing
 import torch
 from torch import nn
 
-from models.hiera import HieraBase224Classifier, build_hiera_base_224
+from models.hiera import (
+    HieraBase224Classifier,
+    build_hiera_base_224,
+    hiera_rectangular_forward,
+    interpolate_pos_embed_2d,
+    validate_hiera_spatial_hw,
+)
 from standard_vit.config import HIERA_MODEL
 from standard_vit.repro import atomic_write, digest, exclusive_writer, seed
 
@@ -124,6 +130,7 @@ class HieraSparseMAE(nn.Module):
         self.pred_stride = int(self.encoder.patch_stride[-1] * (self.encoder.q_stride[-1] ** self.q_pool))
         self.pred_dim = int((self.pred_stride ** 2) * self.encoder.in_chans)
         self.decoder_pred = nn.Linear(decoder_embed_dim, self.pred_dim)
+        self._rect_cache: dict = {}
 
         self.initialize_mae_weights()
 
@@ -147,27 +154,45 @@ class HieraSparseMAE(nn.Module):
     def forward_encoder(self, x: torch.Tensor, keep_mask: torch.Tensor) -> tuple[torch.Tensor, list[torch.Tensor]]:
         """Run sparse hierarchical Hiera encoder on visible mask units only.
 
+        Supports canonical ``[B, 3, 224, 224]`` verbatim and stride-32 rectangular buckets
+        ``[B, 3, H, W]`` (``(H//32)*(W//32) >= 2``) via bicubic ``pos_embed`` interpolation
+        and cached zero-parameter ``Unroll``/``Reroll`` without altering ``state_dict`` shapes.
+
         Args:
-            x: [B, 3, 224, 224] RGB tensor.
-            keep_mask: [B, 49] Boolean mask where True = VISIBLE, False = MASKED.
+            x: [B, 3, H, W] RGB tensor (multiples of 32).
+            keep_mask: [B, (H/32)*(W/32)] Boolean mask where True = VISIBLE, False = MASKED.
 
         Returns:
             (fused_latent [B, #MUs_vis, MUy_final, MUx_final, 768], stage_intermediates)
         """
-        if x.ndim != 4 or tuple(x.shape[1:]) != (3, 224, 224):
-            raise ValueError(f"Expected [B, 3, 224, 224] input, got {tuple(x.shape)}")
-        if keep_mask.ndim != 2 or keep_mask.shape[0] != x.shape[0] or keep_mask.dtype != torch.bool:
-            raise ValueError(f"Expected bool keep_mask [{x.shape[0]}, 49], got {tuple(keep_mask.shape)} {keep_mask.dtype}")
+        if x.ndim != 4 or x.shape[1] != 3:
+            raise ValueError(f"Expected [B, 3, H, W] input, got {tuple(x.shape)}")
+        h, w = validate_hiera_spatial_hw(int(x.shape[2]), int(x.shape[3]), min_units=2)
+        expected_units = (h // 32) * (w // 32)
+        if keep_mask.ndim != 2 or keep_mask.shape != (x.shape[0], expected_units) or keep_mask.dtype != torch.bool:
+            raise ValueError(
+                f"Expected bool keep_mask [{x.shape[0]}, {expected_units}], got {tuple(keep_mask.shape)} {keep_mask.dtype}"
+            )
         counts = keep_mask.sum(dim=1)
         if (counts != counts[0]).any() or counts[0].item() < 1:
             raise ValueError("Sparse Hiera encoder requires an equal positive number of visible mask units per sample")
 
-        all_interms = self.encoder.forward_intermediates(
-            x,
-            mask=keep_mask,
-            output_fmt="NHWC",
-            intermediates_only=True,
-        )
+        if (h, w) == (224, 224):
+            all_interms = self.encoder.forward_intermediates(
+                x,
+                mask=keep_mask,
+                output_fmt="NHWC",
+                intermediates_only=True,
+            )
+        else:
+            all_interms = hiera_rectangular_forward(
+                self.encoder,
+                x,
+                cache=self._rect_cache,
+                mask=keep_mask,
+                output_fmt="NHWC",
+                intermediates_only=True,
+            )
         # Match official Hiera: stages up to q_pool plus final stage.
         selected = list(all_interms[: self.q_pool]) + [all_interms[-1]]
 
@@ -177,7 +202,13 @@ class HieraSparseMAE(nn.Module):
         fused = self.encoder_norm(fused)
         return fused, selected
 
-    def forward_decoder(self, latent: torch.Tensor, keep_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def forward_decoder(
+        self,
+        latent: torch.Tensor,
+        keep_mask: torch.Tensor,
+        *,
+        input_hw: tuple[int, int] = (224, 224),
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Insert learned mask tokens, unwindow to spatial grid, decode, and predict patch pixels."""
         x = self.decoder_embed(latent)
         # latent shape: [B, #MUs_vis, *mu_final, D_dec]
@@ -188,16 +219,21 @@ class HieraSparseMAE(nn.Module):
         x_dec = x_dec.masked_scatter(exp_mask, x)
         x_dec = torch.where(exp_mask, x_dec, mask_tokens.to(x_dec.dtype))
 
-        x = undo_windowing(x_dec, self.tokens_spatial_shape_final, self.mask_unit_spatial_shape_final)
+        src_final_hw = tuple(self.tokens_spatial_shape_final)
+        scale_div = int(self.encoder.patch_stride[-1] * (self.encoder.q_stride[-1] ** self.q_pool))
+        dst_final_hw = (input_hw[0] // scale_div, input_hw[1] // scale_div)
+
+        x = undo_windowing(x_dec, list(dst_final_hw), self.mask_unit_spatial_shape_final)
         pred_mask = undo_windowing(
             exp_mask[..., 0:1],
-            self.tokens_spatial_shape_final,
+            list(dst_final_hw),
             self.mask_unit_spatial_shape_final,
         )
 
         x = x.reshape(x.shape[0], -1, x.shape[-1])
         pred_mask = pred_mask.reshape(x.shape[0], -1).bool()
-        x = x + self.decoder_pos_embed
+        dec_pos = interpolate_pos_embed_2d(self.decoder_pos_embed, src_final_hw, dst_final_hw)
+        x = x + dec_pos
         for blk in self.decoder_blocks:
             x = blk(x)
         x = self.decoder_norm(x)
@@ -206,7 +242,7 @@ class HieraSparseMAE(nn.Module):
 
     def forward(self, x: torch.Tensor, keep_mask: torch.Tensor) -> dict[str, torch.Tensor]:
         latent, intermediates = self.forward_encoder(x, keep_mask)
-        pred, pred_keep_mask = self.forward_decoder(latent, keep_mask)
+        pred, pred_keep_mask = self.forward_decoder(latent, keep_mask, input_hw=(int(x.shape[2]), int(x.shape[3])))
         return {
             "pred": pred,
             "pred_keep_mask": pred_keep_mask,
@@ -259,6 +295,7 @@ def transfer_encoder_to_classifier(
     encoder_norm_state: dict[str, torch.Tensor] | None = None,
     transfer_encoder_norm: bool = True,
     head_seed: int | None = None,
+    allow_rectangular: bool = False,
 ) -> tuple[HieraBase224Classifier, dict]:
     """Strictly transfer Stage 1 MAE encoder weights into `HieraBase224Classifier`.
 
@@ -268,9 +305,9 @@ def transfer_encoder_to_classifier(
     if head_seed is not None:
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(head_seed)
-            classifier = build_hiera_base_224(num_classes)
+            classifier = build_hiera_base_224(num_classes, allow_rectangular=allow_rectangular)
     else:
-        classifier = build_hiera_base_224(num_classes)
+        classifier = build_hiera_base_224(num_classes, allow_rectangular=allow_rectangular)
 
     target_state = classifier.backbone.state_dict()
     head_keys = {k for k in target_state if k.startswith("head.")}

@@ -10,7 +10,7 @@ from standard_vit.repro import exclusive_writer, json_digest, write_json
 from standard_vit.semantic import add_probe_arguments
 
 from .config import ALL_CANONICAL_PROFILES, CONDITIONS, DEFAULT, PENDING_ADAPTER_PROFILES, load_config
-from .data import MultiCrop, SSLDataset, diagnostic_masks, read_study
+from .data import DynamicMultiCrop, DynamicSSLDataset, MultiCrop, SSLDataset, diagnostic_masks, read_study
 from .linear import evaluate, export_features, fit_linear
 from .trainer import base_identity, fit_ssl, select_device
 
@@ -33,6 +33,8 @@ def main(argv=None):
         command.add_argument("--run-dir", type=Path, required=True)
         command.add_argument("--config", type=Path, default=DEFAULT)
         command.add_argument("--device", default="cuda:0")
+        command.add_argument("--bucket-bank", type=Path, help="Stride-16 bucket bank JSON required for DINOV3-E2/E3/E5.")
+        command.add_argument("--noise-atlas", type=Path, help="Verified noise atlas manifest JSON required for DINOV3-E5.")
         if name in ("linear", "evaluate", "features"):
             command.add_argument("--source-stage", choices=("ssl", "gram"), default="ssl")
         if name in ("evaluate", "features"):
@@ -72,13 +74,14 @@ def main(argv=None):
             stage = f"linear:{args.source_stage}"
         cohort, receipt, approval = authorize_training(args, config, config["model"]["model_id"], stage, initialization)
         verified = (cohort, receipt)
-    if args.profile in PENDING_ADAPTER_PROFILES:
-        raise NotImplementedError(
-            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
-            "refusing to silently substitute original/foreground or square stretching."
-        )
+    cond_code = ALL_CANONICAL_PROFILES[args.profile]
+    if args.action in TRAINING and cond_code in {"E2", "E3", "E5"} and args.bucket_bank is None:
+        parser.error(f"{args.profile} requires --bucket-bank (stride-16 aligned rectangular buckets)")
+    if args.action in TRAINING and cond_code == "E5" and args.noise_atlas is None:
+        parser.error("DINOV3-E5 requires --noise-atlas bound to the frozen bucket bank")
     device = select_device(args.device)
     condition = CONDITIONS[args.profile]
+    dynamic = cond_code in {"E2", "E3", "E5"} or args.bucket_bank is not None
     with exclusive_writer(args.run_dir / "writer.lock"):
         samples, classes, manifest, data, exposure = read_study(args.data, verified=verified)
         if exposure["multi_label_selected_sources"]:
@@ -91,28 +94,51 @@ def main(argv=None):
             bind_pair(pair_root, {**base, "class_to_index": classes.classes})
             bind_training_approval(approval_dir, approval, resume=args.resume)
         report({"profile": args.profile, "condition": condition, "dataset": data, "exposure": exposure})
+        dyn_bank = dyn_geom = dyn_atlas = None
+        if dynamic:
+            from experiments.adapters import load_atlas_for_bank, load_bucket_bank_dict, load_geometry_for_samples
+
+            dyn_bank = load_bucket_bank_dict(args.bucket_bank, None, "dinov3")
+            dyn_geom = load_geometry_for_samples(manifest, samples)
+            if args.action in TRAINING and cond_code == "E5":
+                dyn_atlas = load_atlas_for_bank(
+                    args.noise_atlas, args.bucket_bank, dyn_bank, classes.classes, manifest.parent / "class_mapping.json"
+                )
         if args.action in ("ssl", "gram"):
             gram = args.action == "gram"
             runtime = config["runtime"]
-            transform = MultiCrop(config["crops"], anchor_size=config["gram"]["crop_size"] if gram else None,
-                                  nearly_empty=runtime["nearly_empty_fraction"])
             train_rows = [row for row in samples if row.partition == "known_train"]
-            masks = (diagnostic_masks(manifest, train_rows, runtime["diagnostic_samples"])
-                     if condition == "foreground" else {})
-            dataset = SSLDataset(train_rows, condition, transform, run_seed=config["seed"], masks=masks)
+            if dynamic:
+                transform = DynamicMultiCrop(
+                    config["crops"], anchor_size=config["gram"]["crop_size"] if gram else None,
+                    nearly_empty=runtime["nearly_empty_fraction"],
+                )
+                dataset = DynamicSSLDataset(
+                    train_rows, cond_code, transform, manifest, dyn_geom, dyn_bank,
+                    run_seed=config["seed"], atlas=dyn_atlas, known=tuple(classes.classes.keys()),
+                )
+            else:
+                transform = MultiCrop(config["crops"], anchor_size=config["gram"]["crop_size"] if gram else None,
+                                      nearly_empty=runtime["nearly_empty_fraction"])
+                masks = (diagnostic_masks(manifest, train_rows, runtime["diagnostic_samples"])
+                         if condition == "foreground" else {})
+                dataset = SSLDataset(train_rows, condition, transform, run_seed=config["seed"], masks=masks)
             fit_ssl(dataset, args.run_dir, base, device, gram=gram, resume=args.resume, report=report,
                     pair_root=pair_root)
         elif args.action == "linear":
             fit_linear(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
-                       resume=args.resume, report=report)
+                       resume=args.resume, report=report, manifest=manifest if dynamic else None,
+                       geometry=dyn_geom, bank=dyn_bank, atlas=dyn_atlas, known=tuple(classes.classes.keys()))
         elif args.action == "features":
             export_features(samples, classes.classes, args.run_dir, base, args.source_stage, device,
                             condition=args.test_condition or condition, partition=args.partition, output=args.output,
-                            classifier_parameters=args.classifier_parameters)
+                            classifier_parameters=args.classifier_parameters,
+                            manifest=manifest if dynamic else None, geometry=dyn_geom, bank=dyn_bank)
             report({"features": str(args.output), "profile": args.profile, "partition": args.partition})
         else:
             result = evaluate(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
                               test_condition=args.test_condition or condition, score=args.score,
-                              probes=args.probes, study_path=args.data, attribution=args.attribution)
+                              probes=args.probes, study_path=args.data, attribution=args.attribution,
+                              manifest=manifest if dynamic else None, geometry=dyn_geom, bank=dyn_bank)
             write_json(args.output, result)
             report({"evaluation": str(args.output), "profile": args.profile, "score": args.score})

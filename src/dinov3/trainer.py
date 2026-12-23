@@ -321,8 +321,12 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
     loss_config = config["loss"]
     while progress["step"] < total:
         epoch, start = progress["epoch"], progress["batch"]
-        batches = batch_order(len(dataset), micro, accumulation, run, epoch, start, sampler)
         dataset.epoch = epoch
+        if hasattr(dataset, "shapes") and getattr(dataset, "operation", "E1") != "E1":
+            sampler_obj = dataset.batch_sampler(micro)
+            batches = list(sampler_obj)[start:]
+        else:
+            batches = batch_order(len(dataset), micro, accumulation, run, epoch, start, sampler)
         running_loss = defaultdict(float)
         diagnostic = torch.zeros(4)
         started = time.perf_counter()
@@ -337,7 +341,7 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
                                      for key in ("global", "local", "anchor"))
             grid = tuple(side // PATCH_SIZE for side in images.shape[-2:])
             mask_seed = seed("dinov3_mask", run=run, epoch=epoch, stream=str(index))
-            masks = make_masks(images.shape[0] * micro, grid, loss_config["mask_probability"],
+            masks = make_masks(images.shape[0] * images.shape[1], grid, loss_config["mask_probability"],
                                loss_config["mask_ratio"], mask_seed).to(device)
             with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
                 losses = model(images, local, masks, scheduled["temperature"], anchor_views=anchor)

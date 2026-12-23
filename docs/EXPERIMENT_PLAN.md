@@ -12,12 +12,12 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 
 | # | Architecture | Model ID | Initialization | Sole Active Training Pipeline | Primary Experiments (Seed `42`) | Optimizer | Active Runtime E1–E5 Adapter Status |
 | ---: | --- | --- | --- | --- | --- | --- | --- |
-| 1 | ViT-B/16 | `vit_base_patch16_224` | Scratch | Two-stage SupCon (`supcon_stage1` → `linear_probe`) | `VIT-E1`–`VIT-E5` | AdamW (pilot candidate) | `E1`/`E4` ready (`224×224` letterbox); `E2`/`E3`/`E5` pending adapter |
-| 2 | Hiera-Base | `hiera_base_224` | Scratch | Two-stage sparse MAE (`mae_pretrain` → `finetune`) | `HIERA-E1`–`HIERA-E5` | AdamW (pilot candidate) | `E1`/`E4` ready (`224×224` letterbox); `E2`/`E3`/`E5` pending adapter |
-| 3 | DINOv3 ViT-B/16 | `dinov3_vitb16` | Scratch (matches §09 & code) | `ssl` → `gram` → `linear_probe` (frozen EMA teacher) | `DINOV3-E1`–`DINOV3-E5` | AdamW (ref preserved; no progressive batching) | `E1`/`E4` ready (multi-crop); `E2`/`E3`/`E5` pending adapter |
-| 4 | ConvNeXt V2-Base | `convnextv2_base` | Scratch | FG-FCMAE (`b=0`, `target_normalization="foreground"`) → `finetune` | `CONVNEXTV2-E1`–`CONVNEXTV2-E5` | AdamW (pilot candidate) | `E1`/`E4` ready (`BucketDataset`); `E2`/`E3`/`E5` pending adapter |
-| 5 | SigLIP 2 Base/16 | `siglip2_base_patch16_224` | Pretrained `75de2d55...` (`sha256: 61292338...`) | Frozen text cache + image-text sigmoid `finetune` (`SIGLIP2-PRETRAINED` inference-only) | `SIGLIP2-E1`–`SIGLIP2-E5` | AdamW (ref preserved; fixed batch) | `E1`/`E4` ready (`224×224` bilinear letterbox); `E2`/`E3`/`E5` pending adapter |
-| 6 | ResNet-50 V1.5 | `resnet50` (`v1_5`) | Scratch | 90-epoch adaptive progressive SGD (`1–5:256, 6–48:256, 49–62:512, 63–90:1024`) | `RESNET-E1`–`RESNET-E5` | SGD (`mom=0.9`, `wd=1e-4`, `ref_lr=0.1`) | **`E1`–`E5` fully implemented** (pending verified production data) |
+| 1 | ViT-B/16 | `vit_base_patch16_224` | Scratch | Two-stage SupCon (`supcon_stage1` → `linear_probe`) | `VIT-E1`–`VIT-E5` | AdamW (pilot candidate) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
+| 2 | Hiera-Base | `hiera_base_224` | Scratch | Two-stage sparse MAE (`mae_pretrain` → `finetune`) | `HIERA-E1`–`HIERA-E5` | AdamW (pilot candidate) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
+| 3 | DINOv3 ViT-B/16 | `dinov3_vitb16` | Scratch (matches §09 & code) | `ssl` → `gram` → `linear_probe` (frozen EMA teacher) | `DINOV3-E1`–`DINOV3-E5` | AdamW (ref preserved; no progressive batching) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
+| 4 | ConvNeXt V2-Base | `convnextv2_base` | Scratch | FG-FCMAE (`b=0`, `target_normalization="foreground"`) → `finetune` | `CONVNEXTV2-E1`–`CONVNEXTV2-E5` | AdamW (pilot candidate) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
+| 5 | SigLIP 2 Base/16 | `siglip2_base_patch16_224` | Pretrained `75de2d55...` (`sha256: 61292338...`) | Frozen text cache + image-text sigmoid `finetune` (`SIGLIP2-PRETRAINED` inference-only) | `SIGLIP2-E1`–`SIGLIP2-E5` | AdamW (ref preserved; fixed batch) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
+| 6 | ResNet-50 V1.5 | `resnet50` (`v1_5`) | Scratch | 90-epoch adaptive progressive SGD (`1–5:256, 6–48:256, 49–62:512, 63–90:1024`) | `RESNET-E1`–`RESNET-E5` | SGD (`mom=0.9`, `wd=1e-4`, `ref_lr=0.1`) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
 
 **Total primary runs (initial seed `42`)**: `6 × 5 = 30` complete primary model-training runs. Intermediate stage checkpoints are pipeline artifacts inside one parent experiment directory, never separate primary experiments. Every experiment is initialized independently (no cross-condition warm-starting); within each architecture, comparable experiments share identical initial weights/buffers (or the exact pinned pretrained checkpoint for SigLIP 2).
 
@@ -31,7 +31,7 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 | `E4` | Extracted foreground with a constant black background |
 | `E5` | Extracted foreground composited onto the approved fixed class-specific binary noise background |
 
-> **Replacement-only cap & faithful preprocessing rule**: Primary conditions are strictly capped at five (`E1`–`E5`). Square stretching must **never** be substituted silently for aspect-ratio-preserving `E2`. Non-ResNet `E2`/`E3`/`E5` experiments fail closed until their documented runtime preprocessing adapters are implemented and verified.
+> **Replacement-only cap & faithful preprocessing rule**: Primary conditions are strictly capped at five (`E1`–`E5`). Square stretching must **never** be substituted silently for aspect-ratio-preserving `E2`. All `30` runtime preprocessing adapters are implemented and CPU-verified (`src/experiments/adapters.py`, `tests/test_e1_e5_adapters.py`); GPU verification, finalized dataset artifacts, class split approval, bucket bank freezing, noise atlas verification, and stage approvals remain pending before production training.
 
 ---
 
@@ -83,6 +83,6 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 
 ## 5. Evaluation, Leakage Separation & Controlled Diagnostics
 
-- Primary evaluation uses common label-independent views (`original` and `foreground`) reusing the **single final trained checkpoint** per experiment across all `8` OSR detectors (`mls`, `energy`, `gaussian`, `mahalanobis`, `gmm`, `costarr`, `euclidean`, `cosine`) plus architecture-specific MSP / SigLIP 2 VLM scores (`max cosine`, `max sigmoid`, `MCM`).
+- Primary evaluation uses common label-independent views (`original` and `foreground`) via [`scripts/evaluate_study.py`](../scripts/evaluate_study.py) — **`6 × 5 × 2 = 60` primary model-by-view combinations** (`10` per architecture; `SIGLIP2-PRETRAINED` listed separately and excluded from the `60`) — reusing the **single final trained checkpoint** per experiment and `180` reusable feature exports (`6` slices per checkpoint) across all `8` OSR detectors (`mls`, `energy`, `gaussian`, `mahalanobis`, `gmm`, `costarr`, `euclidean`, `cosine`) plus architecture-specific MSP / SigLIP 2 VLM scores (`max cosine`, `max sigmoid`, `MCM`).
 - Detectors fit exclusively on `known_train`; thresholds calibrate exclusively on `known_validation` (`95%` empirical acceptance); `unknown_test` is never used for tuning, calibration, or selection.
 - Mandatory diagnostics: `EVAL_ORIGINAL`, `EVAL_BLACK_BG`, `EVAL_INDEPENDENT_NOISE`, `EVAL_UNSEEN_NOISE`, `EVAL_BACKGROUND_ONLY` (diagnostic-only), `EVAL_SWAPPED_NOISE` (diagnostic-only), `EVAL_OCCLUDED` (diagnostic-only), `EVAL_PADDING_SILHOUETTE` (diagnostic-only), and gated `DIAGNOSTIC_ORACLE_KNOWN_NOISE` (`allow_oracle=True`, `primary_metric=False`).

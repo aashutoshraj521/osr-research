@@ -19,7 +19,7 @@ from torch.utils.data import DataLoader
 from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
 from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
 
-from .data import ClassBalancedBatchSampler
+from .data import ClassBalancedBatchSampler, ClassBalancedBucketBatchSampler
 from .loss import supcon_loss
 from .model import ViTLinearProbe, ViTSupConEncoder, state_dict_digest
 
@@ -508,16 +508,34 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
     run_id = run["paired_run"]
     torch_gen = torch.Generator().manual_seed(seed("supcon_stage1_loader", run=run_id, stream="train"))
     batch_sampler = None
+    has_dynamic_shapes = hasattr(training_dataset, "shapes") and len(set(getattr(training_dataset, "shapes", ()))) > 1
+    use_bucketed = hasattr(training_dataset, "shapes") and getattr(training_dataset, "operation", "E1") != "E1"
     if sampler_cfg["mode"] == "class_balanced":
-        batch_sampler = ClassBalancedBatchSampler(
-            training_dataset.rows,
-            classes_per_batch=sampler_cfg["classes_per_batch"],
-            samples_per_class=sampler_cfg["samples_per_class"],
-            run=run_id,
-            prefer_distinct_sources=sampler_cfg["prefer_distinct_sources"],
-            rare_class_policy=sampler_cfg["rare_class_policy"],
-            drop_last=sampler_cfg["drop_last"],
-        )
+        if use_bucketed:
+            batch_sampler = ClassBalancedBucketBatchSampler(
+                training_dataset.rows,
+                training_dataset.shapes,
+                classes_per_batch=sampler_cfg["classes_per_batch"],
+                samples_per_class=sampler_cfg["samples_per_class"],
+                run=run_id,
+                prefer_distinct_sources=sampler_cfg["prefer_distinct_sources"],
+                rare_class_policy=sampler_cfg["rare_class_policy"],
+                drop_last=sampler_cfg["drop_last"],
+            )
+        else:
+            batch_sampler = ClassBalancedBatchSampler(
+                training_dataset.rows,
+                classes_per_batch=sampler_cfg["classes_per_batch"],
+                samples_per_class=sampler_cfg["samples_per_class"],
+                run=run_id,
+                prefer_distinct_sources=sampler_cfg["prefer_distinct_sources"],
+                rare_class_policy=sampler_cfg["rare_class_policy"],
+                drop_last=sampler_cfg["drop_last"],
+            )
+        first_epoch_batches = len(batch_sampler)
+    elif use_bucketed:
+        bsz = sampler_cfg["classes_per_batch"] * sampler_cfg["samples_per_class"]
+        batch_sampler = training_dataset.batch_sampler(bsz)
         first_epoch_batches = len(batch_sampler)
     else:
         bsz = sampler_cfg["classes_per_batch"] * sampler_cfg["samples_per_class"]
@@ -552,7 +570,11 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
         training_dataset.epoch = epoch
         sampler_telemetry = None
         if batch_sampler is not None:
-            sampler_telemetry = batch_sampler.plan_epoch(epoch)
+            if hasattr(batch_sampler, "plan_epoch"):
+                sampler_telemetry = batch_sampler.plan_epoch(epoch)
+            else:
+                batch_sampler.set_epoch(epoch)
+                sampler_telemetry = batch_sampler.utilization_report()
             loader = DataLoader(
                 training_dataset,
                 batch_sampler=batch_sampler,
@@ -636,10 +658,25 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
         "pin_memory": s2["pin_memory"],
         "drop_last": False,
     }
-    train_loader = DataLoader(training_dataset, shuffle=True, generator=torch_gen,
-                              worker_init_fn=make_worker_init_fn(run_id), **options)
-    val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_gen,
-                            worker_init_fn=make_worker_init_fn(run_id), **options)
+    use_bucketed_s2 = hasattr(training_dataset, "shapes") and getattr(training_dataset, "operation", "E1") != "E1"
+    if use_bucketed_s2:
+        train_bs = training_dataset.batch_sampler(s2["micro_batch_size"])
+        val_bs = validation_dataset.batch_sampler(s2["micro_batch_size"]) if hasattr(validation_dataset, "batch_sampler") else None
+        train_loader = DataLoader(
+            training_dataset, batch_sampler=train_bs, num_workers=s2["workers"],
+            pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run_id),
+        )
+        val_loader = (
+            DataLoader(validation_dataset, batch_sampler=val_bs, num_workers=s2["workers"],
+                       pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run_id))
+            if val_bs is not None else DataLoader(validation_dataset, shuffle=False, generator=val_gen,
+                                                  worker_init_fn=make_worker_init_fn(run_id), **options)
+        )
+    else:
+        train_loader = DataLoader(training_dataset, shuffle=True, generator=torch_gen,
+                                  worker_init_fn=make_worker_init_fn(run_id), **options)
+        val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_gen,
+                                worker_init_fn=make_worker_init_fn(run_id), **options)
 
     probe.freeze_encoder()
     expected_encoder_sha = state_dict_digest(probe.encoder.state_dict())

@@ -29,7 +29,7 @@ from standard_vit.study import (
 )
 
 from .config import IMPLEMENTED_SUPCON_PROFILES, TRAINING_STRATEGY, require_training_authorization
-from .data import SupConTwoViewDataset
+from .data import DynamicSupConTwoViewDataset, SupConTwoViewDataset
 from .diagnostics import (
     diagnostic_report,
     representation_stability,
@@ -204,10 +204,36 @@ def check_readiness(args, profile: dict, settings: dict, cohort: Cohort) -> dict
     }
 
 
+def _load_dynamic_context(args, cohort: Cohort, cond_code: str, *, training: bool):
+    from experiments.adapters import load_atlas_for_bank, load_bucket_bank_dict, load_geometry_for_samples
+
+    bank_path = getattr(args, "bucket_bank", None)
+    atlas_path = getattr(args, "noise_atlas", None)
+    if cond_code == "E1" and bank_path is None:
+        return None, None, None
+    if cond_code != "E1" and bank_path is None:
+        raise ValueError(f"ViT {cond_code} requires --bucket-bank (stride-16 aligned rectangular buckets)")
+    bank = load_bucket_bank_dict(bank_path, None, "vit")
+    geometry = load_geometry_for_samples(cohort.manifest, cohort.samples)
+    atlas = None
+    if cond_code == "E5":
+        if not training:
+            raise ValueError("E5 class-specific noise is strictly forbidden during evaluation")
+        if atlas_path is None:
+            raise ValueError("VIT-E5 requires --noise-atlas manifest bound to the frozen bucket bank")
+        atlas = load_atlas_for_bank(
+            atlas_path, bank_path, bank, cohort.classes.classes, cohort.manifest.parent / "class_mapping.json"
+        )
+    return geometry, bank, atlas
+
+
 def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[dict]:
     require_training_authorization(profile, args.authorize_training)
     shared, s1_run, _s2_run, pair, device = _prepare_shared(args, profile, settings, cohort)
     register_pair(pair, shared)
+    cond_code = profile["preprocessing_condition"]
+    dynamic = cond_code != "E1"
+    geometry, bank, atlas = _load_dynamic_context(args, cohort, cond_code, training=True)
     stage1_dir = pair / args.profile / "stage1"
     with exclusive_writer(stage1_dir / "registry.lock"):
         model = build_stage1_model(
@@ -215,6 +241,7 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
             projection_dim=settings["projection_dim"],
             drop_path_rate=settings["stage1"]["drop_path_rate"],
             gradient_checkpointing=settings["stage1"]["gradient_checkpointing"],
+            dynamic_img_size=dynamic,
         )
         restore_initial_stage1(
             model, pair / "initial_stage1.pt", args.initial_stage1_sha256, args.trial, verify_scratch=True
@@ -223,13 +250,27 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
         try:
             initialize_rng(s1_run["paired_run"], device)
             model.to(device)
-            dataset = SupConTwoViewDataset(
-                cohort.samples,
-                {"known_train"},
-                profile["condition"],
-                settings,
-                run=s1_run["paired_run"],
-            )
+            if dynamic:
+                dataset = DynamicSupConTwoViewDataset(
+                    cohort.samples,
+                    {"known_train"},
+                    cond_code,
+                    settings,
+                    cohort.manifest,
+                    geometry,
+                    bank,
+                    run=s1_run["paired_run"],
+                    atlas=atlas,
+                    known=tuple(cohort.classes.classes.keys()),
+                )
+            else:
+                dataset = SupConTwoViewDataset(
+                    cohort.samples,
+                    {"known_train"},
+                    profile["condition"],
+                    settings,
+                    run=s1_run["paired_run"],
+                )
             history = fit_stage1(
                 model,
                 dataset,
@@ -256,9 +297,14 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
 
 
 def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[dict]:
+    from experiments.adapters import SharedDynamicDataset
+
     require_training_authorization(profile, args.authorize_training)
     shared, s1_run, s2_run, pair, device = _prepare_shared(args, profile, settings, cohort)
     register_pair(pair, shared)
+    cond_code = profile["preprocessing_condition"]
+    dynamic = cond_code != "E1"
+    geometry, bank, atlas = _load_dynamic_context(args, cohort, cond_code, training=True)
     stage1_dir = pair / args.profile / "stage1"
     stage2_dir = pair / args.profile / "stage2"
     with exclusive_writer(stage2_dir / "registry.lock"):
@@ -271,7 +317,7 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
             "encoder_tensor_sha256": s1_state["encoder_tensor_sha256"],
             "stage1_run_sha256": json_digest(s1_run),
         }
-        encoder = build_vit_backbone()
+        encoder = build_vit_backbone(dynamic_img_size=dynamic)
         encoder.load_state_dict(s1_state["encoder"], strict=True)
         del s1_state
 
@@ -294,20 +340,34 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                 "resampling": settings["resampling"],
                 "flip_probability": settings["flip_probability"],
             }
-            training = PairedDataset(
-                cohort.samples,
-                {"known_train"},
-                profile["condition"],
-                s2_img_recipe,
-                run=s2_run["paired_run"],
-                training=True,
-            )
-            validation = PairedDataset(
-                cohort.samples,
-                {"known_validation"},
-                settings["selection_condition"],
-                s2_img_recipe,
-            )
+            if dynamic:
+                training = SharedDynamicDataset(
+                    cohort.samples, {"known_train"}, cond_code, cohort.manifest, geometry, bank,
+                    arch_key="vit", mean=settings["mean"], std=settings["std"],
+                    flip_probability=float(settings["flip_probability"]), training=True,
+                    seed_run=s2_run["paired_run"], atlas=atlas, known=tuple(cohort.classes.classes.keys()),
+                )
+                validation = SharedDynamicDataset(
+                    cohort.samples, {"known_validation"}, settings["selection_condition"],
+                    cohort.manifest, geometry, bank, arch_key="vit",
+                    mean=settings["mean"], std=settings["std"], flip_probability=0.0, training=False,
+                    seed_run=s2_run["paired_run"],
+                )
+            else:
+                training = PairedDataset(
+                    cohort.samples,
+                    {"known_train"},
+                    profile["condition"],
+                    s2_img_recipe,
+                    run=s2_run["paired_run"],
+                    training=True,
+                )
+                validation = PairedDataset(
+                    cohort.samples,
+                    {"known_validation"},
+                    settings["selection_condition"],
+                    s2_img_recipe,
+                )
             history = fit_stage2(
                 probe,
                 training,
@@ -369,7 +429,7 @@ def _load_stage2_inference_model(args, profile: dict, cohort: Cohort):
         or state.get("encoder_tensor_sha256") != s1_state["encoder_tensor_sha256"]
     ):
         raise ValueError("Stage 2 best checkpoint disagrees with its parent Stage 1 encoder")
-    encoder = build_vit_backbone()
+    encoder = build_vit_backbone(dynamic_img_size=bool(profile["preprocessing_condition"] != "E1"))
     encoder.load_state_dict(s1_state["encoder"], strict=True)
     probe = build_stage2_probe(encoder, len(s2_run["class_mapping"]))
     probe.head.load_state_dict(state["head"], strict=True)
@@ -379,7 +439,48 @@ def _load_stage2_inference_model(args, profile: dict, cohort: Cohort):
     return s2_run, probe, s1_state, device, best_path, best_sha, s1_ckpt_sha
 
 
-def _eval_loader(cohort: Cohort, condition: str, settings: dict, partitions: set[str]) -> DataLoader:
+def _eval_loader(
+    cohort: Cohort,
+    condition: str,
+    settings: dict,
+    partitions: set[str],
+    *,
+    geometry=None,
+    bank=None,
+    seed_run: str = "",
+) -> DataLoader:
+    batch_size = settings["stage2"]["micro_batch_size"]
+    if bank is not None and geometry is not None:
+        from experiments.adapters import SharedDynamicDataset
+
+        ds = SharedDynamicDataset(
+            cohort.samples,
+            partitions,
+            condition,
+            cohort.manifest,
+            geometry,
+            bank,
+            arch_key="vit",
+            mean=settings["mean"],
+            std=settings["std"],
+            flip_probability=0.0,
+            training=False,
+            seed_run=seed_run,
+        )
+        if ds.operation != "E1":
+            return DataLoader(
+                ds,
+                batch_sampler=ds.batch_sampler(batch_size),
+                num_workers=settings["stage2"]["workers"],
+                pin_memory=settings["stage2"]["pin_memory"],
+            )
+        return DataLoader(
+            ds,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=settings["stage2"]["workers"],
+            pin_memory=settings["stage2"]["pin_memory"],
+        )
     img_recipe = {
         "mean": settings["mean"],
         "std": settings["std"],
@@ -389,7 +490,7 @@ def _eval_loader(cohort: Cohort, condition: str, settings: dict, partitions: set
     ds = PairedDataset(cohort.samples, partitions, condition, img_recipe)
     return DataLoader(
         ds,
-        batch_size=settings["stage2"]["micro_batch_size"],
+        batch_size=batch_size,
         shuffle=False,
         num_workers=settings["stage2"]["workers"],
         pin_memory=settings["stage2"]["pin_memory"],
@@ -426,7 +527,8 @@ def export_osr_features(args, profile: dict, cohort: Cohort) -> dict:
         normalization="cls_final_layer_norm",
     )
     bind_export(metadata, probe, args.classifier_parameters)
-    loader = _eval_loader(cohort, args.condition, settings, {args.partition})
+    geometry, bank, _atlas = _load_dynamic_context(args, cohort, profile["preprocessing_condition"], training=False)
+    loader = _eval_loader(cohort, args.condition, settings, {args.partition}, geometry=geometry, bank=bank, seed_run=run["paired_run"])
     if not len(loader.dataset):
         raise ValueError("Feature export requires a nonempty partition")
 
@@ -465,12 +567,14 @@ def export_projection_features(args, profile: dict, cohort: Cohort) -> dict:
     model = build_stage1_model(
         projection_hidden_dim=settings["projection_hidden_dim"],
         projection_dim=settings["projection_dim"],
+        dynamic_img_size=bool(profile["preprocessing_condition"] != "E1"),
     )
     model.encoder.load_state_dict(s1_state["encoder"], strict=True)
     model.projection_head.load_state_dict(s1_state["projection_head"], strict=True)
     model.to(device).eval()
 
-    loader = _eval_loader(cohort, args.condition, settings, {args.partition})
+    geometry, bank, _atlas = _load_dynamic_context(args, cohort, profile["preprocessing_condition"], training=False)
+    loader = _eval_loader(cohort, args.condition, settings, {args.partition}, geometry=geometry, bank=bank, seed_run=run["paired_run"])
     if not len(loader.dataset):
         raise ValueError("Projection export requires a nonempty partition")
     embs, rows = [], []
@@ -511,21 +615,31 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
     with exclusive_writer(stage2_dir / "registry.lock"):
         run, probe, _s1_state, device, best_path, sha, s1_sha = _load_stage2_inference_model(args, profile, cohort)
         settings = run["recipe"]
-        reference = run["condition"]
-        val_loader = _eval_loader(cohort, reference, settings, {"known_validation"})
+        cond_code = profile["preprocessing_condition"]
+        geometry, bank, _atlas = _load_dynamic_context(args, cohort, cond_code, training=False)
+        reference = settings["selection_condition"] if cond_code == "E5" else run["condition"]
+        val_loader = _eval_loader(cohort, reference, settings, {"known_validation"}, geometry=geometry, bank=bank, seed_run=run["paired_run"])
         score_cfg = {
             "energy_temperature": settings["energy_temperature"],
             "known_acceptance": settings["known_acceptance"],
         }
         calibration = predict_rows(probe, val_loader, device, score="mls", temperature=1.0)
-        tests = {cond: _eval_loader(cohort, cond, settings, {"known_test", "unknown_test"}) for cond in args.test_condition}
+        tests = {
+            cond: _eval_loader(cohort, cond, settings, {"known_test", "unknown_test"}, geometry=geometry, bank=bank, seed_run=run["paired_run"])
+            for cond in args.test_condition
+        }
 
         feature_sets = {}
         stability = None
         if args.semantic:
-            train_feats = extract_features(probe, _eval_loader(cohort, reference, settings, {"known_train"}), device, sha)
+            train_feats = extract_features(
+                probe,
+                _eval_loader(cohort, reference, settings, {"known_train"}, geometry=geometry, bank=bank, seed_run=run["paired_run"]),
+                device,
+                sha,
+            )
             feature_sets = {cond: extract_features(probe, ldr, device, sha) for cond, ldr in tests.items()}
-            if len(feature_sets) == 2:
+            if {"original", "foreground"} <= set(feature_sets):
                 stability = representation_stability(feature_sets["original"], feature_sets["foreground"])
 
         s1_progress = read_json(stage1_dir / "progress.json")
@@ -584,11 +698,15 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
 def cross_evaluate(args, config: dict, cohort: Cohort) -> list[Path]:
     from argparse import Namespace
 
-    operations = [(Namespace(**vars(args), profile=name), prof) for name, prof in config.items() if name in IMPLEMENTED_SUPCON_PROFILES]
+    selected = [(name, prof) for name, prof in config.items() if name in IMPLEMENTED_SUPCON_PROFILES]
+    operations = [(Namespace(**vars(args), profile=name), prof) for name, prof in selected]
     paths = [path for opts, prof in operations for path in evaluate(opts, prof, cohort)]
     identities = {read_json(path)["test_identity_sha256"] for path in paths}
-    if len(paths) != 4 or len(identities) != 1:
-        raise ValueError("The four ViT-SupCon cross-evaluation cells must share identical test identities")
+    expected = len(selected) * len(args.test_condition)
+    if len(paths) != expected or len(identities) != 1:
+        raise ValueError(
+            f"All {expected} ViT-SupCon cross-evaluation cells must share identical test identities"
+        )
     return paths
 
 

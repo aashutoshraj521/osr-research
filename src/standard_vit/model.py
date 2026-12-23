@@ -14,7 +14,8 @@ from .repro import atomic_write, digest, exclusive_writer, seed
 MODEL = VIT_MODEL
 
 
-def build_model(num_classes, *, drop_path_rate=0.0, gradient_checkpointing=False, model_id=MODEL):
+def build_model(num_classes, *, drop_path_rate=0.0, gradient_checkpointing=False, model_id=MODEL,
+                dynamic_img_size=False):
     if type(num_classes) is not int or num_classes < 2:
         raise ValueError("The approved split must contain at least two known classes")
     if model_id == HIERA_MODEL:
@@ -26,7 +27,7 @@ def build_model(num_classes, *, drop_path_rate=0.0, gradient_checkpointing=False
     if model_id != MODEL:
         raise ValueError(f"Unsupported supervised study model: {model_id}")
     model = timm.create_model(MODEL, pretrained=False, num_classes=num_classes,
-                              drop_path_rate=drop_path_rate)
+                              drop_path_rate=drop_path_rate, dynamic_img_size=dynamic_img_size)
     model.requires_grad_(True)
     model.set_grad_checkpointing(gradient_checkpointing)
     return model

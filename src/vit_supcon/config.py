@@ -13,8 +13,8 @@ DEFAULT_PROFILES_PATH = Path(__file__).resolve().parents[2] / "configs" / "vit_s
 DEFAULT_RECIPE_TEMPLATE = Path(__file__).resolve().parents[2] / "configs" / "vit_supcon_recipe.template.json"
 TRAINING_STRATEGY = "supcon_two_stage"
 SUPCON_PROFILES = ("VIT-E1", "VIT-E2", "VIT-E3", "VIT-E4", "VIT-E5")
-IMPLEMENTED_SUPCON_PROFILES = ("VIT-E1", "VIT-E4")
-PENDING_ADAPTER_PROFILES = frozenset({"VIT-E2", "VIT-E3", "VIT-E5"})
+IMPLEMENTED_SUPCON_PROFILES = SUPCON_PROFILES
+PENDING_ADAPTER_PROFILES: frozenset[str] = frozenset()
 AUGMENTATION_POLICIES = ("reference", "candidate_strong")
 SAMPLER_MODES = ("class_balanced", "standard_shuffle")
 RARE_CLASS_POLICIES = ("report_and_fail", "allow_partial_no_oversample")
@@ -48,14 +48,12 @@ def load_profiles(path: Path = DEFAULT_PROFILES_PATH) -> dict[str, dict]:
             "preprocessing_condition": "E2",
             "initialization": "scratch",
             "training_strategy": TRAINING_STRATEGY,
-            "adapter_status": "pending_adapter_implementation",
         },
         "VIT-E3": {
             "condition": "E3",
             "preprocessing_condition": "E3",
             "initialization": "scratch",
             "training_strategy": TRAINING_STRATEGY,
-            "adapter_status": "pending_adapter_implementation",
         },
         "VIT-E4": {
             "condition": "foreground",
@@ -68,7 +66,6 @@ def load_profiles(path: Path = DEFAULT_PROFILES_PATH) -> dict[str, dict]:
             "preprocessing_condition": "E5",
             "initialization": "scratch",
             "training_strategy": TRAINING_STRATEGY,
-            "adapter_status": "pending_adapter_implementation",
         },
     }
     primary = spec.get("primary")

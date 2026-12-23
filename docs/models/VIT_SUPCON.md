@@ -1,6 +1,6 @@
 # ViT-B/16 Two-Stage Supervised Contrastive Learning (SupCon)
 
-Runbook for the **sole active** ViT-B/16 training pipeline: two-stage Supervised Contrastive Learning (`VIT-E1`–`VIT-E5`, migrated from `VIT-SUPCON-ORIGINAL`/`VIT-SUPCON-FOREGROUND`). Standalone cross-entropy ViT (`VIT-E01`/`VIT-E02`, `scripts/standard_vit.py`, `configs/standard_vit.json`), `VIT-F01`/`VIT-F02`, and `VIT-BENCHMARK` were removed on `2026-12-23`. `E1`/`E4` are implemented (`224×224` letterbox); `E2`/`E3`/`E5` runtime adapters remain explicitly pending before production launch.
+Runbook for the **sole active** ViT-B/16 training pipeline: two-stage Supervised Contrastive Learning (`VIT-E1`–`VIT-E5`, migrated from `VIT-SUPCON-ORIGINAL`/`VIT-SUPCON-FOREGROUND`). Standalone cross-entropy ViT (`VIT-E01`/`VIT-E02`, `scripts/standard_vit.py`, `configs/standard_vit.json`), `VIT-F01`/`VIT-F02`, and `VIT-BENCHMARK` were removed on `2026-12-23`. All five `E1`–`E5` runtime adapters (`dynamic_img_size=True`, `DynamicSupConTwoViewDataset`, `ClassBalancedBucketBatchSampler`, `--bucket-bank`, `--noise-atlas`) are implemented and CPU-verified (`src/experiments/adapters.py`); GPU verification, finalized dataset artifacts, and stage approvals remain pending. Use [`scripts/run_study.py`](../../scripts/run_study.py) and [`scripts/evaluate_study.py`](../../scripts/evaluate_study.py) for unified lifecycle orchestration.
 
 Reference: Khosla et al., *Supervised Contrastive Learning*, NeurIPS 2020 — https://arxiv.org/abs/2004.11362
 
@@ -44,11 +44,11 @@ Stage 2 (Frozen-backbone linear classification — projection head removed):
 
 | Profile | Dataset | Image condition | Training strategy | Status |
 | --- | --- | --- | --- | --- |
-| `VIT-E1` | `ImageNet-BBox` | `original` | `supcon_two_stage` | Implemented; pending finalized dataset & approvals |
-| `VIT-E2` | `ImageNet-BBox` | `original` (bucketed aspect-preserved) | `supcon_two_stage` | Pending `E2` runtime adapter |
-| `VIT-E3` | `ImageNet-BBox` | `tight_rect` | `supcon_two_stage` | Pending `E3` runtime adapter |
-| `VIT-E4` | `ImageNet-Instance-Foreground` | `foreground` | `supcon_two_stage` | Implemented; pending finalized dataset & approvals |
-| `VIT-E5` | `ImageNet-Instance-Foreground` | `noise` | `supcon_two_stage` | Pending `E5` runtime adapter |
+| `VIT-E1` | `ImageNet-BBox` | `original` (`224×224` letterbox, distinct from `E2`) | `supcon_two_stage` | Implemented & CPU-verified; GPU/data/approvals pending |
+| `VIT-E2` | `ImageNet-BBox` | `original` (stride-16 bucketed aspect-preserved) | `supcon_two_stage` | Implemented & CPU-verified (`--bucket-bank`); GPU/data/approvals pending |
+| `VIT-E3` | `ImageNet-BBox` | `tight_rect` (stride-16 natural local bg) | `supcon_two_stage` | Implemented & CPU-verified (`--bucket-bank`); GPU/data/approvals pending |
+| `VIT-E4` | `ImageNet-Instance-Foreground` | `foreground` (stride-16 matched to `E3`/`E5`) | `supcon_two_stage` | Implemented & CPU-verified (`--bucket-bank`); GPU/data/approvals pending |
+| `VIT-E5` | `ImageNet-Instance-Foreground` | `noise` (stride-16 fixed WNID atlas; `selection_condition` eval) | `supcon_two_stage` | Implemented & CPU-verified (`--bucket-bank`, `--noise-atlas`); GPU/data/approvals pending |
 
 Configuration: [`configs/vit_supcon.json`](../../configs/vit_supcon.json) and [`configs/vit_supcon_recipe.template.json`](../../configs/vit_supcon_recipe.template.json) (intentionally contains `null` placeholders until the researcher approves final training hyperparameters).
 

@@ -51,39 +51,47 @@
       "progressive_batch_status": "optional_accumulation_only_never_expands_similarity_matrix",
       "preprocessing_support": {
         "E1": {
-          "status": "implemented_fixed_224_letterbox_pending_data",
-          "legacy_view": "original"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "original",
+          "adapter": "fixed_224_letterbox_distinct_from_e2"
         },
         "E2": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Rectangular aspect-preserving bucketing requires dynamic_img_size/pos_embed interpolation adaptation (timm strict_img_size=True); do not substitute square stretching."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E2",
+          "adapter": "dynamic_stride16_bucketed_full_image"
         },
         "E3": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/vit_supcon/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E3",
+          "adapter": "dynamic_stride16_tight_rect_natural"
         },
         "E4": {
-          "status": "implemented_fixed_224_letterbox_pending_data",
-          "legacy_view": "foreground"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "foreground",
+          "adapter": "dynamic_stride16_fg_black_matched_to_e3_e5"
         },
         "E5": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/vit_supcon/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E5",
+          "adapter": "dynamic_stride16_fg_class_noise_atlas"
         }
       },
+      "paired_run_prefix": "vit_supcon:scratch",
+      "checkpoint_root_template": "{run_root}/vit_supcon/scratch/trial-{trial:03}/{exp_id}",
+      "gpu_verification_status": "pending",
       "stages": [
         {
           "stage_id": "supcon_stage1",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_supcon",
+          "checkpoint_subdir": "stage1",
           "description": "Two-view canonical SupCon on scratch ViT-B/16 with 128-D projection head (FP32 loss)"
         },
         {
           "stage_id": "linear_probe",
           "consumes_stage": "supcon_stage1",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_linear_probe",
+          "checkpoint_subdir": "stage2",
           "description": "Frozen Stage 1 backbone (.eval) + trainable Linear(768, K) head with cross-entropy"
         }
       ],
@@ -119,39 +127,47 @@
       "progressive_batch_status": "experimental_optional_not_enabled",
       "preprocessing_support": {
         "E1": {
-          "status": "implemented_fixed_224_letterbox_pending_data",
-          "legacy_view": "original"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "original",
+          "adapter": "fixed_224_letterbox_distinct_from_e2"
         },
         "E2": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Hiera-Base pos_embed [1, 3136, 96] and mask-unit (8, 8) unroll/reroll are fixed to 224x224; rectangular bucketing requires architectural adaptation."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E2",
+          "adapter": "dynamic_stride32_bucketed_full_image"
         },
         "E3": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/hiera_mae/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E3",
+          "adapter": "dynamic_stride32_tight_rect_natural"
         },
         "E4": {
-          "status": "implemented_fixed_224_letterbox_pending_data",
-          "legacy_view": "foreground"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "foreground",
+          "adapter": "dynamic_stride32_fg_black_matched_to_e3_e5"
         },
         "E5": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/hiera_mae/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E5",
+          "adapter": "dynamic_stride32_fg_class_noise_atlas"
         }
       },
+      "paired_run_prefix": "hiera_mae:scratch",
+      "checkpoint_root_template": "{run_root}/hiera_mae/scratch/trial-{trial:03}/{exp_id}",
+      "gpu_verification_status": "pending",
       "stages": [
         {
           "stage_id": "mae_pretrain",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_mae",
+          "checkpoint_subdir": "stage1",
           "description": "Sparse hierarchical MAE (q_pool=3, mask_ratio=0.60, padding-aware FP32 MSE over valid content)"
         },
         {
           "stage_id": "finetune",
           "consumes_stage": "mae_pretrain",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_finetune",
+          "checkpoint_subdir": "stage2",
           "description": "Strict Stage 1 encoder transfer into HieraBase224Classifier(K) + end-to-end supervised fine-tuning"
         }
       ],
@@ -187,26 +203,34 @@
       "progressive_batch_status": "disabled_pending_stage_dependencies",
       "preprocessing_support": {
         "E1": {
-          "status": "implemented_multicrop_pending_data",
-          "legacy_view": "original"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "original",
+          "adapter": "multicrop_224_distinct_from_e2"
         },
         "E2": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Backbone supports stride-16 rectangular grids via axial RoPE; aspect-preserving bucketed MultiCrop E2 adapter not yet wired into src/dinov3/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E2",
+          "adapter": "dynamic_stride16_bucketed_multicrop_full_image"
         },
         "E3": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/dinov3/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E3",
+          "adapter": "dynamic_stride16_tight_rect_multicrop_natural"
         },
         "E4": {
-          "status": "implemented_multicrop_pending_data",
-          "legacy_view": "foreground"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "foreground",
+          "adapter": "dynamic_stride16_fg_black_multicrop_matched"
         },
         "E5": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/dinov3/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E5",
+          "adapter": "dynamic_stride16_fg_class_noise_multicrop_atlas"
         }
       },
+      "paired_run_prefix": "dinov3",
+      "checkpoint_root_template": "{run_root}/dinov3/repeat-{repeat}/{exp_id}",
+      "gpu_verification_status": "pending",
       "stages": [
         {
           "stage_id": "ssl",
@@ -260,26 +284,34 @@
       "progressive_batch_status": "experimental_optional_not_enabled",
       "preprocessing_support": {
         "E1": {
-          "status": "implemented_bucket_dataset_pending_data",
-          "legacy_view": "original"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "original",
+          "adapter": "bucket_dataset_224_distinct_from_e2"
         },
         "E2": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Backbone and FCMAE support stride-32 rectangular buckets (>= 64); canonical E2 dynamic geometry bank wiring not yet connected in src/convnextv2/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E2",
+          "adapter": "dynamic_stride32_bucketed_full_image"
         },
         "E3": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/convnextv2/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E3",
+          "adapter": "dynamic_stride32_tight_rect_natural"
         },
         "E4": {
-          "status": "implemented_bucket_dataset_pending_data",
-          "legacy_view": "foreground"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "foreground",
+          "adapter": "dynamic_stride32_fg_black_matched_to_e3_e5"
         },
         "E5": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/convnextv2/data.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E5",
+          "adapter": "dynamic_stride32_fg_class_noise_atlas"
         }
       },
+      "paired_run_prefix": "convnextv2",
+      "checkpoint_root_template": "{run_root}/convnextv2/repeat-{repeat}/{exp_id}",
+      "gpu_verification_status": "pending",
       "stages": [
         {
           "stage_id": "fcmae_pretrain",
@@ -330,26 +362,34 @@
       "progressive_batch_status": "fixed_batch_recommended_initial",
       "preprocessing_support": {
         "E1": {
-          "status": "implemented_fixed_224_letterbox_pending_data",
-          "legacy_view": "original"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "original",
+          "adapter": "fixed_224_letterbox_distinct_from_e2"
         },
         "E2": {
-          "status": "pending_adapter_implementation",
-          "dependency": "HF SiglipModel learned 196x768 pos_embed is fixed to 224x224; rectangular bucketing requires architectural adaptation."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E2",
+          "adapter": "dynamic_stride16_bucketed_full_image_pos_interp"
         },
         "E3": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/siglip2/cli.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E3",
+          "adapter": "dynamic_stride16_tight_rect_natural_pos_interp"
         },
         "E4": {
-          "status": "implemented_fixed_224_letterbox_pending_data",
-          "legacy_view": "foreground"
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "foreground",
+          "adapter": "dynamic_stride16_fg_black_matched_to_e3_e5"
         },
         "E5": {
-          "status": "pending_adapter_implementation",
-          "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/siglip2/cli.py."
+          "status": "implemented_ready_pending_production_data",
+          "legacy_view": "E5",
+          "adapter": "dynamic_stride16_fg_class_noise_atlas_pos_interp"
         }
       },
+      "paired_run_prefix": "siglip2",
+      "checkpoint_root_template": "{run_root}/siglip2/repeat-{repeat}/{exp_id}",
+      "gpu_verification_status": "pending",
       "stages": [
         {
           "stage_id": "cache_text",
@@ -396,25 +436,33 @@
       "preprocessing_support": {
         "E1": {
           "status": "implemented_ready_pending_production_data",
-          "legacy_view": "E1"
+          "legacy_view": "E1",
+          "adapter": "conventional_256_center_crop_224_distinct_from_e2"
         },
         "E2": {
           "status": "implemented_ready_pending_production_data",
-          "legacy_view": "E2"
+          "legacy_view": "E2",
+          "adapter": "dynamic_bucketed_full_image"
         },
         "E3": {
           "status": "implemented_ready_pending_production_data",
-          "legacy_view": "E3"
+          "legacy_view": "E3",
+          "adapter": "dynamic_tight_rect_natural"
         },
         "E4": {
           "status": "implemented_ready_pending_production_data",
-          "legacy_view": "E4"
+          "legacy_view": "E4",
+          "adapter": "dynamic_fg_black_matched_to_e3_e5"
         },
         "E5": {
           "status": "implemented_ready_pending_production_data",
-          "legacy_view": "E5"
+          "legacy_view": "E5",
+          "adapter": "dynamic_fg_class_noise_atlas"
         }
       },
+      "paired_run_prefix": "resnet50-dynamic-v2",
+      "checkpoint_root_template": "{run_root}/resnet50/repeat-{repeat}/{exp_id}",
+      "gpu_verification_status": "pending",
       "stages": [
         {
           "stage_id": "train",
@@ -455,6 +503,7 @@
       "condition_description": "Complete original photograph with conventional architecture-specific preprocessing",
       "training_pipeline": "supcon_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "vit_supcon:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -470,7 +519,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3818007482
+        "derived_global_seed": 1173911231
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -487,18 +536,18 @@
           "stage_id": "supcon_stage1",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_supcon",
+          "checkpoint_subdir": "stage1",
           "description": "Two-view canonical SupCon on scratch ViT-B/16 with 128-D projection head (FP32 loss)"
         },
         {
           "stage_id": "linear_probe",
           "consumes_stage": "supcon_stage1",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_linear_probe",
+          "checkpoint_subdir": "stage2",
           "description": "Frozen Stage 1 backbone (.eval) + trainable Linear(768, K) head with cross-entropy"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/vit/VIT-E1",
+      "checkpoint_dir_template": "{run_root}/vit_supcon/scratch/trial-000/VIT-E1",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -513,8 +562,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_fixed_224_letterbox_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "fixed_224_letterbox_distinct_from_e2",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "VIT-SUPCON-ORIGINAL",
         "VIT-E01"
@@ -531,6 +582,7 @@
       "condition_description": "Complete original photograph with aspect-ratio-preserving preprocessing and dimension bucketing",
       "training_pipeline": "supcon_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "vit_supcon:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -546,7 +598,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 4157301123
+        "derived_global_seed": 1173911231
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -563,18 +615,18 @@
           "stage_id": "supcon_stage1",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_supcon",
+          "checkpoint_subdir": "stage1",
           "description": "Two-view canonical SupCon on scratch ViT-B/16 with 128-D projection head (FP32 loss)"
         },
         {
           "stage_id": "linear_probe",
           "consumes_stage": "supcon_stage1",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_linear_probe",
+          "checkpoint_subdir": "stage2",
           "description": "Frozen Stage 1 backbone (.eval) + trainable Linear(768, K) head with cross-entropy"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/vit/VIT-E2",
+      "checkpoint_dir_template": "{run_root}/vit_supcon/scratch/trial-000/VIT-E2",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -589,8 +641,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Rectangular aspect-preserving bucketing requires dynamic_img_size/pos_embed interpolation adaptation (timm strict_img_size=True); do not substitute square stretching.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_bucketed_full_image",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -604,6 +658,7 @@
       "condition_description": "Original RGB within the native foreground tight rectangle, retaining natural local background",
       "training_pipeline": "supcon_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "vit_supcon:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -619,7 +674,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3919293997
+        "derived_global_seed": 1173911231
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -636,18 +691,18 @@
           "stage_id": "supcon_stage1",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_supcon",
+          "checkpoint_subdir": "stage1",
           "description": "Two-view canonical SupCon on scratch ViT-B/16 with 128-D projection head (FP32 loss)"
         },
         {
           "stage_id": "linear_probe",
           "consumes_stage": "supcon_stage1",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_linear_probe",
+          "checkpoint_subdir": "stage2",
           "description": "Frozen Stage 1 backbone (.eval) + trainable Linear(768, K) head with cross-entropy"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/vit/VIT-E3",
+      "checkpoint_dir_template": "{run_root}/vit_supcon/scratch/trial-000/VIT-E3",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -662,8 +717,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/vit_supcon/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_tight_rect_natural",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -677,6 +734,7 @@
       "condition_description": "Extracted foreground with a constant black background",
       "training_pipeline": "supcon_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "vit_supcon:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -692,7 +750,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3272561737
+        "derived_global_seed": 1173911231
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -709,18 +767,18 @@
           "stage_id": "supcon_stage1",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_supcon",
+          "checkpoint_subdir": "stage1",
           "description": "Two-view canonical SupCon on scratch ViT-B/16 with 128-D projection head (FP32 loss)"
         },
         {
           "stage_id": "linear_probe",
           "consumes_stage": "supcon_stage1",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_linear_probe",
+          "checkpoint_subdir": "stage2",
           "description": "Frozen Stage 1 backbone (.eval) + trainable Linear(768, K) head with cross-entropy"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/vit/VIT-E4",
+      "checkpoint_dir_template": "{run_root}/vit_supcon/scratch/trial-000/VIT-E4",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -735,8 +793,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_fixed_224_letterbox_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_fg_black_matched_to_e3_e5",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "VIT-SUPCON-FOREGROUND",
         "VIT-E02"
@@ -753,6 +813,7 @@
       "condition_description": "Extracted foreground composited onto the approved fixed class-specific binary noise background",
       "training_pipeline": "supcon_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "vit_supcon:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -768,7 +829,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 1368302642
+        "derived_global_seed": 1173911231
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -785,18 +846,18 @@
           "stage_id": "supcon_stage1",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_supcon",
+          "checkpoint_subdir": "stage1",
           "description": "Two-view canonical SupCon on scratch ViT-B/16 with 128-D projection head (FP32 loss)"
         },
         {
           "stage_id": "linear_probe",
           "consumes_stage": "supcon_stage1",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_linear_probe",
+          "checkpoint_subdir": "stage2",
           "description": "Frozen Stage 1 backbone (.eval) + trainable Linear(768, K) head with cross-entropy"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/vit/VIT-E5",
+      "checkpoint_dir_template": "{run_root}/vit_supcon/scratch/trial-000/VIT-E5",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -811,8 +872,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/vit_supcon/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_fg_class_noise_atlas",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -826,6 +889,7 @@
       "condition_description": "Complete original photograph with conventional architecture-specific preprocessing",
       "training_pipeline": "mae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "hiera_mae:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -841,7 +905,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 1822178563
+        "derived_global_seed": 2334290009
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -858,18 +922,18 @@
           "stage_id": "mae_pretrain",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_mae",
+          "checkpoint_subdir": "stage1",
           "description": "Sparse hierarchical MAE (q_pool=3, mask_ratio=0.60, padding-aware FP32 MSE over valid content)"
         },
         {
           "stage_id": "finetune",
           "consumes_stage": "mae_pretrain",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_finetune",
+          "checkpoint_subdir": "stage2",
           "description": "Strict Stage 1 encoder transfer into HieraBase224Classifier(K) + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/hiera/HIERA-E1",
+      "checkpoint_dir_template": "{run_root}/hiera_mae/scratch/trial-000/HIERA-E1",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -884,8 +948,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_fixed_224_letterbox_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "fixed_224_letterbox_distinct_from_e2",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "HIERA-MAE-ORIGINAL",
         "HIERA-ORIGINAL"
@@ -902,6 +968,7 @@
       "condition_description": "Complete original photograph with aspect-ratio-preserving preprocessing and dimension bucketing",
       "training_pipeline": "mae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "hiera_mae:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -917,7 +984,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 397477151
+        "derived_global_seed": 2334290009
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -934,18 +1001,18 @@
           "stage_id": "mae_pretrain",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_mae",
+          "checkpoint_subdir": "stage1",
           "description": "Sparse hierarchical MAE (q_pool=3, mask_ratio=0.60, padding-aware FP32 MSE over valid content)"
         },
         {
           "stage_id": "finetune",
           "consumes_stage": "mae_pretrain",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_finetune",
+          "checkpoint_subdir": "stage2",
           "description": "Strict Stage 1 encoder transfer into HieraBase224Classifier(K) + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/hiera/HIERA-E2",
+      "checkpoint_dir_template": "{run_root}/hiera_mae/scratch/trial-000/HIERA-E2",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -960,8 +1027,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Hiera-Base pos_embed [1, 3136, 96] and mask-unit (8, 8) unroll/reroll are fixed to 224x224; rectangular bucketing requires architectural adaptation.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_bucketed_full_image",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -975,6 +1044,7 @@
       "condition_description": "Original RGB within the native foreground tight rectangle, retaining natural local background",
       "training_pipeline": "mae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "hiera_mae:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -990,7 +1060,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3578525301
+        "derived_global_seed": 2334290009
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1007,18 +1077,18 @@
           "stage_id": "mae_pretrain",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_mae",
+          "checkpoint_subdir": "stage1",
           "description": "Sparse hierarchical MAE (q_pool=3, mask_ratio=0.60, padding-aware FP32 MSE over valid content)"
         },
         {
           "stage_id": "finetune",
           "consumes_stage": "mae_pretrain",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_finetune",
+          "checkpoint_subdir": "stage2",
           "description": "Strict Stage 1 encoder transfer into HieraBase224Classifier(K) + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/hiera/HIERA-E3",
+      "checkpoint_dir_template": "{run_root}/hiera_mae/scratch/trial-000/HIERA-E3",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1033,8 +1103,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/hiera_mae/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_tight_rect_natural",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1048,6 +1120,7 @@
       "condition_description": "Extracted foreground with a constant black background",
       "training_pipeline": "mae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "hiera_mae:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1063,7 +1136,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 2854558204
+        "derived_global_seed": 2334290009
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1080,18 +1153,18 @@
           "stage_id": "mae_pretrain",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_mae",
+          "checkpoint_subdir": "stage1",
           "description": "Sparse hierarchical MAE (q_pool=3, mask_ratio=0.60, padding-aware FP32 MSE over valid content)"
         },
         {
           "stage_id": "finetune",
           "consumes_stage": "mae_pretrain",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_finetune",
+          "checkpoint_subdir": "stage2",
           "description": "Strict Stage 1 encoder transfer into HieraBase224Classifier(K) + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/hiera/HIERA-E4",
+      "checkpoint_dir_template": "{run_root}/hiera_mae/scratch/trial-000/HIERA-E4",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1106,8 +1179,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_fixed_224_letterbox_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_fg_black_matched_to_e3_e5",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "HIERA-MAE-FOREGROUND",
         "HIERA-FOREGROUND"
@@ -1124,6 +1199,7 @@
       "condition_description": "Extracted foreground composited onto the approved fixed class-specific binary noise background",
       "training_pipeline": "mae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "hiera_mae:scratch:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1139,7 +1215,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 946348937
+        "derived_global_seed": 2334290009
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1156,18 +1232,18 @@
           "stage_id": "mae_pretrain",
           "consumes_stage": null,
           "artifact_role": "intermediate_backbone_checkpoint",
-          "checkpoint_subdir": "stage1_mae",
+          "checkpoint_subdir": "stage1",
           "description": "Sparse hierarchical MAE (q_pool=3, mask_ratio=0.60, padding-aware FP32 MSE over valid content)"
         },
         {
           "stage_id": "finetune",
           "consumes_stage": "mae_pretrain",
           "artifact_role": "final_primary_model",
-          "checkpoint_subdir": "stage2_finetune",
+          "checkpoint_subdir": "stage2",
           "description": "Strict Stage 1 encoder transfer into HieraBase224Classifier(K) + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/hiera/HIERA-E5",
+      "checkpoint_dir_template": "{run_root}/hiera_mae/scratch/trial-000/HIERA-E5",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1182,8 +1258,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/hiera_mae/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_fg_class_noise_atlas",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1197,6 +1275,7 @@
       "condition_description": "Complete original photograph with conventional architecture-specific preprocessing",
       "training_pipeline": "dinov3_ssl_gram_linear",
       "initialization": "scratch",
+      "shared_initialization_group": "dinov3:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1212,7 +1291,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 2114631846
+        "derived_global_seed": 3093035409
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1247,7 +1326,7 @@
           "description": "Frozen EMA teacher from completed Gram stage + trainable K-way linear head"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/dinov3/DINOV3-E1",
+      "checkpoint_dir_template": "{run_root}/dinov3/repeat-1/DINOV3-E1",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1262,8 +1341,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_multicrop_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "multicrop_224_distinct_from_e2",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "DINOv3-E1"
       ],
@@ -1279,6 +1360,7 @@
       "condition_description": "Complete original photograph with aspect-ratio-preserving preprocessing and dimension bucketing",
       "training_pipeline": "dinov3_ssl_gram_linear",
       "initialization": "scratch",
+      "shared_initialization_group": "dinov3:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1294,7 +1376,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 2727290772
+        "derived_global_seed": 3093035409
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1329,7 +1411,7 @@
           "description": "Frozen EMA teacher from completed Gram stage + trainable K-way linear head"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/dinov3/DINOV3-E2",
+      "checkpoint_dir_template": "{run_root}/dinov3/repeat-1/DINOV3-E2",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1344,8 +1426,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Backbone supports stride-16 rectangular grids via axial RoPE; aspect-preserving bucketed MultiCrop E2 adapter not yet wired into src/dinov3/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_bucketed_multicrop_full_image",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1359,6 +1443,7 @@
       "condition_description": "Original RGB within the native foreground tight rectangle, retaining natural local background",
       "training_pipeline": "dinov3_ssl_gram_linear",
       "initialization": "scratch",
+      "shared_initialization_group": "dinov3:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1374,7 +1459,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 1754205547
+        "derived_global_seed": 3093035409
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1409,7 +1494,7 @@
           "description": "Frozen EMA teacher from completed Gram stage + trainable K-way linear head"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/dinov3/DINOV3-E3",
+      "checkpoint_dir_template": "{run_root}/dinov3/repeat-1/DINOV3-E3",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1424,8 +1509,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/dinov3/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_tight_rect_multicrop_natural",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1439,6 +1526,7 @@
       "condition_description": "Extracted foreground with a constant black background",
       "training_pipeline": "dinov3_ssl_gram_linear",
       "initialization": "scratch",
+      "shared_initialization_group": "dinov3:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1454,7 +1542,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3555678856
+        "derived_global_seed": 3093035409
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1489,7 +1577,7 @@
           "description": "Frozen EMA teacher from completed Gram stage + trainable K-way linear head"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/dinov3/DINOV3-E4",
+      "checkpoint_dir_template": "{run_root}/dinov3/repeat-1/DINOV3-E4",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1504,8 +1592,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_multicrop_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_fg_black_multicrop_matched",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "DINOv3-E2"
       ],
@@ -1521,6 +1611,7 @@
       "condition_description": "Extracted foreground composited onto the approved fixed class-specific binary noise background",
       "training_pipeline": "dinov3_ssl_gram_linear",
       "initialization": "scratch",
+      "shared_initialization_group": "dinov3:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1536,7 +1627,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 765877725
+        "derived_global_seed": 3093035409
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1571,7 +1662,7 @@
           "description": "Frozen EMA teacher from completed Gram stage + trainable K-way linear head"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/dinov3/DINOV3-E5",
+      "checkpoint_dir_template": "{run_root}/dinov3/repeat-1/DINOV3-E5",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1586,8 +1677,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/dinov3/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_fg_class_noise_multicrop_atlas",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1601,6 +1694,7 @@
       "condition_description": "Complete original photograph with conventional architecture-specific preprocessing",
       "training_pipeline": "fg_fcmae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "convnextv2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1616,7 +1710,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 204392354
+        "derived_global_seed": 333437678
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1644,7 +1738,7 @@
           "description": "Strict spatial encoder transfer from completed FG-FCMAE + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/convnextv2/CONVNEXTV2-E1",
+      "checkpoint_dir_template": "{run_root}/convnextv2/repeat-1/CONVNEXTV2-E1",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1659,8 +1753,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_bucket_dataset_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "bucket_dataset_224_distinct_from_e2",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "CNX-E01"
       ],
@@ -1676,6 +1772,7 @@
       "condition_description": "Complete original photograph with aspect-ratio-preserving preprocessing and dimension bucketing",
       "training_pipeline": "fg_fcmae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "convnextv2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1691,7 +1788,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 652343847
+        "derived_global_seed": 333437678
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1719,7 +1816,7 @@
           "description": "Strict spatial encoder transfer from completed FG-FCMAE + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/convnextv2/CONVNEXTV2-E2",
+      "checkpoint_dir_template": "{run_root}/convnextv2/repeat-1/CONVNEXTV2-E2",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1734,8 +1831,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Backbone and FCMAE support stride-32 rectangular buckets (>= 64); canonical E2 dynamic geometry bank wiring not yet connected in src/convnextv2/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_bucketed_full_image",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1749,6 +1848,7 @@
       "condition_description": "Original RGB within the native foreground tight rectangle, retaining natural local background",
       "training_pipeline": "fg_fcmae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "convnextv2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1764,7 +1864,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 2730843605
+        "derived_global_seed": 333437678
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1792,7 +1892,7 @@
           "description": "Strict spatial encoder transfer from completed FG-FCMAE + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/convnextv2/CONVNEXTV2-E3",
+      "checkpoint_dir_template": "{run_root}/convnextv2/repeat-1/CONVNEXTV2-E3",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1807,8 +1907,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/convnextv2/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_tight_rect_natural",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1822,6 +1924,7 @@
       "condition_description": "Extracted foreground with a constant black background",
       "training_pipeline": "fg_fcmae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "convnextv2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1837,7 +1940,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 2566506164
+        "derived_global_seed": 333437678
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1865,7 +1968,7 @@
           "description": "Strict spatial encoder transfer from completed FG-FCMAE + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/convnextv2/CONVNEXTV2-E4",
+      "checkpoint_dir_template": "{run_root}/convnextv2/repeat-1/CONVNEXTV2-E4",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1880,8 +1983,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_bucket_dataset_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_fg_black_matched_to_e3_e5",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "CNX-E02"
       ],
@@ -1897,6 +2002,7 @@
       "condition_description": "Extracted foreground composited onto the approved fixed class-specific binary noise background",
       "training_pipeline": "fg_fcmae_two_stage",
       "initialization": "scratch",
+      "shared_initialization_group": "convnextv2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1912,7 +2018,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 2394355416
+        "derived_global_seed": 333437678
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -1940,7 +2046,7 @@
           "description": "Strict spatial encoder transfer from completed FG-FCMAE + end-to-end supervised fine-tuning"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/convnextv2/CONVNEXTV2-E5",
+      "checkpoint_dir_template": "{run_root}/convnextv2/repeat-1/CONVNEXTV2-E5",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -1955,8 +2061,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/convnextv2/data.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride32_fg_class_noise_atlas",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -1975,6 +2083,7 @@
         "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
         "weights_sha256": "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b"
       },
+      "shared_initialization_group": "siglip2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -1990,7 +2099,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3705060653
+        "derived_global_seed": 2299921475
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -2017,7 +2126,7 @@
           "description": "Fine-tune vision encoder + logit_scale/logit_bias with image-text sigmoid BCE over cached text bank"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/siglip2/SIGLIP2-E1",
+      "checkpoint_dir_template": "{run_root}/siglip2/repeat-1/SIGLIP2-E1",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_and_vlm_scores_v1",
@@ -2032,8 +2141,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_fixed_224_letterbox_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "fixed_224_letterbox_distinct_from_e2",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "SIGLIP2-E01"
       ],
@@ -2054,6 +2165,7 @@
         "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
         "weights_sha256": "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b"
       },
+      "shared_initialization_group": "siglip2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2069,7 +2181,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 204840072
+        "derived_global_seed": 2299921475
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -2096,7 +2208,7 @@
           "description": "Fine-tune vision encoder + logit_scale/logit_bias with image-text sigmoid BCE over cached text bank"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/siglip2/SIGLIP2-E2",
+      "checkpoint_dir_template": "{run_root}/siglip2/repeat-1/SIGLIP2-E2",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_and_vlm_scores_v1",
@@ -2111,8 +2223,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "HF SiglipModel learned 196x768 pos_embed is fixed to 224x224; rectangular bucketing requires architectural adaptation.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_bucketed_full_image_pos_interp",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -2131,6 +2245,7 @@
         "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
         "weights_sha256": "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b"
       },
+      "shared_initialization_group": "siglip2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2146,7 +2261,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 204446684
+        "derived_global_seed": 2299921475
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -2173,7 +2288,7 @@
           "description": "Fine-tune vision encoder + logit_scale/logit_bias with image-text sigmoid BCE over cached text bank"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/siglip2/SIGLIP2-E3",
+      "checkpoint_dir_template": "{run_root}/siglip2/repeat-1/SIGLIP2-E3",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_and_vlm_scores_v1",
@@ -2188,8 +2303,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/siglip2/cli.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_tight_rect_natural_pos_interp",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -2208,6 +2325,7 @@
         "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
         "weights_sha256": "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b"
       },
+      "shared_initialization_group": "siglip2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2223,7 +2341,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3509590169
+        "derived_global_seed": 2299921475
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -2250,7 +2368,7 @@
           "description": "Fine-tune vision encoder + logit_scale/logit_bias with image-text sigmoid BCE over cached text bank"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/siglip2/SIGLIP2-E4",
+      "checkpoint_dir_template": "{run_root}/siglip2/repeat-1/SIGLIP2-E4",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_and_vlm_scores_v1",
@@ -2265,8 +2383,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "implemented_fixed_224_letterbox_pending_data",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_fg_black_matched_to_e3_e5",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "SIGLIP2-E02"
       ],
@@ -2287,6 +2407,7 @@
         "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
         "weights_sha256": "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b"
       },
+      "shared_initialization_group": "siglip2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2302,7 +2423,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 2420312473
+        "derived_global_seed": 2299921475
       },
       "optimizer": "adamw",
       "optimization_policy_keys": [
@@ -2329,7 +2450,7 @@
           "description": "Fine-tune vision encoder + logit_scale/logit_bias with image-text sigmoid BCE over cached text bank"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/siglip2/SIGLIP2-E5",
+      "checkpoint_dir_template": "{run_root}/siglip2/repeat-1/SIGLIP2-E5",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_and_vlm_scores_v1",
@@ -2344,8 +2465,10 @@
         "euclidean",
         "cosine"
       ],
-      "preprocessing_status": "pending_adapter_implementation",
-      "preprocessing_dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/siglip2/cli.py.",
+      "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_stride16_fg_class_noise_atlas_pos_interp",
+      "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [],
       "independent_initialization_required": true,
       "cross_condition_warm_start_forbidden": true
@@ -2359,6 +2482,7 @@
       "condition_description": "Complete original photograph with conventional architecture-specific preprocessing",
       "training_pipeline": "resnet50_adaptive_sgd",
       "initialization": "scratch",
+      "shared_initialization_group": "resnet50-dynamic-v2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2374,7 +2498,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3629176254
+        "derived_global_seed": 267131106
       },
       "optimizer": "sgd",
       "optimization_policy_keys": [
@@ -2394,7 +2518,7 @@
           "description": "90-epoch SGD (mom=0.9, wd=1e-4, ref_lr=0.1, 5 warmup, adaptive B=256->512->1024, b=32)"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/resnet50/RESNET-E1",
+      "checkpoint_dir_template": "{run_root}/resnet50/repeat-1/RESNET-E1",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -2410,7 +2534,9 @@
         "cosine"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "conventional_256_center_crop_224_distinct_from_e2",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "RESNET-E1-v2",
         "RESNET-ORIGINAL"
@@ -2427,6 +2553,7 @@
       "condition_description": "Complete original photograph with aspect-ratio-preserving preprocessing and dimension bucketing",
       "training_pipeline": "resnet50_adaptive_sgd",
       "initialization": "scratch",
+      "shared_initialization_group": "resnet50-dynamic-v2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2442,7 +2569,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 1611302463
+        "derived_global_seed": 267131106
       },
       "optimizer": "sgd",
       "optimization_policy_keys": [
@@ -2462,7 +2589,7 @@
           "description": "90-epoch SGD (mom=0.9, wd=1e-4, ref_lr=0.1, 5 warmup, adaptive B=256->512->1024, b=32)"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/resnet50/RESNET-E2",
+      "checkpoint_dir_template": "{run_root}/resnet50/repeat-1/RESNET-E2",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -2478,7 +2605,9 @@
         "cosine"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_bucketed_full_image",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "RESNET-E2-v2"
       ],
@@ -2494,6 +2623,7 @@
       "condition_description": "Original RGB within the native foreground tight rectangle, retaining natural local background",
       "training_pipeline": "resnet50_adaptive_sgd",
       "initialization": "scratch",
+      "shared_initialization_group": "resnet50-dynamic-v2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2509,7 +2639,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 3610043767
+        "derived_global_seed": 267131106
       },
       "optimizer": "sgd",
       "optimization_policy_keys": [
@@ -2529,7 +2659,7 @@
           "description": "90-epoch SGD (mom=0.9, wd=1e-4, ref_lr=0.1, 5 warmup, adaptive B=256->512->1024, b=32)"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/resnet50/RESNET-E3",
+      "checkpoint_dir_template": "{run_root}/resnet50/repeat-1/RESNET-E3",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -2545,7 +2675,9 @@
         "cosine"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_tight_rect_natural",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "RESNET-E3-v2"
       ],
@@ -2561,6 +2693,7 @@
       "condition_description": "Extracted foreground with a constant black background",
       "training_pipeline": "resnet50_adaptive_sgd",
       "initialization": "scratch",
+      "shared_initialization_group": "resnet50-dynamic-v2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2576,7 +2709,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 1250997539
+        "derived_global_seed": 267131106
       },
       "optimizer": "sgd",
       "optimization_policy_keys": [
@@ -2596,7 +2729,7 @@
           "description": "90-epoch SGD (mom=0.9, wd=1e-4, ref_lr=0.1, 5 warmup, adaptive B=256->512->1024, b=32)"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/resnet50/RESNET-E4",
+      "checkpoint_dir_template": "{run_root}/resnet50/repeat-1/RESNET-E4",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -2612,7 +2745,9 @@
         "cosine"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_fg_black_matched_to_e3_e5",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "RESNET-E4-v2",
         "RESNET-FOREGROUND"
@@ -2629,6 +2764,7 @@
       "condition_description": "Extracted foreground composited onto the approved fixed class-specific binary noise background",
       "training_pipeline": "resnet50_adaptive_sgd",
       "initialization": "scratch",
+      "shared_initialization_group": "resnet50-dynamic-v2:repeat-1",
       "master_seed": 42,
       "seed_derivation_version": 1,
       "repeat": 1,
@@ -2644,7 +2780,7 @@
         ],
         "repeat_index": 1,
         "reserved_repeat_seed": 42,
-        "derived_global_seed": 408264782
+        "derived_global_seed": 267131106
       },
       "optimizer": "sgd",
       "optimization_policy_keys": [
@@ -2664,7 +2800,7 @@
           "description": "90-epoch SGD (mom=0.9, wd=1e-4, ref_lr=0.1, 5 warmup, adaptive B=256->512->1024, b=32)"
         }
       ],
-      "checkpoint_dir_template": "{run_root}/repeat-1/resnet50/RESNET-E5",
+      "checkpoint_dir_template": "{run_root}/resnet50/repeat-1/RESNET-E5",
       "class_split_identity": "shared_approved_class_split_sha256",
       "cohort_identity": "shared_approved_cohort_sha256",
       "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
@@ -2680,7 +2816,9 @@
         "cosine"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
+      "preprocessing_adapter": "dynamic_fg_class_noise_atlas",
       "preprocessing_dependency": null,
+      "gpu_verification_status": "pending",
       "legacy_aliases": [
         "RESNET-E5-v2"
       ],

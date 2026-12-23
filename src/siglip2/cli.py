@@ -51,6 +51,8 @@ def parse_args(argv):
         command.add_argument("--data", type=Path, required=True)
         command.add_argument("--run-dir", type=Path, required=name == "train")
         command.add_argument("--device", default="cuda:0")
+        command.add_argument("--bucket-bank", type=Path, help="Stride-16 bucket bank JSON required for SIGLIP2-E2/E3/E5.")
+        command.add_argument("--noise-atlas", type=Path, help="Verified noise atlas manifest JSON required for SIGLIP2-E5.")
         if name == "train":
             command.add_argument("--authorize-training", action="store_true", required=True)
             add_training_evidence(command)
@@ -131,13 +133,13 @@ def main(argv=None):
                 "seed_policy": repeat_policy(1, run_prefix="siglip2"),
                 "config_sha256": json_digest(recipe)})
         return
-    if hasattr(args, "profile") and args.profile in PENDING_ADAPTER_PROFILES:
-        raise NotImplementedError(
-            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
-            "refusing to silently substitute original/foreground or square stretching."
-        )
     if hasattr(args, "repeat") and not 1 <= args.repeat <= max_repeats:
         raise ValueError("--repeat must select a supported paired seed")
+    cond_code = None if args.action in {"validate-config", "prepare", "cache-text"} or args.profile == REFERENCE else ALL_CANONICAL_PROFILES[args.profile]
+    if args.action == "train" and cond_code in {"E2", "E3", "E5"} and args.bucket_bank is None:
+        raise ValueError(f"{args.profile} requires --bucket-bank (stride-16 aligned rectangular buckets)")
+    if args.action == "train" and cond_code == "E5" and args.noise_atlas is None:
+        raise ValueError("SIGLIP2-E5 requires --noise-atlas bound to the frozen bucket bank")
 
     verified = approval = None
     if args.action == "train":
@@ -182,8 +184,9 @@ def main(argv=None):
     seed_run = f"siglip2:repeat-{args.repeat}"
     root = None if pretrained else args.run_dir / f"repeat-{args.repeat}" / args.profile
     fresh = pretrained or (args.action == "train" and not args.resume)
+    dynamic = cond_code is not None and (cond_code in {"E2", "E3", "E5"} or args.bucket_bank is not None)
     with exclusive_writer(root / "writer.lock") if root else nullcontext():
-        model = assets.classifier(embeddings, load_native() if fresh else None)
+        model = assets.classifier(embeddings, load_native() if fresh else None, allow_rectangular=dynamic)
         native = None
         base = {
             "profile": args.profile, "condition": condition, "recipe": recipe, "seed_run": seed_run,
@@ -195,8 +198,28 @@ def main(argv=None):
                                      "background_shortcuts_possible": True, "frozen_text_external_knowledge": True},
         }
         settings = recipe["input"]
+        dyn_bank = dyn_geom = dyn_atlas = None
+        if dynamic:
+            from experiments.adapters import load_atlas_for_bank, load_bucket_bank_dict, load_geometry_for_samples
+
+            dyn_bank = load_bucket_bank_dict(args.bucket_bank, None, "siglip2")
+            dyn_geom = load_geometry_for_samples(cohort.manifest, cohort.samples)
+            if cond_code == "E5" and args.action == "train":
+                dyn_atlas = load_atlas_for_bank(
+                    args.noise_atlas, args.bucket_bank, dyn_bank, classes.classes, cohort.manifest.parent / "class_mapping.json"
+                )
 
         def dataset(partitions, view, **options):
+            if dynamic and "images" not in options:
+                from experiments.adapters import SharedDynamicDataset
+
+                return SharedDynamicDataset(
+                    cohort.samples, partitions, view, cohort.manifest, dyn_geom, dyn_bank,
+                    arch_key="siglip2", mean=settings["mean"], std=settings["std"],
+                    flip_probability=float(settings["flip_probability"]) if options.get("training") else 0.0,
+                    training=bool(options.get("training")), seed_run=seed_run,
+                    atlas=dyn_atlas, known=tuple(classes.classes.keys()),
+                )
             return BucketDataset(cohort.samples, partitions, view, settings, seed_run=seed_run, **options)
 
         if args.action == "train":
@@ -230,7 +253,8 @@ def main(argv=None):
                              "feature_representation": args.representation}, args.representation)
         elif args.action == "evaluate":
             partitions = {"known_test", "unknown_test"}
-            provenance.update(evaluation_condition=args.condition, calibration_condition=condition,
+            cal_condition = cohort.identity["selection_condition"] if condition == "E5" else condition
+            provenance.update(evaluation_condition=args.condition, calibration_condition=cal_condition,
                               calibration_partition="known_validation", feature_representation="pooled",
                               evaluation_partitions=sorted(partitions))
             bind_export(provenance, model)
@@ -240,9 +264,9 @@ def main(argv=None):
                 images, provenance["diagnostic_images_sha256"] = test_images(args.test_images, rows)
             reference = None
             if CENTROID_SCORE in args.scores or args.retrieval:
-                reference = dataset({"known_train"}, condition)
-                provenance.update(visual_reference_partition="known_train", visual_reference_condition=condition)
-            results = evaluate(model, dataset({"known_validation"}, condition),
+                reference = dataset({"known_train"}, cal_condition)
+                provenance.update(visual_reference_partition="known_train", visual_reference_condition=cal_condition)
+            results = evaluate(model, dataset({"known_validation"}, cal_condition),
                                dataset(partitions, args.condition, images=images), base, device, args.artifacts,
                                provenance, args.scores, reference=reference, retrieval=args.retrieval)
             write_json(args.output, {**provenance, **results})

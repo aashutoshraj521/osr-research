@@ -8,11 +8,13 @@ SIGLIP2_MODEL_ID = "siglip2_base_patch16_224"
 
 
 class Siglip2Classifier(nn.Module):
-    def __init__(self, vision, text_embeddings, logit_scale, logit_bias):
+    def __init__(self, vision, text_embeddings, logit_scale, logit_bias, *, allow_rectangular=False):
         super().__init__()
         self.vision = vision.requires_grad_(True)
         self.num_features = vision.config.hidden_size
         self.input_size = vision.config.image_size
+        self.patch_size = vision.config.patch_size
+        self.allow_rectangular = bool(allow_rectangular)
         self.num_classes = len(text_embeddings)
         if (text_embeddings.ndim != 2 or text_embeddings.shape != (self.num_classes, self.num_features)
                 or self.num_classes < 2 or not text_embeddings.isfinite().all()
@@ -27,10 +29,20 @@ class Siglip2Classifier(nn.Module):
         self.logit_bias = nn.Parameter(logit_bias.detach().float().clone())
 
     def forward_features(self, images):
-        if (images.ndim != 4 or not len(images) or not images.is_floating_point()
-                or tuple(images.shape[1:]) != (3, self.input_size, self.input_size)):
+        if images.ndim != 4 or not len(images) or not images.is_floating_point() or images.shape[1] != 3:
             raise ValueError(f"SigLIP 2 requires RGB tensors at fixed {self.input_size} x {self.input_size}")
-        return self.vision(pixel_values=images, interpolate_pos_encoding=False).pooler_output
+        hw = tuple(images.shape[2:])
+        if not self.allow_rectangular:
+            if hw != (self.input_size, self.input_size):
+                raise ValueError(f"SigLIP 2 requires RGB tensors at fixed {self.input_size} x {self.input_size}")
+            return self.vision(pixel_values=images, interpolate_pos_encoding=False).pooler_output
+        h, w = hw
+        if min(h, w) < self.patch_size or h % self.patch_size or w % self.patch_size:
+            raise ValueError(
+                f"SigLIP 2 rectangular inputs must be positive multiples of {self.patch_size}, got {hw}"
+            )
+        interpolate = hw != (self.input_size, self.input_size)
+        return self.vision(pixel_values=images, interpolate_pos_encoding=interpolate).pooler_output
 
     def matching(self, pooled):
         with torch.autocast(pooled.device.type, enabled=False):
@@ -50,10 +62,12 @@ class Siglip2Classifier(nn.Module):
         return self.forward_with_features(images)[0]
 
 
-def build_siglip2(num_classes, *, vision, text_embeddings, logit_scale, logit_bias):
+def build_siglip2(num_classes, *, vision, text_embeddings, logit_scale, logit_bias, allow_rectangular=False):
     if len(text_embeddings) != num_classes:
         raise ValueError("SigLIP 2 class count must match its ordered text cache")
-    return Siglip2Classifier(vision, text_embeddings, logit_scale, logit_bias)
+    return Siglip2Classifier(
+        vision, text_embeddings, logit_scale, logit_bias, allow_rectangular=allow_rectangular
+    )
 
 
 def class_aware_loss(logits, labels):

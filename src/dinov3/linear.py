@@ -25,8 +25,18 @@ def linear_input(config):
     }
 
 
-def make_dataset(samples, partitions, condition, base, *, train=False):
+def make_dataset(samples, partitions, condition, base, *, train=False,
+                 manifest=None, geometry=None, bank=None, atlas=None, known=()):
     config = base["recipe"]
+    if bank is not None and manifest is not None and geometry is not None:
+        from experiments.adapters import SharedDynamicDataset
+
+        return SharedDynamicDataset(
+            samples, partitions, condition, manifest, geometry, bank,
+            arch_key="dinov3", mean=config["crops"]["mean"], std=config["crops"]["std"],
+            flip_probability=float(config["crops"]["flip_probability"]) if train else 0.0,
+            training=train, seed_run=str(config["seed"]), atlas=atlas, known=known,
+        )
     return PairedDataset(samples, partitions, condition, linear_input(config), run=str(config["seed"]), training=train)
 
 
@@ -54,7 +64,8 @@ def top1(model, batches, device):
     return hits / total
 
 
-def fit_linear(samples, num_classes, directory, base, source_stage, device, *, resume=False, report=print):
+def fit_linear(samples, num_classes, directory, base, source_stage, device, *, resume=False, report=print,
+               manifest=None, geometry=None, bank=None, atlas=None, known=()):
     directory = Path(directory)
     settings = base["recipe"]
     opts = settings["linear"]
@@ -65,8 +76,10 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
     initialize_rng(str(settings["seed"]), device)
     model, identity = classifier_from_ssl(directory, base, source_stage, num_classes)
     model.to(device)
-    fit = make_dataset(samples, {"known_train"}, base["condition"], base, train=True)
-    validation = make_dataset(samples, {"known_validation"}, base["data"]["selection_condition"], base)
+    fit = make_dataset(samples, {"known_train"}, base["condition"], base, train=True,
+                       manifest=manifest, geometry=geometry, bank=bank, atlas=atlas, known=known)
+    validation = make_dataset(samples, {"known_validation"}, base["data"]["selection_condition"], base,
+                              manifest=manifest, geometry=geometry, bank=bank)
     if not len(fit) or not len(validation):
         raise ValueError("Linear training requires nonempty known training and validation partitions")
     optimizer = torch.optim.AdamW(model.head.parameters(), lr=opts["lr"], weight_decay=0, foreach=False)
@@ -86,9 +99,14 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
     for epoch in range(progress["epoch"], opts["epochs"]):
         model.train()
         fit.epoch = epoch
-        generator.manual_seed(seed("dinov3_linear_order", run=str(settings["seed"]), epoch=epoch, stream="shuffle"))
-        order = torch.randperm(len(fit), generator=generator).tolist()
-        batches = loader(fit, runtime, device, sampler=order, batch_size=opts["batch_size"])
+        if hasattr(fit, "batch_sampler") and getattr(fit, "operation", "E1") != "E1":
+            batches = loader(fit, runtime, device, batch_sampler=fit.batch_sampler(opts["batch_size"]))
+            val_batches = loader(validation, runtime, device, batch_sampler=validation.batch_sampler(opts["batch_size"]))
+        else:
+            generator.manual_seed(seed("dinov3_linear_order", run=str(settings["seed"]), epoch=epoch, stream="shuffle"))
+            order = torch.randperm(len(fit), generator=generator).tolist()
+            batches = loader(fit, runtime, device, sampler=order, batch_size=opts["batch_size"])
+            val_batches = loader(validation, runtime, device, batch_size=opts["batch_size"])
         train_loss = 0.0
         for batch in batches:
             optimizer.zero_grad(set_to_none=True)
@@ -101,7 +119,7 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
             optimizer.step()
             train_loss += loss.item() * len(targets)
         scheduler.step()
-        accuracy = top1(model, loader(validation, runtime, device, batch_size=opts["batch_size"]), device)
+        accuracy = top1(model, val_batches, device)
         progress["epoch"] = epoch + 1
         if accuracy > progress["best_top1"]:
             progress.update(best_top1=accuracy, best_epoch=epoch + 1)
@@ -124,18 +142,28 @@ def load_probe(num_classes, directory, base, source_stage, device):
     return model.to(device).eval(), provenance
 
 
+def _eval_batches(dataset, runtime, device, batch_size):
+    if hasattr(dataset, "batch_sampler") and getattr(dataset, "operation", "E1") != "E1":
+        return loader(dataset, runtime, device, batch_sampler=dataset.batch_sampler(batch_size))
+    return loader(dataset, runtime, device, batch_size=batch_size)
+
+
 def evaluate(samples, num_classes, directory, base, source_stage, device, *,
-             test_condition, score="mls", probes=None, study_path=None, attribution=False):
+             test_condition, score="mls", probes=None, study_path=None, attribution=False,
+             manifest=None, geometry=None, bank=None):
     model, provenance = load_probe(num_classes, directory, base, source_stage, device)
     settings = base["recipe"]
     runtime = settings["runtime"]
     batch_size = settings["linear"]["batch_size"]
-    validation = make_dataset(samples, {"known_validation"}, base["condition"], base)
-    test = make_dataset(samples, {"known_test", "unknown_test"}, test_condition, base)
-    val_rows = predict_rows(model, loader(validation, runtime, device, batch_size=batch_size), device,
+    cal_condition = base["data"]["selection_condition"] if base["condition"] == "E5" else base["condition"]
+    validation = make_dataset(samples, {"known_validation"}, cal_condition, base,
+                              manifest=manifest, geometry=geometry, bank=bank)
+    test = make_dataset(samples, {"known_test", "unknown_test"}, test_condition, base,
+                        manifest=manifest, geometry=geometry, bank=bank)
+    val_rows = predict_rows(model, _eval_batches(validation, runtime, device, batch_size), device,
                             score=score, temperature=1.0)
     threshold = calibration_threshold(val_rows, target=settings["linear"]["known_acceptance"])
-    rows = predict_rows(model, loader(test, runtime, device, batch_size=batch_size), device,
+    rows = predict_rows(model, _eval_batches(test, runtime, device, batch_size), device,
                         score=score, temperature=1.0)
     metrics = evaluate_test_rows(rows, num_classes, threshold)
     known = [row for row in rows if row["partition"] == "known_test"]
@@ -145,7 +173,7 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
         by_difficulty[difficulty] = evaluate_test_rows(known + unknown, num_classes, threshold)["unknown_detection"]
     result = {
         "profile": base["profile"], "training_condition": base["condition"], "test_condition": test_condition,
-        "calibration_condition": base["condition"], "calibration_size": len(val_rows),
+        "calibration_condition": cal_condition, "calibration_size": len(val_rows),
         "knownness_score": score, "greater_is_known": True, "threshold": threshold,
         "test_size": len(rows), "config_sha256": base["config_sha256"], "data": base["data"], **provenance,
         **metrics, "by_difficulty": by_difficulty,
@@ -158,13 +186,14 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
 
 @torch.inference_mode()
 def export_features(samples, class_to_index, directory, base, source_stage, device, *, condition, partition, output,
-                    classifier_parameters=None):
+                    classifier_parameters=None, manifest=None, geometry=None, bank=None):
     from convnextv2.evaluate import FeatureArtifact
     from osr.export import bind_export, classifier_input
 
     model, provenance = load_probe(len(class_to_index), directory, base, source_stage, device)
     partitions = {"known_test", "unknown_test"} if partition == "final_test" else {partition}
-    dataset = make_dataset(samples, partitions, condition, base)
+    dataset = make_dataset(samples, partitions, condition, base,
+                           manifest=manifest, geometry=geometry, bank=bank)
     if not len(dataset):
         raise ValueError("Cannot export features for an empty partition")
     settings = base["recipe"]
@@ -178,7 +207,7 @@ def export_features(samples, class_to_index, directory, base, source_stage, devi
 
     def write(stream):
         with FeatureArtifact(stream, {"osr": json.dumps(metadata)}) as sink:
-            batches = loader(dataset, settings["runtime"], device, batch_size=settings["linear"]["batch_size"])
+            batches = _eval_batches(dataset, settings["runtime"], device, settings["linear"]["batch_size"])
             for batch in batches:
                 logits, features = model.forward_with_features(batch["image"].to(device))
                 if not logits.isfinite().all() or not features.isfinite().all():

@@ -215,8 +215,8 @@ def build_compatibility_specs() -> list[dict[str, Any]]:
             "fcmae_rectangular_notes": "Not applicable.",
             "recommended_bucket_alignment": None,
             "code_references": [
-                CodeReference("src/models/hiera.py", "7-9", "HIERA_INPUT_SIZE", "Hardcoded (3, 224, 224)"),
-                CodeReference("src/models/hiera.py", "39-56", "_validate_input", "Raises ValueError if shape[1:] != (3, 224, 224)"),
+                CodeReference("src/models/hiera.py", "10-12", "HIERA_INPUT_SIZE", "Canonical (3, 224, 224); rectangular opt-in via allow_rectangular=True"),
+                CodeReference("src/models/hiera.py", "152-171", "_validate_input", "Strict (3, 224, 224) default; stride-32 rectangular when allow_rectangular=True"),
                 CodeReference("src/hiera_mae/config.py", "19-35", "load_profiles", "Enforces resolution == 224"),
                 CodeReference("configs/hiera_mae.json", "1-12", "hiera_base_224", "Fixed resolution: 224"),
                 CodeReference("scripts/hiera_mae.py", "1-12", "main", "Two-stage Hiera-MAE CLI"),

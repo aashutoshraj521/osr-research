@@ -160,14 +160,25 @@ class ViTLinearProbe(nn.Module):
         return [p for p in self.head.parameters() if p.requires_grad]
 
 
-def build_vit_backbone(*, drop_path_rate: float = 0.0, gradient_checkpointing: bool = False) -> nn.Module:
-    """Construct the exact standard ViT-B/16 encoder (random init, head stripped)."""
+def build_vit_backbone(
+    *,
+    drop_path_rate: float = 0.0,
+    gradient_checkpointing: bool = False,
+    dynamic_img_size: bool = False,
+) -> nn.Module:
+    """Construct the exact standard ViT-B/16 encoder (random init, head stripped).
+
+    When ``dynamic_img_size=True`` (used for E2-E5 rectangular buckets), ``pos_embed`` keeps
+    its canonical ``[1, 197, 768]`` shape and ``timm`` applies bicubic 2D interpolation only
+    for non-224x224 stride-16 grids.
+    """
     # Reuse the repository's canonical builder with num_classes=2 and strip head to Identity.
     model = build_standard_vit_model(
         2,
         drop_path_rate=drop_path_rate,
         gradient_checkpointing=gradient_checkpointing,
         model_id=VIT_MODEL,
+        dynamic_img_size=dynamic_img_size,
     )
     model.head = nn.Identity()
     model.num_classes = 0
@@ -180,10 +191,12 @@ def build_stage1_model(
     projection_dim: int = DEFAULT_PROJECTION_DIM,
     drop_path_rate: float = 0.0,
     gradient_checkpointing: bool = False,
+    dynamic_img_size: bool = False,
 ) -> ViTSupConEncoder:
     encoder = build_vit_backbone(
         drop_path_rate=drop_path_rate,
         gradient_checkpointing=gradient_checkpointing,
+        dynamic_img_size=dynamic_img_size,
     )
     head = ViTSupConProjectionHead(
         in_dim=CLS_EMBED_DIM,
@@ -223,6 +236,7 @@ def initial_stage1_model(
     projection_dim: int = DEFAULT_PROJECTION_DIM,
     drop_path_rate: float = 0.0,
     gradient_checkpointing: bool = False,
+    dynamic_img_size: bool = False,
 ) -> tuple[ViTSupConEncoder, dict[str, int]]:
     enc_seed, proj_seed = stage1_initialization_seeds(trial)
     with torch.random.fork_rng(devices=[]):
@@ -230,6 +244,7 @@ def initial_stage1_model(
         encoder = build_vit_backbone(
             drop_path_rate=drop_path_rate,
             gradient_checkpointing=gradient_checkpointing,
+            dynamic_img_size=dynamic_img_size,
         )
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(proj_seed)

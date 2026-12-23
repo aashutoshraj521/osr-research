@@ -19,15 +19,13 @@
       "condition": "E2",
       "preprocessing_condition": "E2",
       "initialization": "scratch",
-      "training_strategy": "supcon_two_stage",
-      "adapter_status": "pending_adapter_implementation"
+      "training_strategy": "supcon_two_stage"
     },
     "VIT-E3": {
       "condition": "E3",
       "preprocessing_condition": "E3",
       "initialization": "scratch",
-      "training_strategy": "supcon_two_stage",
-      "adapter_status": "pending_adapter_implementation"
+      "training_strategy": "supcon_two_stage"
     },
     "VIT-E4": {
       "condition": "foreground",
@@ -39,8 +37,7 @@
       "condition": "E5",
       "preprocessing_condition": "E5",
       "initialization": "scratch",
-      "training_strategy": "supcon_two_stage",
-      "adapter_status": "pending_adapter_implementation"
+      "training_strategy": "supcon_two_stage"
     }
   }
 }

@@ -62,34 +62,28 @@ ARCHITECTURES: dict[str, dict[str, Any]] = {
         "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
         "progressive_batch_status": "optional_accumulation_only_never_expands_similarity_matrix",
         "preprocessing_support": {
-            "E1": {"status": "implemented_fixed_224_letterbox_pending_data", "legacy_view": "original"},
-            "E2": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Rectangular aspect-preserving bucketing requires dynamic_img_size/pos_embed interpolation adaptation (timm strict_img_size=True); do not substitute square stretching.",
-            },
-            "E3": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/vit_supcon/data.py.",
-            },
-            "E4": {"status": "implemented_fixed_224_letterbox_pending_data", "legacy_view": "foreground"},
-            "E5": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/vit_supcon/data.py.",
-            },
+            "E1": {"status": "implemented_ready_pending_production_data", "legacy_view": "original", "adapter": "fixed_224_letterbox_distinct_from_e2"},
+            "E2": {"status": "implemented_ready_pending_production_data", "legacy_view": "E2", "adapter": "dynamic_stride16_bucketed_full_image"},
+            "E3": {"status": "implemented_ready_pending_production_data", "legacy_view": "E3", "adapter": "dynamic_stride16_tight_rect_natural"},
+            "E4": {"status": "implemented_ready_pending_production_data", "legacy_view": "foreground", "adapter": "dynamic_stride16_fg_black_matched_to_e3_e5"},
+            "E5": {"status": "implemented_ready_pending_production_data", "legacy_view": "E5", "adapter": "dynamic_stride16_fg_class_noise_atlas"},
         },
+        "paired_run_prefix": "vit_supcon:scratch",
+        "checkpoint_root_template": "{run_root}/vit_supcon/scratch/trial-{trial:03}/{exp_id}",
+        "gpu_verification_status": "pending",
         "stages": [
             {
                 "stage_id": "supcon_stage1",
                 "consumes_stage": None,
                 "artifact_role": "intermediate_backbone_checkpoint",
-                "checkpoint_subdir": "stage1_supcon",
+                "checkpoint_subdir": "stage1",
                 "description": "Two-view canonical SupCon on scratch ViT-B/16 with 128-D projection head (FP32 loss)",
             },
             {
                 "stage_id": "linear_probe",
                 "consumes_stage": "supcon_stage1",
                 "artifact_role": "final_primary_model",
-                "checkpoint_subdir": "stage2_linear_probe",
+                "checkpoint_subdir": "stage2",
                 "description": "Frozen Stage 1 backbone (.eval) + trainable Linear(768, K) head with cross-entropy",
             },
         ],
@@ -115,34 +109,28 @@ ARCHITECTURES: dict[str, dict[str, Any]] = {
         "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
         "progressive_batch_status": "experimental_optional_not_enabled",
         "preprocessing_support": {
-            "E1": {"status": "implemented_fixed_224_letterbox_pending_data", "legacy_view": "original"},
-            "E2": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Hiera-Base pos_embed [1, 3136, 96] and mask-unit (8, 8) unroll/reroll are fixed to 224x224; rectangular bucketing requires architectural adaptation.",
-            },
-            "E3": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/hiera_mae/data.py.",
-            },
-            "E4": {"status": "implemented_fixed_224_letterbox_pending_data", "legacy_view": "foreground"},
-            "E5": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/hiera_mae/data.py.",
-            },
+            "E1": {"status": "implemented_ready_pending_production_data", "legacy_view": "original", "adapter": "fixed_224_letterbox_distinct_from_e2"},
+            "E2": {"status": "implemented_ready_pending_production_data", "legacy_view": "E2", "adapter": "dynamic_stride32_bucketed_full_image"},
+            "E3": {"status": "implemented_ready_pending_production_data", "legacy_view": "E3", "adapter": "dynamic_stride32_tight_rect_natural"},
+            "E4": {"status": "implemented_ready_pending_production_data", "legacy_view": "foreground", "adapter": "dynamic_stride32_fg_black_matched_to_e3_e5"},
+            "E5": {"status": "implemented_ready_pending_production_data", "legacy_view": "E5", "adapter": "dynamic_stride32_fg_class_noise_atlas"},
         },
+        "paired_run_prefix": "hiera_mae:scratch",
+        "checkpoint_root_template": "{run_root}/hiera_mae/scratch/trial-{trial:03}/{exp_id}",
+        "gpu_verification_status": "pending",
         "stages": [
             {
                 "stage_id": "mae_pretrain",
                 "consumes_stage": None,
                 "artifact_role": "intermediate_backbone_checkpoint",
-                "checkpoint_subdir": "stage1_mae",
+                "checkpoint_subdir": "stage1",
                 "description": "Sparse hierarchical MAE (q_pool=3, mask_ratio=0.60, padding-aware FP32 MSE over valid content)",
             },
             {
                 "stage_id": "finetune",
                 "consumes_stage": "mae_pretrain",
                 "artifact_role": "final_primary_model",
-                "checkpoint_subdir": "stage2_finetune",
+                "checkpoint_subdir": "stage2",
                 "description": "Strict Stage 1 encoder transfer into HieraBase224Classifier(K) + end-to-end supervised fine-tuning",
             },
         ],
@@ -168,21 +156,15 @@ ARCHITECTURES: dict[str, dict[str, Any]] = {
         "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
         "progressive_batch_status": "disabled_pending_stage_dependencies",
         "preprocessing_support": {
-            "E1": {"status": "implemented_multicrop_pending_data", "legacy_view": "original"},
-            "E2": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Backbone supports stride-16 rectangular grids via axial RoPE; aspect-preserving bucketed MultiCrop E2 adapter not yet wired into src/dinov3/data.py.",
-            },
-            "E3": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/dinov3/data.py.",
-            },
-            "E4": {"status": "implemented_multicrop_pending_data", "legacy_view": "foreground"},
-            "E5": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/dinov3/data.py.",
-            },
+            "E1": {"status": "implemented_ready_pending_production_data", "legacy_view": "original", "adapter": "multicrop_224_distinct_from_e2"},
+            "E2": {"status": "implemented_ready_pending_production_data", "legacy_view": "E2", "adapter": "dynamic_stride16_bucketed_multicrop_full_image"},
+            "E3": {"status": "implemented_ready_pending_production_data", "legacy_view": "E3", "adapter": "dynamic_stride16_tight_rect_multicrop_natural"},
+            "E4": {"status": "implemented_ready_pending_production_data", "legacy_view": "foreground", "adapter": "dynamic_stride16_fg_black_multicrop_matched"},
+            "E5": {"status": "implemented_ready_pending_production_data", "legacy_view": "E5", "adapter": "dynamic_stride16_fg_class_noise_multicrop_atlas"},
         },
+        "paired_run_prefix": "dinov3",
+        "checkpoint_root_template": "{run_root}/dinov3/repeat-{repeat}/{exp_id}",
+        "gpu_verification_status": "pending",
         "stages": [
             {
                 "stage_id": "ssl",
@@ -228,21 +210,15 @@ ARCHITECTURES: dict[str, dict[str, Any]] = {
         "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
         "progressive_batch_status": "experimental_optional_not_enabled",
         "preprocessing_support": {
-            "E1": {"status": "implemented_bucket_dataset_pending_data", "legacy_view": "original"},
-            "E2": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Backbone and FCMAE support stride-32 rectangular buckets (>= 64); canonical E2 dynamic geometry bank wiring not yet connected in src/convnextv2/data.py.",
-            },
-            "E3": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/convnextv2/data.py.",
-            },
-            "E4": {"status": "implemented_bucket_dataset_pending_data", "legacy_view": "foreground"},
-            "E5": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/convnextv2/data.py.",
-            },
+            "E1": {"status": "implemented_ready_pending_production_data", "legacy_view": "original", "adapter": "bucket_dataset_224_distinct_from_e2"},
+            "E2": {"status": "implemented_ready_pending_production_data", "legacy_view": "E2", "adapter": "dynamic_stride32_bucketed_full_image"},
+            "E3": {"status": "implemented_ready_pending_production_data", "legacy_view": "E3", "adapter": "dynamic_stride32_tight_rect_natural"},
+            "E4": {"status": "implemented_ready_pending_production_data", "legacy_view": "foreground", "adapter": "dynamic_stride32_fg_black_matched_to_e3_e5"},
+            "E5": {"status": "implemented_ready_pending_production_data", "legacy_view": "E5", "adapter": "dynamic_stride32_fg_class_noise_atlas"},
         },
+        "paired_run_prefix": "convnextv2",
+        "checkpoint_root_template": "{run_root}/convnextv2/repeat-{repeat}/{exp_id}",
+        "gpu_verification_status": "pending",
         "stages": [
             {
                 "stage_id": "fcmae_pretrain",
@@ -286,21 +262,15 @@ ARCHITECTURES: dict[str, dict[str, Any]] = {
         "evaluation_protocol": "common_original_and_foreground_s01_s08_and_vlm_scores_v1",
         "progressive_batch_status": "fixed_batch_recommended_initial",
         "preprocessing_support": {
-            "E1": {"status": "implemented_fixed_224_letterbox_pending_data", "legacy_view": "original"},
-            "E2": {
-                "status": "pending_adapter_implementation",
-                "dependency": "HF SiglipModel learned 196x768 pos_embed is fixed to 224x224; rectangular bucketing requires architectural adaptation.",
-            },
-            "E3": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Native tight-rectangle crop + dynamic matched photometry adapter not yet wired into src/siglip2/cli.py.",
-            },
-            "E4": {"status": "implemented_fixed_224_letterbox_pending_data", "legacy_view": "foreground"},
-            "E5": {
-                "status": "pending_adapter_implementation",
-                "dependency": "Fixed WNID-specific binary noise atlas compositing adapter not yet wired into src/siglip2/cli.py.",
-            },
+            "E1": {"status": "implemented_ready_pending_production_data", "legacy_view": "original", "adapter": "fixed_224_letterbox_distinct_from_e2"},
+            "E2": {"status": "implemented_ready_pending_production_data", "legacy_view": "E2", "adapter": "dynamic_stride16_bucketed_full_image_pos_interp"},
+            "E3": {"status": "implemented_ready_pending_production_data", "legacy_view": "E3", "adapter": "dynamic_stride16_tight_rect_natural_pos_interp"},
+            "E4": {"status": "implemented_ready_pending_production_data", "legacy_view": "foreground", "adapter": "dynamic_stride16_fg_black_matched_to_e3_e5"},
+            "E5": {"status": "implemented_ready_pending_production_data", "legacy_view": "E5", "adapter": "dynamic_stride16_fg_class_noise_atlas_pos_interp"},
         },
+        "paired_run_prefix": "siglip2",
+        "checkpoint_root_template": "{run_root}/siglip2/repeat-{repeat}/{exp_id}",
+        "gpu_verification_status": "pending",
         "stages": [
             {
                 "stage_id": "cache_text",
@@ -339,12 +309,15 @@ ARCHITECTURES: dict[str, dict[str, Any]] = {
         "evaluation_protocol": "common_original_and_foreground_s01_s08_v1",
         "progressive_batch_status": "adaptive_progressive_cosine_v1_active_only",
         "preprocessing_support": {
-            "E1": {"status": "implemented_ready_pending_production_data", "legacy_view": "E1"},
-            "E2": {"status": "implemented_ready_pending_production_data", "legacy_view": "E2"},
-            "E3": {"status": "implemented_ready_pending_production_data", "legacy_view": "E3"},
-            "E4": {"status": "implemented_ready_pending_production_data", "legacy_view": "E4"},
-            "E5": {"status": "implemented_ready_pending_production_data", "legacy_view": "E5"},
+            "E1": {"status": "implemented_ready_pending_production_data", "legacy_view": "E1", "adapter": "conventional_256_center_crop_224_distinct_from_e2"},
+            "E2": {"status": "implemented_ready_pending_production_data", "legacy_view": "E2", "adapter": "dynamic_bucketed_full_image"},
+            "E3": {"status": "implemented_ready_pending_production_data", "legacy_view": "E3", "adapter": "dynamic_tight_rect_natural"},
+            "E4": {"status": "implemented_ready_pending_production_data", "legacy_view": "E4", "adapter": "dynamic_fg_black_matched_to_e3_e5"},
+            "E5": {"status": "implemented_ready_pending_production_data", "legacy_view": "E5", "adapter": "dynamic_fg_class_noise_atlas"},
         },
+        "paired_run_prefix": "resnet50-dynamic-v2",
+        "checkpoint_root_template": "{run_root}/resnet50/repeat-{repeat}/{exp_id}",
+        "gpu_verification_status": "pending",
         "stages": [
             {
                 "stage_id": "train",
@@ -412,7 +385,11 @@ def build_experiment_entry(arch_key: str, condition: str, *, repeat: int = INITI
     arch = ARCHITECTURES[arch_key]
     exp_id = f"{arch['prefix']}-{condition}"
     prep = arch["preprocessing_support"][condition]
-    run_prefix = f"{arch_key}:{exp_id}"
+    # Paired run prefix is architecture-scoped (NEVER includes exp_id) so E1-E5 within
+    # an architecture share identical derived global seed, initialization, and paired draws.
+    paired_prefix = arch["paired_run_prefix"]
+    trial = repeat - 1
+    ckpt_dir = arch["checkpoint_root_template"].format(run_root="{run_root}", repeat=repeat, trial=trial, exp_id=exp_id)
     return {
         "experiment_id": exp_id,
         "architecture": arch_key,
@@ -422,10 +399,11 @@ def build_experiment_entry(arch_key: str, condition: str, *, repeat: int = INITI
         "condition_description": CONDITION_DESCRIPTIONS[condition],
         "training_pipeline": arch["training_pipeline"],
         "initialization": copy.deepcopy(arch["initialization"]),
+        "shared_initialization_group": f"{paired_prefix}:repeat-{repeat}",
         "master_seed": MASTER_SEED,
         "seed_derivation_version": SEED_DERIVATION_VERSION,
         "repeat": repeat,
-        "seed_policy": repeat_policy(repeat, run_prefix=run_prefix),
+        "seed_policy": repeat_policy(repeat, run_prefix=paired_prefix),
         "optimizer": arch["optimizer"],
         "optimization_policy_keys": list(arch["optimization_policy_keys"]),
         "config_path": arch["config_path"],
@@ -434,14 +412,16 @@ def build_experiment_entry(arch_key: str, condition: str, *, repeat: int = INITI
         "progressive_batch_status": arch["progressive_batch_status"],
         "runner_cli": arch["runner_cli"],
         "stages": copy.deepcopy(arch["stages"]),
-        "checkpoint_dir_template": f"{{run_root}}/repeat-{repeat}/{arch_key}/{exp_id}",
+        "checkpoint_dir_template": ckpt_dir,
         "class_split_identity": "shared_approved_class_split_sha256",
         "cohort_identity": "shared_approved_cohort_sha256",
         "evaluation_protocol": arch["evaluation_protocol"],
         "osr_representation": arch["osr_representation"],
         "osr_methods": list(OSR_METHODS),
         "preprocessing_status": prep["status"],
+        "preprocessing_adapter": prep.get("adapter"),
         "preprocessing_dependency": prep.get("dependency"),
+        "gpu_verification_status": arch["gpu_verification_status"],
         "legacy_aliases": list(arch["legacy_aliases"].get(condition, [])),
         "independent_initialization_required": True,
         "cross_condition_warm_start_forbidden": True,
@@ -550,7 +530,12 @@ def resolve_experiment(experiment_id: str, *, repeat: int = INITIAL_REPEATS, reg
     entry = copy.deepcopy(data["experiments"][experiment_id])
     if repeat != entry["repeat"]:
         entry["repeat"] = repeat
-        entry["seed_policy"] = repeat_policy(repeat, run_prefix=f"{entry['architecture']}:{experiment_id}")
+        paired_prefix = ARCHITECTURES[entry["architecture"]]["paired_run_prefix"]
+        entry["seed_policy"] = repeat_policy(repeat, run_prefix=paired_prefix)
+        entry["shared_initialization_group"] = f"{paired_prefix}:repeat-{repeat}"
+        entry["checkpoint_dir_template"] = ARCHITECTURES[entry["architecture"]]["checkpoint_root_template"].format(
+            run_root="{run_root}", repeat=repeat, trial=repeat - 1, exp_id=experiment_id
+        )
     return entry
 
 

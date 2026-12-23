@@ -150,3 +150,109 @@ class HieraMAEDataset(Dataset):
         if fg_out is not None:
             item["fg_mask"] = torch.from_numpy(fg_out)
         return item
+
+
+class DynamicHieraMAEDataset(Dataset):
+    """E1-E5 stride-32 bucketed sparse Hiera-MAE Stage 1 dataset backed by ``SharedDynamicDataset``.
+
+    Propagates exact geometry-derived ``valid_mask`` (excluding padding from target mean/var/MSE),
+    per-bucket ``keep_mask`` of length ``(H_b / 32) * (W_b / 32)``, and diagnostic-only ``fg_mask``.
+    """
+
+    def __init__(
+        self,
+        samples: list[Sample],
+        partitions: set[str],
+        condition: str,
+        recipe: dict,
+        manifest,
+        geometry: dict,
+        bank: dict | None,
+        *,
+        run: str = "",
+        atlas=None,
+        known=(),
+        include_fg_mask: bool = True,
+    ):
+        from experiments.adapters import SharedDynamicDataset
+
+        if not partitions or any(p != "known_train" for p in partitions):
+            raise ValueError("Hiera MAE Stage 1 pretraining is strictly restricted to known_train")
+        self.mask_unit_pixels = int(recipe["mask_unit_pixels"])
+        self.mask_ratio = float(recipe["mask_ratio"])
+        self.run = run
+        self.shared = SharedDynamicDataset(
+            samples,
+            partitions,
+            condition,
+            manifest,
+            geometry,
+            bank,
+            arch_key="hiera",
+            mean=recipe["mean"],
+            std=recipe["std"],
+            flip_probability=float(recipe["flip_probability"]),
+            training=True,
+            seed_run=run,
+            atlas=atlas,
+            known=known,
+            include_fg_mask=include_fg_mask,
+        )
+        self.rows = self.shared.rows
+        self.shapes = self.shared.shapes
+        self.condition = condition
+        self.operation = self.shared.operation
+        self.include_fg_mask = include_fg_mask
+
+    @property
+    def epoch(self) -> int:
+        return self.shared.epoch
+
+    @epoch.setter
+    def epoch(self, value: int) -> None:
+        self.shared.epoch = int(value)
+
+    @property
+    def masks(self):
+        return self.shared.masks
+
+    def batch_sampler(self, batch_size: int):
+        return self.shared.batch_sampler(batch_size)
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int) -> dict:
+        from experiments.conditions import normalize_uint8_to_chw_float32
+
+        sample = self.rows[index]
+        draw = self.shared.draw_for(sample)
+        view = self.shared.render_sample(index, draw=draw)
+        h, w = view.rgb_uint8.shape[:2]
+        num_units = (h // self.mask_unit_pixels) * (w // self.mask_unit_pixels)
+        keep_mask = generate_mask_unit_mask(
+            num_units=num_units,
+            mask_ratio=self.mask_ratio,
+            source_id=sample.source_id,
+            instance_id=sample.instance_id,
+            run=self.run,
+            epoch=self.epoch,
+        )
+        item = {
+            "image": torch.from_numpy(
+                normalize_uint8_to_chw_float32(view.rgb_uint8, mean=self.shared.mean, std=self.shared.std)
+            ),
+            "valid_mask": torch.from_numpy(view.valid_content_mask.copy()),
+            "keep_mask": keep_mask,
+            "instance_id": sample.instance_id,
+            "source_image_id": sample.source_id,
+            "wnid": sample.wnid,
+            "label": sample.label,
+            "partition": sample.partition,
+            "condition": self.condition,
+            "operation": self.operation,
+            "flipped": bool(draw.flip),
+        }
+        if self.include_fg_mask and view.mask is not None:
+            item["fg_mask"] = torch.from_numpy(view.mask.copy() & view.valid_content_mask)
+        return item

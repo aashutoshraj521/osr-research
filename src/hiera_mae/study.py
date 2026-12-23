@@ -22,7 +22,7 @@ from standard_vit.semantic import diagnostic_report, extract_features, feature_r
 from standard_vit.study import Cohort, check_receipt, prediction_identity, register_pair, score_evaluation
 
 from .config import IMPLEMENTED_HIERA_MAE_PROFILES, TRAINING_STRATEGY, require_training_authorization
-from .data import HieraMAEDataset
+from .data import DynamicHieraMAEDataset, HieraMAEDataset
 from .engine import fit_stage1, fit_stage2, stage_epoch_path, verify_stage1_artifact
 from .model import (
     build_hiera_mae,
@@ -151,10 +151,36 @@ def check_readiness(args, profile: dict, settings: dict, cohort: Cohort) -> dict
     }
 
 
+def _load_dynamic_context(args, cohort: Cohort, cond_code: str, *, training: bool):
+    from experiments.adapters import load_atlas_for_bank, load_bucket_bank_dict, load_geometry_for_samples
+
+    bank_path = getattr(args, "bucket_bank", None)
+    atlas_path = getattr(args, "noise_atlas", None)
+    if cond_code == "E1" and bank_path is None:
+        return None, None, None
+    if cond_code != "E1" and bank_path is None:
+        raise ValueError(f"Hiera {cond_code} requires --bucket-bank (stride-32 aligned rectangular buckets)")
+    bank = load_bucket_bank_dict(bank_path, None, "hiera")
+    geometry = load_geometry_for_samples(cohort.manifest, cohort.samples)
+    atlas = None
+    if cond_code == "E5":
+        if not training:
+            raise ValueError("E5 class-specific noise is strictly forbidden during evaluation")
+        if atlas_path is None:
+            raise ValueError("HIERA-E5 requires --noise-atlas manifest bound to the frozen bucket bank")
+        atlas = load_atlas_for_bank(
+            atlas_path, bank_path, bank, cohort.classes.classes, cohort.manifest.parent / "class_mapping.json"
+        )
+    return geometry, bank, atlas
+
+
 def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[dict]:
     require_training_authorization(profile, args.authorize_training)
     shared, s1_run, _s2_run, pair, device = _prepare_shared(args, profile, settings, cohort)
     register_pair(pair, shared)
+    cond_code = profile["preprocessing_condition"]
+    dynamic = cond_code != "E1"
+    geometry, bank, atlas = _load_dynamic_context(args, cohort, cond_code, training=True)
     stage1_dir = pair / args.profile / "stage1"
     with exclusive_writer(stage1_dir / "registry.lock"):
         model = build_hiera_mae(
@@ -169,13 +195,27 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
         try:
             initialize_rng(s1_run["paired_run"], device)
             model.to(device)
-            ds = HieraMAEDataset(
-                cohort.samples,
-                {"known_train"},
-                profile["condition"],
-                settings,
-                run=s1_run["paired_run"],
-            )
+            if dynamic:
+                ds = DynamicHieraMAEDataset(
+                    cohort.samples,
+                    {"known_train"},
+                    cond_code,
+                    settings,
+                    cohort.manifest,
+                    geometry,
+                    bank,
+                    run=s1_run["paired_run"],
+                    atlas=atlas,
+                    known=tuple(cohort.classes.classes.keys()),
+                )
+            else:
+                ds = HieraMAEDataset(
+                    cohort.samples,
+                    {"known_train"},
+                    profile["condition"],
+                    settings,
+                    run=s1_run["paired_run"],
+                )
             history = fit_stage1(
                 model,
                 ds,
@@ -197,9 +237,14 @@ def train_stage1(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
 
 
 def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[dict]:
+    from experiments.adapters import SharedDynamicDataset
+
     require_training_authorization(profile, args.authorize_training)
     shared, s1_run, s2_run, pair, device = _prepare_shared(args, profile, settings, cohort)
     register_pair(pair, shared)
+    cond_code = profile["preprocessing_condition"]
+    dynamic = cond_code != "E1"
+    geometry, bank, atlas = _load_dynamic_context(args, cohort, cond_code, training=True)
     stage1_dir = pair / args.profile / "stage1"
     stage2_dir = pair / args.profile / "stage2"
     with exclusive_writer(stage2_dir / "registry.lock"):
@@ -222,6 +267,7 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
             encoder_norm_state=s1_state.get("encoder_norm"),
             transfer_encoder_norm=bool(settings["transfer_encoder_norm"]),
             head_seed=stage2_head_seed(args.trial, len(cohort.classes.classes)),
+            allow_rectangular=dynamic,
         )
         del s1_state
         _register_stage(stage2_dir, s2_run, "running", extra={"parent_stage1": parent_stage1, "transfer_report": transfer_report})
@@ -234,12 +280,26 @@ def train_stage2(args, profile: dict, settings: dict, cohort: Cohort) -> list[di
                 "resampling": settings["resampling"],
                 "flip_probability": settings["flip_probability"],
             }
-            train_ds = PairedDataset(
-                cohort.samples, {"known_train"}, profile["condition"], img_cfg, run=s2_run["paired_run"], training=True
-            )
-            val_ds = PairedDataset(
-                cohort.samples, {"known_validation"}, settings["selection_condition"], img_cfg
-            )
+            if dynamic:
+                train_ds = SharedDynamicDataset(
+                    cohort.samples, {"known_train"}, cond_code, cohort.manifest, geometry, bank,
+                    arch_key="hiera", mean=settings["mean"], std=settings["std"],
+                    flip_probability=float(settings["flip_probability"]), training=True,
+                    seed_run=s2_run["paired_run"], atlas=atlas, known=tuple(cohort.classes.classes.keys()),
+                )
+                val_ds = SharedDynamicDataset(
+                    cohort.samples, {"known_validation"}, settings["selection_condition"],
+                    cohort.manifest, geometry, bank, arch_key="hiera",
+                    mean=settings["mean"], std=settings["std"], flip_probability=0.0, training=False,
+                    seed_run=s2_run["paired_run"],
+                )
+            else:
+                train_ds = PairedDataset(
+                    cohort.samples, {"known_train"}, profile["condition"], img_cfg, run=s2_run["paired_run"], training=True
+                )
+                val_ds = PairedDataset(
+                    cohort.samples, {"known_validation"}, settings["selection_condition"], img_cfg
+                )
             history = fit_stage2(
                 classifier,
                 train_ds,
@@ -288,19 +348,60 @@ def _load_stage2_classifier(args, profile: dict, cohort: Cohort):
     state = read_checkpoint(best_path, best_sha)
     if state.get("stage") != "stage2_finetune" or state.get("run") != s2_run or state["parent_stage1"]["checkpoint_sha256"] != s1_sha:
         raise ValueError("Stage 2 best checkpoint disagrees with its parent Stage 1 MAE artifact")
-    clf = build_hiera_base_224(len(s2_run["class_mapping"]))
+    clf = build_hiera_base_224(len(s2_run["class_mapping"]), allow_rectangular=bool(profile["preprocessing_condition"] != "E1"))
     clf.load_state_dict(state["model"], strict=True)
     device = torch.device(args.device)
     clf.to(device).eval()
     return s2_run, clf, device, best_path, best_sha, s1_sha
 
 
-def _eval_loader(cohort: Cohort, condition: str, settings: dict, partitions: set[str]) -> DataLoader:
+def _eval_loader(
+    cohort: Cohort,
+    condition: str,
+    settings: dict,
+    partitions: set[str],
+    *,
+    geometry=None,
+    bank=None,
+    seed_run: str = "",
+) -> DataLoader:
+    batch_size = settings["stage2"]["micro_batch_size"]
+    if bank is not None and geometry is not None:
+        from experiments.adapters import SharedDynamicDataset
+
+        ds = SharedDynamicDataset(
+            cohort.samples,
+            partitions,
+            condition,
+            cohort.manifest,
+            geometry,
+            bank,
+            arch_key="hiera",
+            mean=settings["mean"],
+            std=settings["std"],
+            flip_probability=0.0,
+            training=False,
+            seed_run=seed_run,
+        )
+        if ds.operation != "E1":
+            return DataLoader(
+                ds,
+                batch_sampler=ds.batch_sampler(batch_size),
+                num_workers=settings["stage2"]["workers"],
+                pin_memory=settings["stage2"]["pin_memory"],
+            )
+        return DataLoader(
+            ds,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=settings["stage2"]["workers"],
+            pin_memory=settings["stage2"]["pin_memory"],
+        )
     img_cfg = {"mean": settings["mean"], "std": settings["std"], "resampling": settings["resampling"], "flip_probability": 0.0}
     ds = PairedDataset(cohort.samples, partitions, condition, img_cfg)
     return DataLoader(
         ds,
-        batch_size=settings["stage2"]["micro_batch_size"],
+        batch_size=batch_size,
         shuffle=False,
         num_workers=settings["stage2"]["workers"],
         pin_memory=settings["stage2"]["pin_memory"],
@@ -332,7 +433,8 @@ def export_osr_features(args, profile: dict, cohort: Cohort) -> dict:
         normalization="mean_pool_then_layer_norm",
     )
     bind_export(metadata, clf, args.classifier_parameters)
-    loader = _eval_loader(cohort, args.condition, settings, {args.partition})
+    geometry, bank, _atlas = _load_dynamic_context(args, cohort, profile["preprocessing_condition"], training=False)
+    loader = _eval_loader(cohort, args.condition, settings, {args.partition}, geometry=geometry, bank=bank, seed_run=run["paired_run"])
     if not len(loader.dataset):
         raise ValueError("Feature export requires a nonempty partition")
 
@@ -353,16 +455,32 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
     with exclusive_writer(stage2_dir / "registry.lock"):
         run, clf, device, best_path, sha, s1_sha = _load_stage2_classifier(args, profile, cohort)
         settings = run["recipe"]
-        reference = run["condition"]
+        cond_code = profile["preprocessing_condition"]
+        geometry, bank, _atlas = _load_dynamic_context(args, cohort, cond_code, training=False)
+        reference = settings["selection_condition"] if cond_code == "E5" else run["condition"]
         score_cfg = {"energy_temperature": settings["energy_temperature"], "known_acceptance": settings["known_acceptance"]}
-        calibration = predict_rows(clf, _eval_loader(cohort, reference, settings, {"known_validation"}), device, score="mls", temperature=1.0)
-        tests = {cond: _eval_loader(cohort, cond, settings, {"known_test", "unknown_test"}) for cond in args.test_condition}
+        calibration = predict_rows(
+            clf,
+            _eval_loader(cohort, reference, settings, {"known_validation"}, geometry=geometry, bank=bank, seed_run=run["paired_run"]),
+            device,
+            score="mls",
+            temperature=1.0,
+        )
+        tests = {
+            cond: _eval_loader(cohort, cond, settings, {"known_test", "unknown_test"}, geometry=geometry, bank=bank, seed_run=run["paired_run"])
+            for cond in args.test_condition
+        }
         feature_sets = {}
         stability = None
         if args.semantic:
-            train_feats = extract_features(clf, _eval_loader(cohort, reference, settings, {"known_train"}), device, sha)
+            train_feats = extract_features(
+                clf,
+                _eval_loader(cohort, reference, settings, {"known_train"}, geometry=geometry, bank=bank, seed_run=run["paired_run"]),
+                device,
+                sha,
+            )
             feature_sets = {cond: extract_features(clf, ldr, device, sha) for cond, ldr in tests.items()}
-            if len(feature_sets) == 2:
+            if {"original", "foreground"} <= set(feature_sets):
                 stability = representation_stability(feature_sets["original"], feature_sets["foreground"])
         s1_history = read_json(stage1_dir / "progress.json").get("history", [])
         img_cfg = {"mean": settings["mean"], "std": settings["std"], "resampling": settings["resampling"], "flip_probability": 0.0}
@@ -424,11 +542,13 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
 def cross_evaluate(args, config: dict, cohort: Cohort) -> list[Path]:
     from argparse import Namespace
 
-    ops = [(Namespace(**vars(args), profile=name), prof) for name, prof in config.items() if name in IMPLEMENTED_HIERA_MAE_PROFILES]
+    selected = [(name, prof) for name, prof in config.items() if name in IMPLEMENTED_HIERA_MAE_PROFILES]
+    ops = [(Namespace(**vars(args), profile=name), prof) for name, prof in selected]
     paths = [path for opts, prof in ops for path in evaluate(opts, prof, cohort)]
     ids = {read_json(p)["test_identity_sha256"] for p in paths}
-    if len(paths) != 4 or len(ids) != 1:
-        raise ValueError("The four Hiera-MAE cross-evaluation cells must share identical test identities")
+    expected = len(selected) * len(args.test_condition)
+    if len(paths) != expected or len(ids) != 1:
+        raise ValueError(f"All {expected} Hiera-MAE cross-evaluation cells must share identical test identities")
     return paths
 
 

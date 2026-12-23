@@ -133,7 +133,7 @@ class Pretrained:
             "versions": self.versions, "attention": "sdpa",
         }
 
-    def classifier(self, embeddings, native=None):
+    def classifier(self, embeddings, native=None, *, allow_rectangular=False):
         if native is None:
             from transformers import SiglipVisionModel
 
@@ -141,8 +141,10 @@ class Pretrained:
             logit_scale, logit_bias = torch.zeros(1), torch.zeros(1)
         else:
             vision, logit_scale, logit_bias = native.vision_model, native.logit_scale, native.logit_bias
-        return build_classifier(self.recipe["model"], len(embeddings), vision=vision, text_embeddings=embeddings,
-                                logit_scale=logit_scale, logit_bias=logit_bias)
+        return build_classifier(
+            self.recipe["model"], len(embeddings), vision=vision, text_embeddings=embeddings,
+            logit_scale=logit_scale, logit_bias=logit_bias, allow_rectangular=allow_rectangular,
+        )
 
     def architecture(self, model, *, native=False):
         vision, text = self.config.vision_config, self.config.text_config
