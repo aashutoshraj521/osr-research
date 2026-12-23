@@ -18,7 +18,7 @@ from standard_vit.data import ClassSplit, InputTransform, PARTITIONS
 from standard_vit.features import feature_contract
 from standard_vit.metrics import knownness
 from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
-from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
+from standard_vit.repro import digest, exclusive_writer, json_digest, repeat_policy, write_json
 from standard_vit.semantic import diagnostic_report
 
 from .config import CACHE_ROOT, DEFAULT, PROFILES, REFERENCE, load_config
@@ -124,11 +124,15 @@ def predict(model, images, settings, device, temperatures):
 def main(argv=None):
     args = parse_args(argv)
     recipe = load_config(args.config)
+    max_repeats = recipe.get("max_supported_repeats", recipe["repeats"])
     if args.action == "validate-config":
-        report({"recipe": recipe, "profiles": PROFILES, "reference": REFERENCE, "config_sha256": json_digest(recipe)})
+        report({"recipe": recipe, "profiles": PROFILES, "reference": REFERENCE,
+                "initial_repeats": recipe["repeats"], "max_supported_repeats": max_repeats,
+                "seed_policy": repeat_policy(1, run_prefix="siglip2"),
+                "config_sha256": json_digest(recipe)})
         return
-    if hasattr(args, "repeat") and not 1 <= args.repeat <= recipe["repeats"]:
-        raise ValueError("--repeat must select a configured paired seed")
+    if hasattr(args, "repeat") and not 1 <= args.repeat <= max_repeats:
+        raise ValueError("--repeat must select a supported paired seed")
 
     verified = approval = None
     if args.action == "train":

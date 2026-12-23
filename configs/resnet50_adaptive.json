@@ -2,7 +2,9 @@
   "seed": 42,
   "model": "resnet50",
   "variant": "v1_5",
-  "repeats": 3,
+  "repeats": 1,
+  "max_supported_repeats": 3,
+  "reserved_additional_repeat_seeds": [43, 44],
   "input": {
     "buckets": [[224, 224]],
     "resampling": "bicubic",

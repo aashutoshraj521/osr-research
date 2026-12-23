@@ -1,6 +1,20 @@
 {
   "policy_version": "1.0",
   "status": "pilot_recipes_proposed_not_empirically_verified",
+  "seed_and_repeat_policy": {
+    "master_seed": 42,
+    "seed_derivation_version": 1,
+    "initial_repeats": 1,
+    "additional_repeats_reserved": 2,
+    "max_supported_repeats": 3,
+    "reserved_additional_repeat_seeds": [
+      43,
+      44
+    ],
+    "auto_launch_additional_repeats": false,
+    "fixed_noise_atlas_master_seed": 42,
+    "note": "Universal single-seed initial policy across all six architectures plus ViT-SupCon and Hiera-MAE variants. Repeat 1 uses master seed 42; reserved repeat labels 43 and 44 map deterministically through canonical SHA-256 seed derivation v1 and require separate researcher authorization. Legacy configs/resnet50.json retains repeats=3 solely for historical reproducibility."
+  },
   "adamw_progressive_experimental_policy": {
     "name": "adamw_progressive_sqrt_v1",
     "phase_exposure_fractions": [

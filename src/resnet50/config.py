@@ -7,11 +7,12 @@ import re
 
 from convnextv2.config import validate_fields
 from models import RESNET50_MODEL_ID
+from standard_vit.repro import validate_repeat_policy_fields
 from .schedule import validate_batch_schedule
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "resnet50.json"
 ADAPTIVE_DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "resnet50_adaptive.json"
-OPTIONAL_SECTIONS = frozenset({"dynamic", "batch_schedule"})
+OPTIONAL_SECTIONS = frozenset({"dynamic", "batch_schedule", "max_supported_repeats", "reserved_additional_repeat_seeds"})
 PROFILES = {"RESNET-ORIGINAL": "original", "RESNET-FOREGROUND": "foreground"}
 DYNAMIC_PROFILES = {f"RESNET-E{n}-v2": f"E{n}" for n in range(1, 6)}
 EVALUATIONS = {
@@ -38,6 +39,7 @@ def load_config(path):
         raise ValueError("Require ResNet-50 V1.5 and master seed 42")
     if config["repeats"] < 1:
         raise ValueError("Require at least one paired seed")
+    validate_repeat_policy_fields(config, repeats_key="repeats")
     settings = config["input"]
     buckets = settings["buckets"]
     if not buckets or any(type(shape) is not list or len(shape) != 2 or

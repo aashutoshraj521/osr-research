@@ -48,3 +48,7 @@ Use the completed linear probe and its pinned EMA teacher. The exported final no
 ## Optimization policy status
 
 `configs/dinov3.json` is preserved untouched: SSL and Gram run at reference effective batch `32` (`micro_batch_size=4, accumulation=8`) with `sqrt_wrt_1024` scaling (`actual_scaled_lr = 0.001 × sqrt(32/1024) ≈ 1.77e-4`, exposed read-only via `dinov3.trainer.reference_lr_scaling_info()`), scheduled WD `0.04 → 0.4`, existing WD exclusions (`bias`, `norm`, `gamma`), `layer_decay=0.9`, `patch_lr_multiplier=0.2`, `warmup_steps=100/1000`, `min_lr=1e-6`, `freeze_last_steps=10`, EMA teacher momentum `0.992 → 1.0`, teacher-temperature warmup `0.04 → 0.07`, and `koleo_loss` (`micro_batch_size >= 2`). **Progressive batch transitions are NOT activated** pending stage-specific dependency review. Linear probing preserves `B=16`, `lr=1e-3`, `wd=0`, and `CosineAnnealingLR(T_max=epochs)`.
+
+## Universal single-seed policy (2026-12-23)
+
+Master seed `42`, **`1` initial repeat** (`configs/optimization_policies.json`); `2` additional repeats (`43`, `44`) remain reserved and require separate researcher authorization. DataLoader workers use picklable `WorkerInit`.

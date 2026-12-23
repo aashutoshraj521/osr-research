@@ -75,7 +75,8 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 & $py -B scripts/hiera_mae.py resume-stage2 ... --authorize-training
 & $py -B scripts/hiera_mae.py features @dataArgs --profile HIERA-MAE-ORIGINAL --trial 0 --run-root $runRoot --condition original --partition known_train --classifier-parameters "$study/scoring/hiera-mae/classifier.zip" --output "$study/scoring/hiera-mae/original-known_train.parquet"
 & $py -B scripts/hiera_mae.py cross-evaluate @dataArgs --trial 0 --run-root $runRoot --output $results --semantic --projection pca
-& $py -B scripts/hiera_mae.py summarize --evaluations $results --trials 0 1 2 --output "$results/summary.json"
+& $py -B scripts/hiera_mae.py summarize --evaluations $results --trials 0 --output "$results/summary.json"
+# After future authorized repeats 2 and 3 (reserved seeds 43, 44): --trials 0 1 2
 ```
 
 ## 5. Proposed Pilot Optimization Policy, Deferred Verification & Pending Approvals
@@ -87,3 +88,4 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 - Full-decoder (`depth=8, dim=512, heads=16`) GPU forward/backward, VRAM profiling, throughput assessment, and real-data runs are deferred until production dataset construction frees the GPU.
 - Final Stage 1/Stage 2 epochs, learning rates, weight decay, warmup, micro-batch size, accumulation, precision, and training authorization remain pending researcher approval.
 - Do not claim exact reproduction of published ImageNet-1K accuracy (`84.5%` in Ryali et al., ICML 2023 uses ImageNet-1K full training, `q_pool=2`, and upstream schedules).
+- **Universal single-seed policy (`2026-12-23`)**: `configs/hiera_mae.json` specifies `master_seed: 42`, **`initial_repeats: 1`**, `minimum_supported_paired_trials: 3`, and `reserved_additional_repeat_seeds: [43, 44]`. Only repeat 1 (trial `0`) runs initially; additional trials require separate researcher authorization.

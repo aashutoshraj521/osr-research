@@ -119,7 +119,8 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 
 # 6. Four-cell cross-evaluation & summary
 & $py -B scripts/vit_supcon.py cross-evaluate @dataArgs --trial 0 --run-root $runRoot --output $results --semantic --projection pca
-& $py -B scripts/vit_supcon.py summarize --evaluations $results --trials 0 1 2 --output "$results/summary.json"
+& $py -B scripts/vit_supcon.py summarize --evaluations $results --trials 0 --output "$results/summary.json"
+# After future authorized repeats 2 and 3 (reserved seeds 43, 44): --trials 0 1 2
 ```
 
 ## 8. Proposed Pilot Optimization Policy & Pending Approvals
@@ -131,3 +132,4 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 - Final Stage 1 & Stage 2 epochs, learning rates, weight decay, warmup, gradient clipping, AMP precision, physical contrastive batch size (subject to GPU memory & resource assessment), accumulation, and augmentation policy remain **pending researcher approval** after production dataset construction frees the GPU.
 - Lower Stage 1 SupCon loss and tighter known-class clusters do **not** establish improved semantic understanding or unknown rejection on their own; evaluate strictly via held-out AUOSCR/AUROC/TNR@95TPR and controlled background perturbations.
 - Annotation-guided foreground evaluation uses privileged localization masks and must be distinguished from deployment on unmodified photographs.
+- **Universal single-seed policy (`2026-12-23`)**: `configs/vit_supcon.json` specifies `master_seed: 42`, **`initial_repeats: 1`**, `minimum_supported_paired_trials: 3`, and `reserved_additional_repeat_seeds: [43, 44]`. Only repeat 1 (trial `0`) runs initially; additional trials require separate researcher authorization.

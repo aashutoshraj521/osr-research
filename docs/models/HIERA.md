@@ -210,3 +210,7 @@ Use `scripts/hiera.py features` to export the pooled tensor that enters the upst
 ## Proposed pilot optimization policy (unverified)
 
 [`configs/recipes/hiera_supervised_pilot.json`](../../configs/recipes/hiera_supervised_pilot.json) records the proposed pilot candidate for the preserved supervised baseline (`B=128`, peak LR `2.5e-4`, sweep `{1.25e-4, 2.5e-4, 5.0e-4}`, `min_lr = 1%` = `2.5e-6`, WD `0.05`, AdamW betas `(0.9, 0.999)`, ~5% linear warmup, `label_smoothing=0`, `drop_path_rate=0`, `gradient_checkpointing=false`). Pilot values are not empirically verified; recompute `epochs` and `warmup_updates` from finalized `N` before pilot execution.
+
+## Universal single-seed policy (2026-12-23)
+
+`configs/hiera.json` specifies `master_seed: 42`, **`initial_repeats: 1`**, `minimum_supported_paired_trials: 3`, and `reserved_additional_repeat_seeds: [43, 44]` (derived via SHA-256 seed derivation v1; additional trials require separate researcher authorization).

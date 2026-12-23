@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from optimization import warmup_cosine_lr_multiplier
-from .repro import atomic_write, capture_rng, digest, exclusive_writer, restore_rng, seed, write_json
+from .repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
 
 
 def optimizer_and_scheduler(model, recipe, total_updates):
@@ -195,8 +195,10 @@ def _fit(model, training, validation, recipe, device, run, output, resume, check
     validation_rng = torch.Generator().manual_seed(seed("sampler", run=run_id, stream="known_validation"))
     options = {"batch_size": recipe["micro_batch_size"], "num_workers": recipe["workers"],
                "pin_memory": recipe["pin_memory"], "drop_last": False}
-    train = DataLoader(training, shuffle=True, generator=sampler, **options)
-    val = DataLoader(validation, shuffle=False, generator=validation_rng, **options)
+    train = DataLoader(training, shuffle=True, generator=sampler,
+                       worker_init_fn=make_worker_init_fn(run_id), **options)
+    val = DataLoader(validation, shuffle=False, generator=validation_rng,
+                     worker_init_fn=make_worker_init_fn(run_id), **options)
     updates = math.ceil(len(train) / recipe["accumulation"])
     optimizer, scheduler = optimizer_and_scheduler(model, recipe, updates * recipe["epochs"])
     dtype, scaler = precision(device, recipe["precision"])

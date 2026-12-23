@@ -19,7 +19,7 @@ from torchvision.transforms.v2 import functional as TF
 from standard_vit.data import (
     ClassSplit, active_membership, annotation_audit, exposure_summary, paired_samples, verify_paired_images,
 )
-from standard_vit.repro import digest, seed
+from standard_vit.repro import digest, make_worker_init_fn, seed
 from storage import decode, unpack_mask
 
 from .config import read_json
@@ -260,6 +260,9 @@ def make_masks(n_views, grid, probability, ratios, seed_value):
 
 def loader(dataset, runtime, device, **options):
     workers = runtime["workers"]
-    generator = torch.Generator().manual_seed(0)
+    run_id = str(getattr(dataset, "run_seed", getattr(dataset, "seed_run", "dinov3")))
+    epoch = getattr(dataset, "epoch", None)
+    generator = torch.Generator().manual_seed(seed("dinov3_loader", run=run_id, epoch=epoch, stream="loader"))
     return DataLoader(dataset, num_workers=workers, pin_memory=runtime["pin_memory"] and device.type == "cuda",
-                      multiprocessing_context="spawn" if workers else None, generator=generator, **options)
+                      multiprocessing_context="spawn" if workers else None,
+                      worker_init_fn=make_worker_init_fn(run_id, epoch), generator=generator, **options)

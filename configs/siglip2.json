@@ -4,7 +4,9 @@
   "checkpoint": "google/siglip2-base-patch16-224",
   "revision": "75de2d55ec2d0b4efc50b3e9ad70dba96a7b2fa2",
   "prompt_template": "A photo of a {class_name}.",
-  "repeats": 3,
+  "repeats": 1,
+  "max_supported_repeats": 3,
+  "reserved_additional_repeat_seeds": [43, 44],
   "input": {
     "buckets": [[224, 224]],
     "resampling": "bilinear",

@@ -12,10 +12,74 @@ import torch
 import numpy as np
 
 
+MASTER_SEED = 42
+INITIAL_REPEATS = 1
+RESERVED_ADDITIONAL_REPEAT_SEEDS = (43, 44)
+RESERVED_REPEAT_SEEDS = (MASTER_SEED, *RESERVED_ADDITIONAL_REPEAT_SEEDS)
+SEED_DERIVATION_VERSION = 1
+
+
 def seed(operation, *, source="", instance="", run="", epoch=None, stream=""):
-    value = [42, operation, source, instance, run, epoch, stream]
+    value = [MASTER_SEED, operation, source, instance, run, epoch, stream]
     encoded = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return int.from_bytes(hashlib.sha256(encoded).digest()[:4], "big")
+
+
+def repeat_policy(repeat=1, *, run_prefix=""):
+    """Describe the canonical master seed, repeat index, reserved label seed, and derived global seed."""
+    if type(repeat) is not int or repeat < 1:
+        raise ValueError(f"repeat must be a positive integer, got {repeat!r}")
+    max_repeats = len(RESERVED_REPEAT_SEEDS)
+    if repeat > max_repeats:
+        raise ValueError(f"repeat {repeat} exceeds max_supported_repeats ({max_repeats})")
+    run_id = f"{run_prefix}:repeat-{repeat}" if run_prefix else f"repeat-{repeat}"
+    return {
+        "master_seed": MASTER_SEED,
+        "seed_derivation_version": SEED_DERIVATION_VERSION,
+        "initial_repeats": INITIAL_REPEATS,
+        "additional_repeats_reserved": len(RESERVED_ADDITIONAL_REPEAT_SEEDS),
+        "max_supported_repeats": max_repeats,
+        "reserved_additional_repeat_seeds": list(RESERVED_ADDITIONAL_REPEAT_SEEDS),
+        "repeat_index": repeat,
+        "reserved_repeat_seed": RESERVED_REPEAT_SEEDS[repeat - 1],
+        "derived_global_seed": seed("training", run=run_id, stream="global"),
+    }
+
+
+def validate_repeat_policy_fields(config, *, repeats_key="repeats"):
+    """Validate optional repeat-reservation metadata without rejecting historical configs."""
+    repeats = config.get(repeats_key, INITIAL_REPEATS)
+    if type(repeats) is not int or repeats < 1:
+        raise ValueError(f"{repeats_key} must be a positive integer")
+    max_repeats = config.get("max_supported_repeats", max(repeats, len(RESERVED_REPEAT_SEEDS)))
+    if type(max_repeats) is not int or max_repeats < repeats:
+        raise ValueError("max_supported_repeats must be an integer >= initial repeats")
+    reserved = config.get("reserved_additional_repeat_seeds")
+    if reserved is not None:
+        if (not isinstance(reserved, list) or any(type(v) is not int or v < 0 for v in reserved)
+                or len(set(reserved)) != len(reserved)):
+            raise ValueError("reserved_additional_repeat_seeds must be a list of unique nonnegative integers")
+        if MASTER_SEED in reserved:
+            raise ValueError("reserved_additional_repeat_seeds must be distinct from master_seed 42")
+    return max_repeats
+
+
+class WorkerInit:
+    """Picklable DataLoader worker initializer deriving independent uint32 seeds per worker."""
+
+    def __init__(self, run, epoch=None):
+        self.run = str(run)
+        self.epoch = None if epoch is None else int(epoch)
+
+    def __call__(self, worker_id):
+        value = seed("dataloader_worker", run=self.run, epoch=self.epoch, stream=str(int(worker_id)))
+        random.seed(value)
+        np.random.seed(value)
+        torch.manual_seed(value)
+
+
+def make_worker_init_fn(run, epoch=None):
+    return WorkerInit(run, epoch)
 
 
 def initialize_rng(run, device):

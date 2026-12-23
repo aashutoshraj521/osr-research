@@ -18,7 +18,7 @@ from torch.utils.data import DataLoader
 
 from models.hiera import HieraBase224Classifier
 from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
-from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, restore_rng, seed, write_json
+from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
 
 from .masking import compute_padding_aware_mae_loss
 from .model import HieraSparseMAE, state_dict_digest
@@ -491,6 +491,7 @@ def fit_stage1(
             generator=sampler_rng,
             num_workers=s1["workers"],
             pin_memory=s1["pin_memory"],
+            worker_init_fn=make_worker_init_fn(run["paired_run"]),
             drop_last=False,
         )
         updates_per_epoch = math.ceil(len(loader) / s1["accumulation"])
@@ -563,8 +564,10 @@ def fit_stage2(
         sampler_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="train"))
         val_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="known_validation"))
         opts = {"batch_size": s2["micro_batch_size"], "num_workers": s2["workers"], "pin_memory": s2["pin_memory"], "drop_last": False}
-        train_loader = DataLoader(training_dataset, shuffle=True, generator=sampler_rng, **opts)
-        val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_rng, **opts)
+        train_loader = DataLoader(training_dataset, shuffle=True, generator=sampler_rng,
+                                  worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
+        val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_rng,
+                                worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
         updates_per_epoch = math.ceil(len(train_loader) / s2["accumulation"])
         optimizer, scheduler = optimizer_and_scheduler(classifier, s2, updates_per_epoch * s2["epochs"])
         dtype, scaler = precision(device, s2["precision"])

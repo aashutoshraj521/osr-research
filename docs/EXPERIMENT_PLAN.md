@@ -46,6 +46,15 @@ Use five versioned training profiles `RESNET-E1-v2` through `RESNET-E5-v2`. The 
 
 All five conditions use repeat-per-instance exposure, common initialization and the approved augmentation and normalization contract in the [implementation record](IMPLEMENTATION_RECORD.md#15--dynamic-resnet-50-preprocessing).
 
+### Approved universal single-seed initial training policy · 2026-12-23
+
+- **Master seed**: `42` (`seed_derivation_version: 1`, canonical SHA-256 derivation via `src/standard_vit/repro.py::seed`).
+- **Initial repeats**: **`1`** across all six architectures (`Standard ViT-B/16`, `Hiera`, `DINOv3`, `ConvNeXt V2`, `ResNet-50`, `SigLIP 2`) plus approved `ViT-SupCon` and `Hiera-MAE` variants.
+- **Additional repeats**: **`2` reserved** (`repeat = 2, 3`, reserved label seeds `43, 44`, deterministically derived via `seed("training", run="<prefix>:repeat-N", stream="global")`); must **not** launch automatically and require separate researcher authorization.
+- **Fixed across repeats**: class partition, accepted cohort membership, noise atlas (`master_seed: 42`), architecture, objective, hyperparameters, preprocessing, and evaluation protocol.
+- **Initial ResNet-50 primary budget**: `5` conditions (`RESNET-E1-v2`–`RESNET-E5-v2`) × `1` initial repeat = **`5` training runs** × `90` epochs = **`450` model-epochs** (NOT `15` runs). Legacy `configs/resnet50.json` retains `repeats: 3` strictly for historical reproducibility.
+- **Primary ResNet-50 evaluation cells**: `5` checkpoints × `{original, foreground}` = **`10` primary train-by-test-view combinations** (reusing checkpoints across all `8` OSR detectors `S01`–`S08`).
+
 ### Approved adaptive batch-size optimization policy · 2026-12-22
 
 The researcher approved implementing progressive effective batch-size scaling with cosine-calibrated learning rates (`adaptive_progressive_cosine_v1`, `configs/resnet50_adaptive.json`, checkpoint format `osr-resnet50-adaptive-v1`) alongside the preserved historical fixed-batch recipe (`configs/resnet50.json`, `osr-resnet50-v1`). The schedule is deterministic and identical across all five approved profiles (`RESNET-E1-v2`–`RESNET-E5-v2`): epochs `1–5` (`b=32, A=8, B=256`), `6–48` (`b=32, A=8, B=256`), `49–62` (`b=32, A=16, B=512`), and `63–90` (`b=32, A=32, B=1024`), with `η_adaptive(t) = η_cos(s_ref) × (B_e / 256)` (`scale_lr: false`). No sixth primary training condition is introduced, and no model-specific or validation-loss-triggered transitions are permitted.

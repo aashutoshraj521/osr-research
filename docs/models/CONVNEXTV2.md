@@ -107,3 +107,7 @@ Use the classifier-stage export. Its normalized pre-logit feature feeds the fina
 ## Proposed pilot optimization policy (unverified)
 
 [`configs/recipes/convnextv2_pilot.json`](../../configs/recipes/convnextv2_pilot.json) (preserving fail-closed [`configs/convnextv2.json`](../../configs/convnextv2.json) and FG-FCMAE `b=0` foreground-weighted normalized reconstruction) records the proposed pilot candidates in [`configs/optimization_policies.json`](../../configs/optimization_policies.json): FCMAE pretraining (`B=128`, peak LR `7.5e-5`, sweep `{3.75e-5, 7.5e-5, 1.5e-4}`, `min_lr = 1%`, WD `0.05`, AdamW betas `(0.9, 0.95)`, ~5% warmup) and fine-tuning (`B=128`, peak LR `2.5e-4`, sweep `{1.25e-4, 2.5e-4, 5.0e-4}`, `min_lr = 1%`, WD `0.05`, AdamW betas `(0.9, 0.999)`, ~5% warmup). Existing `timm` `param_groups_weight_decay` exclusions and strict encoder transfer are preserved. Pilot values are not empirically verified; recompute `steps` and `warmup_steps` after verified cohort construction and GPU profiling.
+
+## Universal single-seed policy (2026-12-23)
+
+Master seed `42`, **`1` initial repeat** (`configs/optimization_policies.json`); `2` additional repeats (`43`, `44`) remain reserved and require separate researcher authorization. DataLoader workers use picklable `WorkerInit`.

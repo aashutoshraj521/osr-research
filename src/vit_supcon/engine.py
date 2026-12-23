@@ -17,7 +17,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
-from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, restore_rng, seed, write_json
+from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
 
 from .data import ClassBalancedBatchSampler
 from .loss import supcon_loss
@@ -558,6 +558,7 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
                 batch_sampler=batch_sampler,
                 num_workers=s1["workers"],
                 pin_memory=s1["pin_memory"],
+                worker_init_fn=make_worker_init_fn(run_id, epoch),
             )
         else:
             bsz = sampler_cfg["classes_per_batch"] * sampler_cfg["samples_per_class"]
@@ -568,6 +569,7 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
                 generator=torch_gen,
                 num_workers=s1["workers"],
                 pin_memory=s1["pin_memory"],
+                worker_init_fn=make_worker_init_fn(run_id, epoch),
                 drop_last=sampler_cfg["drop_last"],
             )
         row = train_stage1_epoch(model, loader, optimizer, scheduler, recipe, device, dtype, scaler)
@@ -634,8 +636,10 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
         "pin_memory": s2["pin_memory"],
         "drop_last": False,
     }
-    train_loader = DataLoader(training_dataset, shuffle=True, generator=torch_gen, **options)
-    val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_gen, **options)
+    train_loader = DataLoader(training_dataset, shuffle=True, generator=torch_gen,
+                              worker_init_fn=make_worker_init_fn(run_id), **options)
+    val_loader = DataLoader(validation_dataset, shuffle=False, generator=val_gen,
+                            worker_init_fn=make_worker_init_fn(run_id), **options)
 
     probe.freeze_encoder()
     expected_encoder_sha = state_dict_digest(probe.encoder.state_dict())

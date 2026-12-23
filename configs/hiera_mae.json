@@ -5,7 +5,9 @@
   "training_strategy": "mae_two_stage",
   "official_reference_repo": "https://github.com/facebookresearch/hiera",
   "official_reference_commit": "b12b842542ee5c757fcfec8c41f6b56fcbe89b65",
+  "initial_repeats": 1,
   "minimum_supported_paired_trials": 3,
+  "reserved_additional_repeat_seeds": [43, 44],
   "primary_knownness": "mls",
   "training_enabled": false,
   "primary": {

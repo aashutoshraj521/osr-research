@@ -106,3 +106,9 @@ The global average-pooled vector feeds the TorchVision classifier. See the [shar
 ## Unified optimization-policy registry note
 
 The authorized ResNet-50 optimization policy (`configs/resnet50_adaptive.json` / `adaptive_progressive_cosine_v1` and preserved fixed `configs/resnet50.json`, `RD-011`) is **unmodified** by the shared `src/optimization/` framework and is indexed read-only in [`configs/optimization_policies.json`](../../configs/optimization_policies.json).
+
+## Universal single-seed policy & orchestration (2026-12-23)
+
+- Active `configs/resnet50_adaptive.json` specifies `seed: 42`, **`repeats: 1`** (initial approved repeat only), `max_supported_repeats: 3`, and `reserved_additional_repeat_seeds: [43, 44]` (requiring explicit researcher authorization; never auto-launched). Legacy `configs/resnet50.json` retains `repeats: 3` strictly for historical reproducibility.
+- Initial ResNet-50 primary budget: `5` conditions (`RESNET-E1-v2`–`RESNET-E5-v2`) × `1` repeat = **`5` runs × `90` epochs = `450` model-epochs** (`10` primary train-by-test-view evaluation cells).
+- Use `scripts/check_resnet50_readiness.py`, `scripts/run_resnet50_study.py` (`--plan` / `--execute`), and `scripts/evaluate_resnet50_study.py` (`--plan` / `--execute-primary`). See [`docs/RESNET50_VALIDATION_AND_LAUNCH.md`](../RESNET50_VALIDATION_AND_LAUNCH.md).

@@ -21,7 +21,9 @@ def profiles(path=DEFAULT):
     if not isinstance(spec, dict):
         raise ValueError("Study profiles must be a JSON object")
     if (spec["model"] != "vit_base_patch16_224" or spec["resolution"] != 224
-            or spec["master_seed"] != 42 or spec["minimum_supported_paired_trials"] < 3
+            or spec["master_seed"] != 42 or spec.get("initial_repeats", 1) != 1
+            or spec["minimum_supported_paired_trials"] < 3
+            or spec.get("reserved_additional_repeat_seeds", [43, 44]) != [43, 44]
             or spec["primary_knownness"] != "mls" or spec["training_enabled"] is not False):
         raise ValueError("Standard ViT fixed study settings differ")
     expected = {
@@ -50,7 +52,9 @@ def hiera_profiles(path=HIERA_DEFAULT):
         "HIERA-ORIGINAL": {"condition": "original", "initialization": "scratch"},
         "HIERA-FOREGROUND": {"condition": "foreground", "initialization": "scratch"},
     }
-    expected = {"model": HIERA_MODEL, "resolution": 224, "master_seed": 42, "training_enabled": False,
+    expected = {"model": HIERA_MODEL, "resolution": 224, "master_seed": 42,
+                "initial_repeats": 1, "minimum_supported_paired_trials": 3,
+                "reserved_additional_repeat_seeds": [43, 44], "training_enabled": False,
                 "primary": primary}
     if spec != expected or spec["training_enabled"] is not False:
         raise ValueError("Require the two fixed-resolution Hiera-Base scratch profiles and master seed 42")

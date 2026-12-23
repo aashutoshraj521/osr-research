@@ -168,6 +168,8 @@ def assignment_metrics(rows, assigned, section, batch_size):
               "aspect_min": float(ratios.min()), "aspect_max": float(ratios.max()),
               "padding_at_aspect_extremes": [float(pads[ratios.argmin()]), float(pads[ratios.argmax()])],
               "area_compute_proxy": float(area.mean() / 224 ** 2),
+              "uniform_fit": True,
+              "aspect_ratio_distortion_max": 1.0,
               "classes_per_bucket": {key: len(labels) for key, labels in classes_by_bucket.items()},
               "batches": sampler.utilization_report(), "class_mixing": sampler.audit_class_mixing(labels)}
     if "foreground_area" in rows[0]:

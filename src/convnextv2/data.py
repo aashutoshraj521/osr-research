@@ -13,7 +13,7 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision.transforms import functional as TF
 
 from ablation import fit, letterbox
-from standard_vit.repro import seed
+from standard_vit.repro import make_worker_init_fn, seed
 from storage import reconstruct_native_mask, unpack_mask
 
 
@@ -315,5 +315,6 @@ def loader(dataset, batches, runtime, device):
     return DataLoader(
         dataset, batch_sampler=batches, num_workers=runtime["workers"],
         pin_memory=runtime["pin_memory"] and device.type == "cuda",
+        worker_init_fn=make_worker_init_fn(dataset.seed_run, dataset.epoch),
         generator=torch.Generator().manual_seed(seed("convnextv2_loader", run=dataset.seed_run, epoch=dataset.epoch)),
     )

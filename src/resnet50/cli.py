@@ -17,7 +17,7 @@ from osr.export import bind_export
 from standard_vit.data import PARTITIONS
 from standard_vit.features import feature_contract
 from standard_vit.production import add_training_evidence, authorize_training, bind_training_approval
-from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
+from standard_vit.repro import digest, exclusive_writer, json_digest, repeat_policy, write_json
 from standard_vit.semantic import add_probe_arguments, study_diagnostics
 
 from .buckets import load_bank, validate_bank_training_budget
@@ -62,10 +62,15 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     config = load_config(args.config)
+    max_repeats = config.get("max_supported_repeats", config["repeats"])
     if args.action == "validate-config":
         summary = {"model": config["model"], "variant": config["variant"],
                    "profiles": DYNAMIC_PROFILES if "dynamic" in config else PROFILES,
-                   "repeats": config["repeats"], "config_sha256": json_digest(config)}
+                   "repeats": config["repeats"], "initial_repeats": config["repeats"],
+                   "max_supported_repeats": max_repeats,
+                   "reserved_additional_repeat_seeds": config.get("reserved_additional_repeat_seeds"),
+                   "seed_policy": repeat_policy(1, run_prefix="resnet50-dynamic-v2" if "dynamic" in config else "resnet50"),
+                   "config_sha256": json_digest(config)}
         if "batch_schedule" in config:
             sched = config["batch_schedule"]
             summary.update(
@@ -79,8 +84,8 @@ def main(argv=None):
             )
         report(summary)
         return
-    if not 1 <= args.repeat <= config["repeats"]:
-        parser.error("--repeat must select one of the configured paired seeds")
+    if not 1 <= args.repeat <= max_repeats:
+        parser.error("--repeat must select one of the supported paired seeds")
     if args.action == "evaluate" and not 0 < args.energy_temperature < math.inf:
         parser.error("--energy-temperature must be positive and finite")
     if args.action == "evaluate" and args.attribution and not args.probes:

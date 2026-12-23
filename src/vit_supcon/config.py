@@ -26,8 +26,10 @@ def load_profiles(path: Path = DEFAULT_PROFILES_PATH) -> dict[str, dict]:
         spec.get("model") != VIT_MODEL
         or spec.get("resolution") != 224
         or spec.get("master_seed") != 42
+        or spec.get("initial_repeats", 1) != 1
         or spec.get("training_strategy") != TRAINING_STRATEGY
         or spec.get("minimum_supported_paired_trials", 0) < 3
+        or spec.get("reserved_additional_repeat_seeds", [43, 44]) != [43, 44]
         or spec.get("primary_knownness") != "mls"
         or spec.get("training_enabled") is not False
     ):

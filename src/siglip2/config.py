@@ -5,8 +5,10 @@ import math
 from pathlib import Path
 
 from convnextv2.config import validate_fields
+from standard_vit.repro import validate_repeat_policy_fields
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "siglip2.json"
+OPTIONAL_SECTIONS = frozenset({"max_supported_repeats", "reserved_additional_repeat_seeds"})
 CACHE_ROOT = DEFAULT.parents[1] / ".cache" / "siglip2"
 PROFILES = {"SIGLIP2-E01": "original", "SIGLIP2-E02": "foreground"}
 REFERENCE = "SIGLIP2-PRETRAINED"
@@ -15,7 +17,11 @@ REFERENCE = "SIGLIP2-PRETRAINED"
 def load_config(path):
     template = json.loads(DEFAULT.read_text(encoding="utf-8"))
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    validate_fields(config, template)
+    validate_fields(
+        {k: v for k, v in config.items() if k not in OPTIONAL_SECTIONS},
+        {k: v for k, v in template.items() if k not in OPTIONAL_SECTIONS},
+    )
+    validate_repeat_policy_fields(config, repeats_key="repeats")
     for key in ("seed", "model", "checkpoint", "revision", "prompt_template"):
         if config[key] != template[key]:
             raise ValueError(f"Primary SigLIP 2 recipe requires {key}={template[key]}")
