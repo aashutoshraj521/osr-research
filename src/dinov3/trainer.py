@@ -12,6 +12,7 @@ import torchvision
 
 from models import build_dinov3
 from models.dinov3 import PATCH_SIZE
+from optimization import scale_batch_lr
 from standard_vit.evidence import git_commit
 from standard_vit.repro import atomic_write, bind_initialization, capture_rng, digest, initialize_rng, json_digest, restore_rng, seed
 
@@ -102,6 +103,36 @@ def cosine(start, end, step, length):
 
 def warmup(start, end, step, length):
     return start + (end - start) * (step / (length - 1) if length > 1 else 0)
+
+
+def reference_lr_scaling_info(config):
+    """Expose DINOv3 SSL/Gram reference scaling without activating progressive batching."""
+    opt, runtime = config["optimizer"], config["runtime"]
+    effective = runtime["micro_batch_size"] * runtime["accumulation"]
+    actual_scaled = scale_batch_lr(
+        opt["lr"],
+        effective,
+        1024,
+        opt["lr_scaling"],
+    )
+    return {
+        "effective_batch_size": effective,
+        "reference_batch_size": 1024,
+        "scaling_rule": opt["lr_scaling"],
+        "configured_lr": opt["lr"],
+        "scaling_factor": actual_scaled / opt["lr"],
+        "actual_scaled_lr": actual_scaled,
+        "progressive_batch_enabled": False,
+        "preserved_schedules": [
+            "ema_teacher_momentum",
+            "teacher_temperature_warmup",
+            "cosine_weight_decay",
+            "prototype_last_layer_freeze",
+            "layer_decay",
+            "patch_lr_multiplier",
+            "koleo_loss_micro_batch_ge_2",
+        ],
+    }
 
 
 def schedules(config, step, total):

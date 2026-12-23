@@ -97,3 +97,7 @@ Run the offline tests with `$env:PYTHONPATH = 'src'` and `& $python -B -m unitte
 ## Post-training OSR
 
 Use the pooled export for density detectors. The optional COSTARR sidecar binds the frozen text cache to the exact checkpoint scale and bias, and the feature rows retain the normalized classifier input. The pretrained profile uses its approved selection view. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.
+
+## Optimization policy status
+
+`configs/siglip2.json` is preserved untouched (`B=32`, `micro_batch_size=8, accumulation=4`, `lr=1e-5`, `min_lr=1e-6`, `weight_decay=0.01`, `epochs=10`, `warmup_epochs=1`, `clip_grad_norm=1.0`, existing `timm` `param_groups_weight_decay`). **Fixed-batch fine-tuning is retained as the recommended initial policy** (progressive batch transitions disabled in [`configs/optimization_policies.json`](../../configs/optimization_policies.json)).

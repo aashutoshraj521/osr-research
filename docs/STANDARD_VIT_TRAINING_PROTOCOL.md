@@ -105,3 +105,7 @@ The input adapter accepts a patch-aligned target size for future engineering. `p
 ## Post-training OSR
 
 Use `scripts/standard_vit.py features` to export the final pre-logit CLS from a completed run in each required partition. See the [shared scoring runbook](models/OSR_SCORING.md) for the optional classifier parameter sidecar, held-out transfer and approval evidence.
+
+## Proposed pilot optimization policy (unverified)
+
+[`configs/recipes/standard_vit_pilot.json`](../configs/recipes/standard_vit_pilot.json) records the proposed pilot candidate for the preserved supervised ViT-B/16 baseline (`VIT-E01` / `VIT-E02`, keeping [`configs/standard_vit_recipe.template.json`](../configs/standard_vit_recipe.template.json) fail-closed): reference batch `128`, peak LR `2.5e-4` (bounded sweep `{1.25e-4, 2.5e-4, 5.0e-4}`), `min_lr = 1%` (`2.5e-6`), WD `0.05`, AdamW betas `(0.9, 0.999)`, ~5% linear warmup. Pilot values are not empirically verified; recompute `epochs` and `warmup_updates` from finalized `N` before pilot execution. Primary ViT-B/16 study is two-stage SupCon ([`docs/models/VIT_SUPCON.md`](models/VIT_SUPCON.md)).
