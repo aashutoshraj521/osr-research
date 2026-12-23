@@ -1,5 +1,22 @@
 # Project status
 
+## Physical batch-size calibration readiness (2026-12-23)
+
+- **Last updated** 2026-12-23 16:49 IST.
+- **Current research phase** Dataset construction and dataset-independent calibration preparation.
+- **Approved tasks** Collect actual lab hardware, assess all finalized training-stage batch policies, prepare bounded real-data calibration and defer measurement until verified construction, relocation and GPU readiness.
+- **Completed implementation** Read-only hardware/runtime snapshot, audit of eleven training stages and current physical/accumulation/effective batches, and documented real-data measurement, selection and approval procedure.
+- **Files created or modified** HARDWARE_PROFILE.md, BATCH_SIZE_CALIBRATION.md, PROJECT_STATUS.md, RESEARCH_DECISIONS.md, CHANGELOG.md and six active architecture runbooks.
+- **Commands executed** Repository identity/status/branch/log/fetch and HEAD comparison; CIM, storage, NVIDIA and PyTorch probes; manifest, partial directory and supervisor-state inspection; recipe/registry and resource/optimizer code inspection; Git diff checks.
+- **Actual measured results** Xeon w7-2595X (26 cores/52 threads), 137,060,737,024 B installed RAM, RTX 4000 Ada (20,475 MiB, compute capability 8.9, native BF16), CUDA runtime 12.8, PyTorch 2.10.0+cu128, driver 580.97. NVIDIA free VRAM 19,029 MiB at 11% utilization. C: NVMe free 769,633,415,168 B; D: HDD free 742,119,919,616 B. Zero training benchmarks.
+- **Software verification status** Documentation and recipe audit only; no source or training configuration changes. No training suite required.
+- **Known errors and limitations** Production supervisor/build active and writer lock held; verification not started, construction receipt and NVMe training root absent. Poll counters are subject to known BUG-005; no inference of lost progress. Synthetic resource scripts cannot establish real-data throughput.
+- **Pending implementation tasks** Verify production, relocation, approved cohort/bucket/atlas readiness, then implement and execute bounded real-data stage instrumentation and collect evidence before recipe changes.
+- **Research decisions requiring approval** Existing production readiness gates; any SupCon sampling/objective alteration, DINOv3 batch-dependent objective change, ResNet BatchNorm effect or effective-batch/schedule changes require review. RD-021 remains under investigation.
+- **Paths to supporting files** [Hardware](HARDWARE_PROFILE.md), [calibration procedure](BATCH_SIZE_CALIBRATION.md), [relocation](storage/SSD_MIGRATION_AUDIT.md), [RD-021](RESEARCH_DECISIONS.md).
+- **Relevant Git commit identifiers** Baseline b138e42; documentation checkpoint recorded in Git history.
+
+
 ## Unified checkpointing and validation monitoring (2026-12-23)
 
 - **Last updated** 2026-12-23.

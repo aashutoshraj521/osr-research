@@ -1,5 +1,7 @@
 # ResNet-50 V1.5 on Windows
 
+Physical batch calibration remains pending verified dataset construction, NVMe relocation and GPU availability. See the [hardware profile](../HARDWARE_PROFILE.md) and [stage-by-stage calibration plan](../BATCH_SIZE_CALIBRATION.md) for the current recipe values and measurement gates.
+
 ## Canonical `RESNET-E1`–`RESNET-E5` (Sole Active Production Pipeline)
 
 Use canonical IDs `RESNET-E1` through `RESNET-E5` (migrated from `RESNET-E1-v2`..`RESNET-E5-v2`; legacy `RESNET-ORIGINAL`/`RESNET-FOREGROUND` and standalone fixed-batch `configs/resnet50.json` were removed on `2026-12-23`). `configs/resnet50_adaptive.json` (`adaptive_progressive_cosine_v1`, `osr-resnet50-adaptive-v1`, `repeats: 1`, `master_seed: 42`) is the **sole active ResNet-50 recipe** — launch via [`scripts/run_study.py`](../../scripts/run_study.py) (`--architecture resnet50` or `--experiment RESNET-E1`). Add a `dynamic` object (`version: 2`, `bucket_bank_sha256`, `noise_atlas_sha256`) to a production copy of `configs/resnet50_adaptive.json`. Stage approvals use `train:RESNET-E1` through `train:RESNET-E5` (no sixth primary condition).

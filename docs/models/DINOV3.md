@@ -1,5 +1,7 @@
 # Scratch DINOv3 on Windows
 
+Physical batch calibration remains pending verified dataset construction, NVMe relocation and GPU availability. See the [hardware profile](../HARDWARE_PROFILE.md) and [stage-by-stage calibration plan](../BATCH_SIZE_CALIBRATION.md) for the current recipe values and measurement gates.
+
 Production training requires the canonical receipt and the researcher’s stage-specific approval digest. Add `production_config` to the paired study JSON and set each named evidence array from the shared contract before using the training commands. [Production training evidence](../PRODUCTION_APPROVAL.md)
 
 Canonical profiles are `DINOV3-E1` through `DINOV3-E5` (migrated from `DINOv3-E1`/`DINOv3-E2`; alternative backbone `dinov3_vits16` was removed on `2026-12-23`). Only scratch `dinov3_vitb16` is retained (authoritative record §09 and code agree on scratch initialization). All five `E1`–`E5` runtime adapters (`DynamicMultiCrop`, `DynamicSSLDataset`, `--bucket-bank`, `--noise-atlas`, `selection_condition` evaluation for `E5`, bucket-homogeneous SSL/Gram/linear loops) are implemented and CPU-verified; GPU verification, finalized dataset artifacts, and stage approvals remain pending. Use [`scripts/run_study.py`](../../scripts/run_study.py) and [`scripts/evaluate_study.py`](../../scripts/evaluate_study.py) for unified lifecycle orchestration. Progressive AdamW batch scheduling stays disabled.

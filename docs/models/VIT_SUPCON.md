@@ -1,5 +1,7 @@
 # ViT-B/16 Two-Stage Supervised Contrastive Learning (SupCon)
 
+Physical batch calibration remains pending verified dataset construction, NVMe relocation and GPU availability. See the [hardware profile](../HARDWARE_PROFILE.md) and [stage-by-stage calibration plan](../BATCH_SIZE_CALIBRATION.md) for the current recipe values and measurement gates.
+
 Runbook for the **sole active** ViT-B/16 training pipeline: two-stage Supervised Contrastive Learning (`VIT-E1`–`VIT-E5`, migrated from `VIT-SUPCON-ORIGINAL`/`VIT-SUPCON-FOREGROUND`). Standalone cross-entropy ViT (`VIT-E01`/`VIT-E02`, `scripts/standard_vit.py`, `configs/standard_vit.json`), `VIT-F01`/`VIT-F02`, and `VIT-BENCHMARK` were removed on `2026-12-23`. All five `E1`–`E5` runtime adapters (`dynamic_img_size=True`, `DynamicSupConTwoViewDataset`, `ClassBalancedBucketBatchSampler`, `--bucket-bank`, `--noise-atlas`) are implemented and CPU-verified (`src/experiments/adapters.py`); GPU verification, finalized dataset artifacts, and stage approvals remain pending. Use [`scripts/run_study.py`](../../scripts/run_study.py) and [`scripts/evaluate_study.py`](../../scripts/evaluate_study.py) for unified lifecycle orchestration.
 
 Reference: Khosla et al., *Supervised Contrastive Learning*, NeurIPS 2020 — https://arxiv.org/abs/2004.11362

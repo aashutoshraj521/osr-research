@@ -1,5 +1,7 @@
 # Hiera-Base Two-Stage Sparse Masked Autoencoder (MAE)
 
+Physical batch calibration remains pending verified dataset construction, NVMe relocation and GPU availability. See the [hardware profile](../HARDWARE_PROFILE.md) and [stage-by-stage calibration plan](../BATCH_SIZE_CALIBRATION.md) for the current recipe values and measurement gates.
+
 Runbook for the **sole active** Hiera-Base (`hiera_base_224`) training pipeline: two-stage sparse MAE pretraining + end-to-end supervised fine-tuning (`HIERA-E1`–`HIERA-E5`, migrated from `HIERA-MAE-ORIGINAL`/`HIERA-MAE-FOREGROUND`). Standalone supervised-from-scratch Hiera (`HIERA-ORIGINAL`/`HIERA-FOREGROUND`, `configs/hiera.json`, `scripts/hiera.py`) was removed on `2026-12-23`. All five `E1`–`E5` runtime adapters (`hiera_rectangular_forward`, cached zero-param `Unroll`/`Reroll`, bicubic `pos_embed`/`decoder_pos_embed`, `DynamicHieraMAEDataset`, `--bucket-bank`, `--noise-atlas`, exact `224×224` parity) are implemented and CPU-verified; GPU verification, finalized dataset artifacts, and stage approvals remain pending. Use [`scripts/run_study.py`](../../scripts/run_study.py) and [`scripts/evaluate_study.py`](../../scripts/evaluate_study.py) for unified lifecycle orchestration. HQ-SAM 2 Hiera-Large extraction is completely separate and untouched.
 
 Primary references:
