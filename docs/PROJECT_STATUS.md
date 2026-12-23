@@ -1,5 +1,21 @@
 # Project status
 
+## Foreground extraction resumed after host suspension (2026-12-23)
+
+- **Last updated** 2026-12-23 15:53 UTC.
+- **Current research phase** Live `foreground_extraction` for the original production run `run_prod_c992530a1e9c`, with fresh instance generation resumed after recovery.
+- **Approved tasks** Preserve the supervised C0 + D_adapt production build on D:, continue through full verification and descriptive foreground geometry, and publish measured aggregates after matching completion receipts.
+- **Completed implementation** Verified recovery of the original processed source inventory, duplicate index and every previously committed foreground record, followed by new foreground processing. Documented the successful operational recovery of BUG-019.
+- **Files created or modified** `docs/PROJECT_STATUS.md`, `docs/BUG_TRACKER.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Ordered Git/startup checks, supervisor and builder stdout/stderr inspection, scheduled-task/process/lock/disk checks, read-only SQLite signature and aggregate source, instance, duplicate and error counts, documentation diff and Git synchronization checks.
+- **Actual measured results** Replacement builder stdout emitted `IngestVerify 1330000`, then `ExtractVerify 10000 reused 16013` while rechecking existing foregrounds, and subsequently confirmed all 187,946 prior records reused. A read-only SQLite query at 15:53:56 UTC confirmed the original signature `c992530a1e9cc29bb93f2bc8fd8bdaea115dacdfad97a54d7509837250dfad9a`, 1,331,167 source records, 202,235 instance records across 161,480 source IDs (30.07% of 672,578 expected boxes), 14,289 additional instances since the recovery checkpoint, and zero error rows. Recomputed duplicate counts exactly match the first index: 39,536 pairs, 1,808 exact and 357 exact cross-split. The rolling extraction rate was 3.7558 instances/s, corresponding to roughly 34.8 hours remaining at that rate. D: free 740,481,540,096 B, writer lock held, empty builder stderr, zero consecutive failures, and unchanged two historical stalls/retries.
+- **Software verification status** Same-run checkpoint reuse and renewed instance generation confirmed independently. Prior readiness verification remains valid. The full strengthened production verifier and descriptive analysis are pending.
+- **Known errors and limitations** BUG-019 remains a confirmed watchdog defect. Recovery from this specific incident is verified. BUG-005 and BUG-017 remain telemetry issues. Extraction rate and remaining time are provisional.
+- **Pending implementation tasks** Monitor fresh extraction through construction completion and final verification/geometry receipts. Publish sanitized measured aggregates and retain the source dataset on D: for the approved post-build workflow.
+- **Research decisions requiring approval** None for ongoing production. Recognition readiness and experimental approval gates remain under their established scope.
+- **Paths to supporting files** [Bug register](BUG_TRACKER.md), `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `logs/build_supervisor_20261223-101635.out.log`, `logs/build_supervisor_20261223-101635.err.log`, `logs/supervisor.log`, scheduled task `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Suspension-recovery checkpoint `b1d18f8b254fcfdc16f6a4c02926b15d1a1a9473`; production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`; current documentation checkpoint is identified by its history entry.
+
 ## Physical batch-size calibration readiness (2026-12-23)
 
 - **Last updated** 2026-12-23 16:49 IST.
