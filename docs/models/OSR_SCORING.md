@@ -86,8 +86,8 @@ $run = 'D:/OSR-Study/recognition'
 $out = 'D:/OSR-Study/scoring/selected-checkpoint'
 $cfg = 'D:/OSR-Study/approved-osr.json'
 $weights = "$out/classifier.zip"
-$vitProfile = 'VIT-E01'
-$hieraProfile = 'HIERA-ORIGINAL'
+$vitProfile = 'VIT-E1'
+$hieraProfile = 'HIERA-E1'
 $view = 'original'
 $partition = 'known_train'
 $parquet = "$out/$view-$partition.parquet"
@@ -97,12 +97,12 @@ $parquet = "$out/$view-$partition.parquet"
 Use the ViT/Hiera dataset specification and its receipt for those two CLIs, and the paired-options specification for the four other CLIs. Run the applicable exporter for each of the six slices (training and validation in the reference view, known and unknown test for both views). Use the same `$weights` for one checkpoint and a separate output directory for each checkpoint. These are command forms for six different models. Substitute the selected profile and stage for the checkpoint being exported.
 
 ~~~powershell
-& $python -B scripts/standard_vit.py features --data $study --receipt $receipt --run-root $run --trial 0 --profile $vitProfile --condition $view --partition $partition --classifier-parameters $weights --output $parquet
-& $python -B scripts/hiera.py features --data $study --receipt $receipt --run-root $run --trial 0 --profile $hieraProfile --condition $view --partition $partition --classifier-parameters $weights --output $parquet
-& $python -B scripts/dinov3.py features --data $study --run-dir $run --profile DINOv3-E1 --source-stage ssl --test-condition $view --partition $partition --classifier-parameters $weights --output $parquet
-& $python -B scripts/convnextv2.py features --data $study --run-dir $run --profile CNX-E01 --stage finetune --condition $view --partition $partition --classifier-parameters $weights --output $parquet
-& $python -B scripts/resnet50.py features --data $study --run-dir $run --profile RESNET-ORIGINAL --repeat 1 --condition $view --partition $partition --classifier-parameters $weights --output $parquet
-& $python -B scripts/siglip2.py features --data $study --run-dir $run --profile SIGLIP2-E01 --repeat 1 --condition $view --partition $partition --representation pooled --classifier-parameters $weights --output $parquet
+& $python -B scripts/vit_supcon.py features --data $study --receipt $receipt --run-root $run --trial 0 --profile $vitProfile --condition $view --partition $partition --classifier-parameters $weights --output $parquet
+& $python -B scripts/hiera_mae.py features --data $study --receipt $receipt --run-root $run --trial 0 --profile $hieraProfile --condition $view --partition $partition --classifier-parameters $weights --output $parquet
+& $python -B scripts/dinov3.py features --data $study --run-dir $run --profile DINOV3-E1 --source-stage ssl --test-condition $view --partition $partition --classifier-parameters $weights --output $parquet
+& $python -B scripts/convnextv2.py features --data $study --run-dir $run --profile CONVNEXTV2-E1 --stage finetune --condition $view --partition $partition --classifier-parameters $weights --output $parquet
+& $python -B scripts/resnet50.py features --data $study --run-dir $run --profile RESNET-E1 --repeat 1 --condition $view --partition $partition --classifier-parameters $weights --output $parquet
+& $python -B scripts/siglip2.py features --data $study --run-dir $run --profile SIGLIP2-E1 --repeat 1 --condition $view --partition $partition --representation pooled --classifier-parameters $weights --output $parquet
 ~~~
 
 For the pretrained SigLIP 2 comparator use `--profile SIGLIP2-PRETRAINED`, the locally pinned `model.safetensors` and the approved selection view for fitting and calibration. The downstream recognition approval argument is omitted for that comparator.
@@ -152,4 +152,4 @@ For pretrained SigLIP 2, remove the `--recognition-approval` pair from `$common`
 
 ## Universal single-seed policy & ResNet-50 orchestration (2026-12-23)
 
-Initial detector fitting, calibration, and evaluation run on the **`1` initial repeat** (`master_seed: 42`) per checkpoint (`scripts/evaluate_resnet50_study.py` plans the `10` primary ResNet-50 train-by-test-view cells reusing the `5` checkpoints across all `8` detectors). GMM and source-cluster bootstrap seeds derive deterministically from master seed `42`. For dynamic ResNet-50 v2 (especially `RESNET-E5-v2`), detector fitting (`known_train`) and calibration (`known_validation`) strictly use the study's shared label-independent `selection_condition` (never E5 training noise or true test WNIDs).
+Initial detector fitting, calibration, and evaluation run on the **`1` initial repeat** (`master_seed: 42`) per checkpoint (`scripts/evaluate_resnet50_study.py` plans the `10` primary ResNet-50 train-by-test-view cells reusing the `5` checkpoints across all `8` detectors). GMM and source-cluster bootstrap seeds derive deterministically from master seed `42`. For ResNet-50 (`RESNET-E1`–`RESNET-E5`, especially `RESNET-E5`), detector fitting (`known_train`) and calibration (`known_validation`) strictly use the study's shared label-independent `selection_condition` (never E5 training noise or true test WNIDs).

@@ -13,7 +13,7 @@
     ],
     "auto_launch_additional_repeats": false,
     "fixed_noise_atlas_master_seed": 42,
-    "note": "Universal single-seed initial policy across all six architectures plus ViT-SupCon and Hiera-MAE variants. Repeat 1 uses master seed 42; reserved repeat labels 43 and 44 map deterministically through canonical SHA-256 seed derivation v1 and require separate researcher authorization. Legacy configs/resnet50.json retains repeats=3 solely for historical reproducibility."
+    "note": "Universal single-seed initial policy across the six finalized architectures (30 primary runs: E1-E5 each). Repeat 1 uses master seed 42; reserved repeat labels 43 and 44 map deterministically through canonical SHA-256 seed derivation v1 and require separate researcher authorization. Superseded configs/resnet50.json, standalone ViT/Hiera supervised configs, and alternative pipelines have been removed from active execution."
   },
   "adamw_progressive_experimental_policy": {
     "name": "adamw_progressive_sqrt_v1",
@@ -37,10 +37,9 @@
   },
   "resnet50_authorized_policy": {
     "name": "adaptive_progressive_cosine_v1",
-    "status": "authorized_preserved_unmodified",
+    "status": "sole_active_production_recipe",
     "source_module": "src/resnet50/schedule.py",
-    "config_path": "configs/resnet50_adaptive.json",
-    "legacy_fixed_config_path": "configs/resnet50.json"
+    "config_path": "configs/resnet50_adaptive.json"
   },
   "default_warmup_policy": {
     "supervised_and_mae_fraction": 0.05,
@@ -55,43 +54,16 @@
     2.0
   ],
   "recipes": {
-    "vit_supervised": {
-      "architecture": "vit_base_patch16_224",
-      "stage": "supervised",
-      "label": "ViT supervised",
-      "profiles": [
-        "VIT-E01",
-        "VIT-E02"
-      ],
-      "status": "proposed_pilot_unverified",
-      "optimizer": "adamw",
-      "betas": [
-        0.9,
-        0.999
-      ],
-      "reference_batch_size": 128,
-      "peak_lr": 0.00025,
-      "min_lr_ratio": 0.01,
-      "min_lr": 2.5e-06,
-      "weight_decay": 0.05,
-      "weight_decay_policy": "existing_standard_vit_all_params_preserved",
-      "warmup_fraction": 0.05,
-      "warmup_policy": "approx_5pct_linear_warmup",
-      "endpoint_mode": "inclusive_minus_one",
-      "lr_scaling_rule": "sqrt",
-      "progressive_batch_policy": "experimental_optional",
-      "progressive_policy_name": "adamw_progressive_sqrt_v1",
-      "requires_lr_calibration": true,
-      "recipe_path": "configs/recipes/standard_vit_pilot.json",
-      "notes": "Preserves legacy VIT-E01/VIT-E02 baseline and configs/standard_vit_recipe.template.json."
-    },
     "vit_supcon_stage1": {
       "architecture": "vit_base_patch16_224",
       "stage": "supcon_stage1",
       "label": "ViT SupCon stage 1",
       "profiles": [
-        "VIT-SUPCON-ORIGINAL",
-        "VIT-SUPCON-FOREGROUND"
+        "VIT-E1",
+        "VIT-E2",
+        "VIT-E3",
+        "VIT-E4",
+        "VIT-E5"
       ],
       "status": "proposed_pilot_unverified",
       "optimizer": "adamw",
@@ -130,8 +102,11 @@
       "stage": "supcon_linear_probe",
       "label": "ViT SupCon linear probe",
       "profiles": [
-        "VIT-SUPCON-ORIGINAL",
-        "VIT-SUPCON-FOREGROUND"
+        "VIT-E1",
+        "VIT-E2",
+        "VIT-E3",
+        "VIT-E4",
+        "VIT-E5"
       ],
       "status": "proposed_pilot_unverified",
       "optimizer": "adamw",
@@ -155,43 +130,16 @@
       "recipe_path": "configs/recipes/vit_supcon_pilot.json",
       "notes": "Encoder frozen in eval mode; optimizes Linear(768, K) head only."
     },
-    "hiera_supervised": {
-      "architecture": "hiera_base_224",
-      "stage": "supervised",
-      "label": "Hiera supervised",
-      "profiles": [
-        "HIERA-ORIGINAL",
-        "HIERA-FOREGROUND"
-      ],
-      "status": "proposed_pilot_unverified",
-      "optimizer": "adamw",
-      "betas": [
-        0.9,
-        0.999
-      ],
-      "reference_batch_size": 128,
-      "peak_lr": 0.00025,
-      "min_lr_ratio": 0.01,
-      "min_lr": 2.5e-06,
-      "weight_decay": 0.05,
-      "weight_decay_policy": "existing_hiera_all_params_preserved",
-      "warmup_fraction": 0.05,
-      "warmup_policy": "approx_5pct_linear_warmup",
-      "endpoint_mode": "inclusive_minus_one",
-      "lr_scaling_rule": "sqrt",
-      "progressive_batch_policy": "experimental_optional",
-      "progressive_policy_name": "adamw_progressive_sqrt_v1",
-      "requires_lr_calibration": true,
-      "recipe_path": "configs/recipes/hiera_supervised_pilot.json",
-      "notes": "Preserves legacy HIERA-ORIGINAL/HIERA-FOREGROUND baseline (label_smoothing=0, drop_path=0)."
-    },
     "hiera_mae": {
       "architecture": "hiera_base_224",
       "stage": "mae_pretrain",
       "label": "Hiera MAE",
       "profiles": [
-        "HIERA-MAE-ORIGINAL",
-        "HIERA-MAE-FOREGROUND"
+        "HIERA-E1",
+        "HIERA-E2",
+        "HIERA-E3",
+        "HIERA-E4",
+        "HIERA-E5"
       ],
       "status": "proposed_pilot_unverified",
       "optimizer": "adamw",
@@ -220,8 +168,11 @@
       "stage": "finetune",
       "label": "Hiera fine-tuning",
       "profiles": [
-        "HIERA-MAE-ORIGINAL",
-        "HIERA-MAE-FOREGROUND"
+        "HIERA-E1",
+        "HIERA-E2",
+        "HIERA-E3",
+        "HIERA-E4",
+        "HIERA-E5"
       ],
       "status": "proposed_pilot_unverified",
       "optimizer": "adamw",
@@ -250,8 +201,11 @@
       "stage": "ssl_and_gram",
       "label": "DINOv3 SSL and Gram",
       "profiles": [
-        "DINOv3-E1",
-        "DINOv3-E2"
+        "DINOV3-E1",
+        "DINOV3-E2",
+        "DINOV3-E3",
+        "DINOV3-E4",
+        "DINOV3-E5"
       ],
       "status": "existing_reference_preserved",
       "optimizer": "adamw",
@@ -295,8 +249,11 @@
       "stage": "linear_probe",
       "label": "DINOv3 linear probe",
       "profiles": [
-        "DINOv3-E1",
-        "DINOv3-E2"
+        "DINOV3-E1",
+        "DINOV3-E2",
+        "DINOV3-E3",
+        "DINOV3-E4",
+        "DINOV3-E5"
       ],
       "status": "existing_reference_preserved",
       "optimizer": "adamw",
@@ -325,8 +282,11 @@
       "stage": "fcmae_pretrain",
       "label": "ConvNeXt V2 FCMAE",
       "profiles": [
-        "CNX-E01",
-        "CNX-E02"
+        "CONVNEXTV2-E1",
+        "CONVNEXTV2-E2",
+        "CONVNEXTV2-E3",
+        "CONVNEXTV2-E4",
+        "CONVNEXTV2-E5"
       ],
       "status": "proposed_pilot_unverified",
       "optimizer": "adamw",
@@ -355,8 +315,11 @@
       "stage": "finetune",
       "label": "ConvNeXt V2 fine-tuning",
       "profiles": [
-        "CNX-E01",
-        "CNX-E02"
+        "CONVNEXTV2-E1",
+        "CONVNEXTV2-E2",
+        "CONVNEXTV2-E3",
+        "CONVNEXTV2-E4",
+        "CONVNEXTV2-E5"
       ],
       "status": "proposed_pilot_unverified",
       "optimizer": "adamw",
@@ -385,8 +348,11 @@
       "stage": "finetune",
       "label": "SigLIP 2 fine-tuning",
       "profiles": [
-        "SIGLIP2-E01",
-        "SIGLIP2-E02"
+        "SIGLIP2-E1",
+        "SIGLIP2-E2",
+        "SIGLIP2-E3",
+        "SIGLIP2-E4",
+        "SIGLIP2-E5"
       ],
       "status": "existing_reference_preserved",
       "optimizer": "adamw",
@@ -415,11 +381,11 @@
       "stage": "supervised",
       "label": "ResNet-50",
       "profiles": [
-        "RESNET-E1-v2",
-        "RESNET-E2-v2",
-        "RESNET-E3-v2",
-        "RESNET-E4-v2",
-        "RESNET-E5-v2"
+        "RESNET-E1",
+        "RESNET-E2",
+        "RESNET-E3",
+        "RESNET-E4",
+        "RESNET-E5"
       ],
       "status": "approved_software_verified_empirical_unverified",
       "optimizer": "sgd",
@@ -439,8 +405,7 @@
       "progressive_policy_name": "adaptive_progressive_cosine_v1",
       "requires_lr_calibration": false,
       "recipe_path": "configs/resnet50_adaptive.json",
-      "legacy_fixed_recipe_path": "configs/resnet50.json",
-      "notes": "Authorized ResNet-50 adaptive policy (RD-011, 1-5:256, 6-48:256, 49-62:512, 63-90:1024, linear_noise_scale_v1) preserved completely unmodified."
+      "notes": "Sole active ResNet-50 recipe (RD-011, 1-5:256, 6-48:256, 49-62:512, 63-90:1024, linear_noise_scale_v1). Historical fixed-batch configs/resnet50.json removed from active execution."
     }
   }
 }

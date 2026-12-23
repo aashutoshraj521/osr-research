@@ -15,6 +15,7 @@ from convnextv2 import cli as convnext
 from convnextv2.config import DEFAULT as CONVNEXT_DEFAULT
 from dinov3 import cli as dinov3
 from resnet50 import cli as resnet
+from resnet50.config import ADAPTIVE_DEFAULT as RESNET_DEFAULT
 from siglip2 import cli as siglip
 from siglip2.pretrained import WEIGHTS_SHA256
 from standard_vit.production import validate_inputs
@@ -33,21 +34,27 @@ class ProductionApprovalTests(unittest.TestCase):
         commit = "1" * 40
         ssl = dinov3.load_config(dinov3.DEFAULT)
         cnn = convnext.load_config(CONVNEXT_DEFAULT.with_name("convnextv2.smoke.json"))
-        resnet_recipe = resnet.load_config(resnet.DEFAULT)
+        resnet_recipe = resnet.load_config(RESNET_DEFAULT)
         siglip_recipe = siglip.load_config(siglip.DEFAULT)
         pretrained = {"checkpoint": siglip_recipe["checkpoint"], "revision": siglip_recipe["revision"],
                       "weights_sha256": WEIGHTS_SHA256}
         stages = [
-            (dinov3, ssl, ssl["model"]["model_id"], "DINOv3-E1", "ssl", "ssl", "scratch", []),
-            (dinov3, ssl, ssl["model"]["model_id"], "DINOv3-E1", "gram", "gram", "completed_ssl", []),
-            (dinov3, ssl, ssl["model"]["model_id"], "DINOv3-E1", "linear", "linear:gram",
+            (dinov3, ssl, ssl["model"]["model_id"], "DINOV3-E1", "ssl", "ssl", "scratch", []),
+            (dinov3, ssl, ssl["model"]["model_id"], "DINOV3-E1", "gram", "gram", "completed_ssl", []),
+            (dinov3, ssl, ssl["model"]["model_id"], "DINOV3-E1", "linear", "linear:gram",
              "frozen_ema_teacher:gram", ["--source-stage", "gram"]),
-            (convnext, cnn, cnn["model"], "CNX-E01", "pretrain", "pretrain", "scratch", []),
-            (convnext, cnn, cnn["model"], "CNX-E01", "finetune", "finetune", "completed_fcmae", []),
-            (convnext, cnn, cnn["model"], "CNX-E01", "finetune", "supervised-only", "scratch", ["--supervised-only"]),
-            (resnet, resnet_recipe, resnet_recipe["model"], "RESNET-ORIGINAL", "train", "train", "scratch", []),
-            (siglip, siglip_recipe, siglip_recipe["model"], "SIGLIP2-E01", "train", "train", pretrained, []),
+            (convnext, cnn, cnn["model"], "CONVNEXTV2-E1", "pretrain", "pretrain", "scratch", []),
+            (convnext, cnn, cnn["model"], "CONVNEXTV2-E1", "finetune", "finetune", "completed_fcmae", []),
+            (siglip, siglip_recipe, siglip_recipe["model"], "SIGLIP2-E1", "train", "train", pretrained, []),
         ]
+        # Verify ResNet-50 canonical adaptive stage also gates authorization before device selection.
+        bank_path = fixture.root / "bank.json"
+        write_json(bank_path, {"stub": True})
+        resnet_dyn = {**resnet_recipe, "dynamic": {
+            "version": 2, "bucket_bank_sha256": digest(bank_path), "noise_atlas_sha256": "0" * 64,
+        }}
+        stages.append((resnet, resnet_dyn, resnet_dyn["model"], "RESNET-E1", "train", "train:RESNET-E1",
+                       "scratch", ["--bucket-bank", str(bank_path)]))
         recipe = fixture.root / "recipe.json"
 
         class GateReached(RuntimeError):

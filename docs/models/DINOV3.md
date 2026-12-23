@@ -2,7 +2,7 @@
 
 Production training requires the canonical receipt and the researcher’s stage-specific approval digest. Add `production_config` to the paired study JSON and set each named evidence array from the shared contract before using the training commands. [Production training evidence](../PRODUCTION_APPROVAL.md)
 
-`DINOv3-E1` uses the original RGB view. `DINOv3-E2` uses the matched foreground RGB view. The scratch ViT-B/16 follows the local fast-training recipe with 12 blocks, width 768, axial patch RoPE and no storage tokens by default. SSL optimizes DINO, iBOT and KoLeo with an EMA teacher. Gram is a subsequent stage with an independently frozen anchor and its configured copy schedule. The linear probe trains only a K-way head on the completed EMA backbone. The [implementation record](../IMPLEMENTATION_RECORD.md#09--dinov3-recognition) specifies the local adaptations.
+Canonical profiles are `DINOV3-E1` through `DINOV3-E5` (migrated from `DINOv3-E1`/`DINOv3-E2`; alternative backbone `dinov3_vits16` was removed on `2026-12-23`). Only scratch `dinov3_vitb16` is retained (authoritative record §09 and code agree on scratch initialization). `E1`/`E4` multi-crop views are implemented; `E2`/`E3`/`E5` runtime adapters remain explicitly pending. Progressive AdamW batch scheduling stays disabled.
 
 Use the [reviewed matched-cohort specification](CONVNEXTV2.md). Both profiles must use the same config, class mapping and cohort. The command binds them in `dinov3-pair` under the run directories' common parent or under `--pair-root`. It checks all known-training object annotations, canonical active membership and image digests. The SSL and Gram stages also bind the shared scratch fingerprint. Keep the configured step counts provisional until the researcher approves a production budget and image/crop policy.
 
@@ -11,8 +11,8 @@ $python = '..\test research\.venv\Scripts\python.exe'
 $config = 'configs/dinov3.json'
 $study = 'D:/OSR-Study'
 $common = @('--device', 'cuda:0', '--config', $config, '--data', "$study/dataset-paired.json")
-$original = $common + @('--profile', 'DINOv3-E1', '--run-dir', "$study/dinov3/original")
-$foreground = $common + @('--profile', 'DINOv3-E2', '--run-dir', "$study/dinov3/foreground")
+$original = $common + @('--profile', 'DINOV3-E1', '--run-dir', "$study/dinov3/original")
+$foreground = $common + @('--profile', 'DINOV3-E4', '--run-dir', "$study/dinov3/foreground")
 & $python -B scripts/dinov3.py validate-config --config $config
 
 # Future execution requires approved data, scope and budget.

@@ -121,15 +121,10 @@ class ResNet50AdaptiveTests(unittest.TestCase):
         torch.set_num_threads(cls.threads)
 
     def test_approved_adaptive_config_and_schedule_validation(self):
-        fixed = load_config(DEFAULT)
         adaptive = load_config(ADAPTIVE_DEFAULT)
-        self.assertNotIn("batch_schedule", fixed)
-        self.assertTrue(fixed["training"]["scale_lr"])
-        self.assertEqual(checkpoint_format_for(fixed), CHECKPOINT_FORMAT)
         self.assertEqual(checkpoint_format_for(adaptive), ADAPTIVE_CHECKPOINT_FORMAT)
-        self.assertNotEqual(json_digest(fixed), json_digest(adaptive))
         self.assertFalse(adaptive["training"]["scale_lr"])
-        self.assertEqual(list(DYNAMIC_PROFILES), [f"RESNET-E{n}-v2" for n in range(1, 6)])
+        self.assertEqual(list(DYNAMIC_PROFILES), [f"RESNET-E{n}" for n in range(1, 6)])
 
         sched = adaptive["batch_schedule"]
         self.assertEqual(sched["policy"], "adaptive_progressive_cosine_v1")
@@ -502,8 +497,10 @@ class ResNet50AdaptiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "double scaling"):
                 fit(train, validation, root / "bad_scale" / "run", {**base, "recipe": bad_cfg}, device)
 
-            # Prevent fixed-batch checkpoint from being resumed under adaptive recipe (and vice versa).
-            fixed_cfg = load_config(DEFAULT)
+            # Prevent legacy fixed-format checkpoint from being resumed under adaptive recipe (and vice versa).
+            fixed_cfg = copy.deepcopy(load_config(ADAPTIVE_DEFAULT))
+            fixed_cfg.pop("batch_schedule")
+            fixed_cfg["training"]["scale_lr"] = True
             fixed_cfg["dynamic"] = {"version": 2, "bucket_bank_sha256": "1" * 64, "noise_atlas_sha256": "2" * 64}
             fixed_cfg["runtime"].update(micro_batch_size=2, accumulation=1, precision="fp32")
             fixed_cfg["training"].update(epochs=2, warmup_epochs=1)
@@ -560,7 +557,9 @@ class ResNet50AdaptiveTests(unittest.TestCase):
             "batch_schedule_sha256": json_digest(sched),
         }
         adapt_cfg = _tiny_adaptive_config(phys=2, epochs=4, warmup_epochs=1, dynamic=True)
-        fixed_cfg = load_config(DEFAULT)
+        fixed_cfg = copy.deepcopy(load_config(ADAPTIVE_DEFAULT))
+        fixed_cfg.pop("batch_schedule")
+        fixed_cfg["training"]["scale_lr"] = True
         fixed_cfg["runtime"].update(micro_batch_size=2, accumulation=1)
 
         validate_bank_training_budget(adapt_bank_full, adapt_cfg)
@@ -594,19 +593,15 @@ class ResNet50AdaptiveTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "disagrees"):
                 Atlas(atlas_manifest, fixed_path, fixed_bank_full, KNOWN, CLASSES, expected_count=3)
 
-            # CLI validate-config reports adaptive metadata and distinct recipe digests.
-            buf_fixed, buf_adapt = io.StringIO(), io.StringIO()
-            with redirect_stdout(buf_fixed):
-                resnet_main(["validate-config", "--config", str(DEFAULT)])
+            # CLI validate-config reports adaptive metadata and rejects missing batch_schedule.
+            buf_adapt = io.StringIO()
             with redirect_stdout(buf_adapt):
                 resnet_main(["validate-config", "--config", str(ADAPTIVE_DEFAULT)])
-            out_fixed = json.loads(buf_fixed.getvalue())
             out_adapt = json.loads(buf_adapt.getvalue())
-            self.assertNotIn("batch_schedule_policy", out_fixed)
             self.assertEqual(out_adapt["recipe_kind"], "adaptive")
             self.assertEqual(out_adapt["checkpoint_format"], ADAPTIVE_CHECKPOINT_FORMAT)
             self.assertEqual(out_adapt["transition_epochs"], [49, 63])
-            self.assertNotEqual(out_fixed["config_sha256"], out_adapt["config_sha256"])
+            self.assertEqual(list(out_adapt["profiles"]), [f"RESNET-E{n}" for n in range(1, 6)])
 
             # Verify scripts/analyze_resnet50_buckets.py freeze accepts adaptive approval JSON and binds schedule.
             import importlib.util

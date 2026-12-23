@@ -1,4 +1,4 @@
-"""Common evaluation and 8-detector OSR orchestration for trained ResNet-50 E1-E5 v2 models.
+"""Common evaluation and 8-detector OSR orchestration for trained ResNet-50 E1-E5 models.
 
 Produces the 10 primary train-by-test-view evaluations (5 checkpoints x {original, foreground}),
 reusable feature exports using the explicit shared label-independent ``reference_condition``
@@ -27,7 +27,7 @@ sys.path.insert(0, str(SRC))
 
 from osr.config import METHODS as OSR_METHODS
 from resnet50.config import ADAPTIVE_DEFAULT, DYNAMIC_PROFILES, load_config
-from run_resnet50_study import ORDERED_PROFILES, inspect_run_completion
+from run_study import ORDERED_RESNET_PROFILES as ORDERED_PROFILES, inspect_resnet50_completion as inspect_run_completion
 from standard_vit.config import read_json
 from standard_vit.repro import write_json
 

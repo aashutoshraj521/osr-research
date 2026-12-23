@@ -99,11 +99,13 @@ class _OverflowThenPassScaler(_MockGradScaler):
 
 
 class OptimizationPolicyTests(unittest.TestCase):
-    def test_all_twelve_recipes_and_configs_validate(self):
-        self.assertEqual(len(PILOT_OPTIMIZATION_RECIPES), 12)
+    def test_all_ten_finalized_recipes_and_configs_validate(self):
+        self.assertEqual(len(PILOT_OPTIMIZATION_RECIPES), 10)
+        self.assertNotIn("vit_supervised", PILOT_OPTIMIZATION_RECIPES)
+        self.assertNotIn("hiera_supervised", PILOT_OPTIMIZATION_RECIPES)
         summary = validate_all_configs()
         self.assertTrue(summary["valid"])
-        self.assertEqual(summary["recipe_count"], 12)
+        self.assertEqual(summary["recipe_count"], 10)
         self.assertEqual(summary["resnet50_adaptive_policy"], RESNET_PROGRESSIVE_POLICY)
         self.assertFalse(summary["dinov3_scaling"]["progressive_batch_enabled"])
         self.assertAlmostEqual(
@@ -119,10 +121,8 @@ class OptimizationPolicyTests(unittest.TestCase):
 
     def test_exact_prompt_recipe_values(self):
         expected = {
-            "vit_supervised": (128, 2.5e-4, 0.05, "adamw", [0.9, 0.999], 0.05, 0.01),
             "vit_supcon_stage1": (128, 2.5e-4, 0.05, "adamw", [0.9, 0.999], 0.10, 0.01),
             "vit_supcon_linear_probe": (128, 1.0e-3, 0.0, "adamw", [0.9, 0.999], 0.05, 0.01),
-            "hiera_supervised": (128, 2.5e-4, 0.05, "adamw", [0.9, 0.999], 0.05, 0.01),
             "hiera_mae": (128, 7.5e-5, 0.05, "adamw", [0.9, 0.95], 0.05, 0.01),
             "hiera_finetune": (128, 2.5e-4, 0.05, "adamw", [0.9, 0.999], 0.05, 0.01),
             "dinov3_linear_probe": (16, 1.0e-3, 0.0, "adamw", [0.9, 0.999], 0.0, 0.0),
@@ -304,7 +304,7 @@ class OptimizationPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_pilot_matrix("siglip2_finetune", compare_progressive=True)
 
-        plan = build_pilot_matrix("vit_supervised", sample_exposure_budget=12800)
+        plan = build_pilot_matrix("hiera_mae", sample_exposure_budget=12800)
         # Blocked until dataset extraction & verification complete.
         with self.assertRaises(PermissionError):
             validate_pilot_plan(plan, dataset_extraction_verified=False)

@@ -152,7 +152,7 @@ class HieraMAEConfigAndMaskTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_recipe(DEFAULT_RECIPE_TEMPLATE)
         with self.assertRaises(PermissionError):
-            require_training_authorization(profs["HIERA-MAE-ORIGINAL"], False)
+            require_training_authorization(profs["HIERA-E1"], False)
         cfg = _sample_recipe()
         self.assertEqual(validate_recipe(cfg)["pred_stride"], 32)
         _parser, args = parse_args(["validate-config"])

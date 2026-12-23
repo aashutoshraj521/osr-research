@@ -155,12 +155,11 @@ def build_compatibility_specs() -> list[dict[str, Any]]:
             "fcmae_rectangular_notes": "Not applicable.",
             "recommended_bucket_alignment": 16,
             "code_references": [
-                CodeReference("src/standard_vit/model.py", "19-34", "build_model", "timm.create_model without dynamic_img_size"),
-                CodeReference("src/standard_vit/model.py", "49-68", "load_pretrained_backbone", "Exact state_dict shape check"),
+                CodeReference("src/standard_vit/model.py", "17-32", "build_model", "timm.create_model without dynamic_img_size"),
                 CodeReference("src/standard_vit/data.py", "206-210", "patch_grid", "Checks H,W >= 16 and % 16 == 0"),
                 CodeReference("src/standard_vit/data.py", "213-235", "InputTransform", "PairedDataset fixes size=(224, 224)"),
-                CodeReference("src/standard_vit/config.py", "19-26", "profiles", "Enforces spec['resolution'] == 224"),
-                CodeReference("configs/standard_vit.json", "1-24", "vit_base_patch16_224", "Locked resolution=224"),
+                CodeReference("src/vit_supcon/config.py", "21-38", "load_profiles", "Enforces spec['resolution'] == 224"),
+                CodeReference("configs/vit_supcon.json", "1-12", "vit_base_patch16_224", "Locked resolution=224"),
             ],
             "external_references": [
                 "timm/models/vision_transformer.py:757-949 (VisionTransformer.__init__, dynamic_img_size L854-861)",
@@ -218,9 +217,9 @@ def build_compatibility_specs() -> list[dict[str, Any]]:
             "code_references": [
                 CodeReference("src/models/hiera.py", "7-9", "HIERA_INPUT_SIZE", "Hardcoded (3, 224, 224)"),
                 CodeReference("src/models/hiera.py", "39-56", "_validate_input", "Raises ValueError if shape[1:] != (3, 224, 224)"),
-                CodeReference("src/standard_vit/config.py", "47-57", "hiera_profiles", "Enforces resolution == 224"),
-                CodeReference("configs/hiera.json", "1-10", "hiera_base_224", "Fixed resolution: 224"),
-                CodeReference("scripts/hiera.py", "1-13", "HIERA_MODEL", "Delegates to standard_vit.cli"),
+                CodeReference("src/hiera_mae/config.py", "19-35", "load_profiles", "Enforces resolution == 224"),
+                CodeReference("configs/hiera_mae.json", "1-12", "hiera_base_224", "Fixed resolution: 224"),
+                CodeReference("scripts/hiera_mae.py", "1-12", "main", "Two-stage Hiera-MAE CLI"),
             ],
             "external_references": [
                 "timm/models/hiera.py:117-257 (Unroll & Reroll baked to img_size and q_stride)",
@@ -231,7 +230,7 @@ def build_compatibility_specs() -> list[dict[str, Any]]:
         },
         {
             "architecture_id": "dinov3_vitb16",
-            "display_name": "DINOv3 (dinov3_vitb16 / dinov3_vits16)",
+            "display_name": "DINOv3 (dinov3_vitb16)",
             "model_id": "dinov3_vitb16",
             "family_type": "ViT with Axial RoPE + DINO/iBOT/KoLeo/Gram SSL + Linear Probe",
             "supports_rectangular_as_implemented": True,
@@ -395,8 +394,8 @@ def build_compatibility_specs() -> list[dict[str, Any]]:
             "code_references": [
                 CodeReference("src/models/resnet50.py", "10-59", "ResNet50Classifier", "Wraps torchvision resnet50; adaptive avgpool -> fc"),
                 CodeReference("src/resnet50/config.py", "20-33", "load_config", "Requires bucket sides >= 33 for BatchNorm (L27-33)"),
-                CodeReference("src/resnet50/trainer.py", "40-124", "fit", "Uses epoch_groups, physical_batch_counts, restore_buffers_on_overflow=True"),
-                CodeReference("configs/resnet50.json", "6-12", "buckets", "Configured [[224, 224]]"),
+                CodeReference("src/resnet50/trainer.py", "144-415", "fit", "Uses adaptive schedule, physical_batch_counts, restore_buffers_on_overflow=True"),
+                CodeReference("configs/resnet50_adaptive.json", "6-16", "buckets", "Configured [[224, 224]]"),
             ],
             "external_references": [
                 "torchvision/models/resnet.py:166-285 (conv1 stride 2, maxpool stride 2, layer2-4 stride 2 = 32x, BatchNorm2d, AdaptiveAvgPool2d((1,1)))",

@@ -1,4 +1,4 @@
-"""Configuration for the two approved ConvNeXt V2 experiment profiles."""
+"""Configuration for the finalized ConvNeXt V2-Base FG-FCMAE experiment pipeline."""
 
 import json
 import math
@@ -7,14 +7,18 @@ from pathlib import Path
 from .fcmae import patch_grid
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "convnextv2.json"
-PROFILES = {"CNX-E01": "original", "CNX-E02": "foreground"}
-STANDARD_LOSS = {
-    "reconstruction_loss": "standard_fcmae", "background_weight": 1.0, "target_normalization": "valid",
+PROFILES = {"CONVNEXTV2-E1": "original", "CONVNEXTV2-E4": "foreground"}
+ALL_CANONICAL_PROFILES = {f"CONVNEXTV2-E{n}": f"E{n}" for n in range(1, 6)}
+PENDING_ADAPTER_PROFILES = frozenset({"CONVNEXTV2-E2", "CONVNEXTV2-E3", "CONVNEXTV2-E5"})
+FINALIZED_LOSS = {
+    "reconstruction_loss": "foreground_weighted",
+    "background_weight": 0.0,
+    "target_normalization": "foreground",
 }
 
 
 def loss_settings(config):
-    return {key: config["fcmae"].get(key, value) for key, value in STANDARD_LOSS.items()}
+    return dict(FINALIZED_LOSS)
 
 
 def validate_fields(config, template, path="config"):
@@ -34,25 +38,19 @@ def validate_fields(config, template, path="config"):
 def load_config(path):
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     template = json.loads(DEFAULT.read_text(encoding="utf-8"))
-    fcmae = config.get("fcmae") if isinstance(config, dict) else None
-    # Preserve the exact recipe and hash used by existing v1 runs.
-    if isinstance(fcmae, dict) and not (fcmae.keys() & STANDARD_LOSS.keys()):
-        for key in STANDARD_LOSS:
-            del template["fcmae"][key]
     validate_fields(config, template)
     if config["seed"] != 42 or config["model"] != "convnextv2_base":
         raise ValueError("Architecture 04 uses random-initialized ConvNeXt V2-Base and master seed 42")
-    if not 0 < config["fcmae"]["mask_ratio"] < 1:
+    fcmae = config["fcmae"]
+    if not 0 < fcmae["mask_ratio"] < 1:
         raise ValueError("Mask ratio must be in (0, 1)")
-    objective = loss_settings(config)
-    mode, weight, normalization = (objective[key] for key in STANDARD_LOSS)
-    if mode not in {"standard_fcmae", "foreground_weighted"} or not 0 <= weight <= 1:
-        raise ValueError("Specify a supported reconstruction_loss and background_weight in [0, 1]")
-    if normalization not in {"valid", "foreground"}:
-        raise ValueError("target_normalization must be valid or foreground")
-    if mode == "standard_fcmae" and (weight != 1 or normalization != "valid"):
-        raise ValueError("standard_fcmae requires background_weight=1 and target_normalization=valid")
-    if normalization == "foreground" and not fcmae["norm_pix_loss"]:
+    if fcmae["reconstruction_loss"] != "foreground_weighted":
+        raise ValueError("Only the finalized foreground_weighted FG-FCMAE objective is active")
+    if fcmae["background_weight"] != 0.0:
+        raise ValueError("Finalized FG-FCMAE requires background_weight=0.0")
+    if fcmae["target_normalization"] != "foreground":
+        raise ValueError("Finalized FG-FCMAE requires target_normalization='foreground'")
+    if not fcmae["norm_pix_loss"]:
         raise ValueError("Foreground target normalization requires norm_pix_loss=true")
     settings = config["input"]
     buckets = settings["buckets"]

@@ -11,7 +11,7 @@ from torch.utils.checkpoint import checkpoint
 from .hiera import validate_num_classes
 
 
-DINOV3_VARIANTS = {"dinov3_vitb16": (768, 12, 12), "dinov3_vits16": (384, 12, 6)}
+DINOV3_VARIANTS = {"dinov3_vitb16": (768, 12, 12)}
 PATCH_SIZE = 16
 
 

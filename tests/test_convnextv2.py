@@ -14,7 +14,7 @@ from PIL import Image
 from timm.models.convnext import ConvNeXt, ConvNeXtBlock
 
 from convnextv2.cli import bind_pair, main
-from convnextv2.config import DEFAULT, STANDARD_LOSS, load_config, loss_settings
+from convnextv2.config import DEFAULT, FINALIZED_LOSS, load_config, loss_settings
 from convnextv2.data import BucketDataset, PackedMaskIndex, epoch_groups, loader, native_diagnostic_mask
 from convnextv2.fcmae import (
     FCMAE, masked_block, masked_encode, patch_grid, patch_targets, patchify, random_mask,
@@ -418,12 +418,12 @@ class ConvNeXtTests(unittest.TestCase):
                 self.assertTrue(batch["foreground_mask"].any())
             index.close()
 
-            def call(action, *args, profile="CNX-E01", runs="run"):
+            def call(action, *args, profile="CONVNEXTV2-E1", runs="run"):
                 main([action, "--profile", profile, "--data", str(data), "--run-dir", str(root / runs),
                       "--device", "cpu", "--config", str(config_path), *map(str, args)])
 
-            run = root / "run" / "CNX-E01"
-            resumable = root / "resumed" / "CNX-E01"
+            run = root / "run" / "CONVNEXTV2-E1"
+            resumable = root / "resumed" / "CONVNEXTV2-E1"
             for action in ("pretrain", "finetune"):
                 call(action, "--authorize-training", *FIXTURE_EVIDENCE)
                 def interrupt(value):
@@ -440,9 +440,9 @@ class ConvNeXtTests(unittest.TestCase):
                 self.assertEqual(expected["progress"], actual["progress"])
                 self.assertEqual(expected["scheduler"], actual["scheduler"])
                 self.assertEqual(actual["format"], "osr-convnextv2-v2")
-            call("pretrain", "--authorize-training", *FIXTURE_EVIDENCE, profile="CNX-E02")
-            call("finetune", "--authorize-training", *FIXTURE_EVIDENCE, profile="CNX-E02")
-            for profile in ("CNX-E01", "CNX-E02"):
+            call("pretrain", "--authorize-training", *FIXTURE_EVIDENCE, profile="CONVNEXTV2-E4")
+            call("finetune", "--authorize-training", *FIXTURE_EVIDENCE, profile="CONVNEXTV2-E4")
+            for profile in ("CONVNEXTV2-E1", "CONVNEXTV2-E4"):
                 for condition in ("original", "foreground"):
                     metrics = root / f"{profile}-{condition}.json"
                     logits = metrics.with_suffix(".parquet")
@@ -466,13 +466,13 @@ class ConvNeXtTests(unittest.TestCase):
 
             gallery = root / "known-training.parquet"
             call("features", "--stage", "finetune", "--partition", "known_train", "--output", gallery)
-            measured = analyze(gallery, {name: root / f"CNX-E01-{name}.parquet"
+            measured = analyze(gallery, {name: root / f"CONVNEXTV2-E1-{name}.parquet"
                                          for name in ("original", "foreground")})
             self.assertEqual(measured["representation_stability"]["count"], 3)
             gallery_contract = json.loads(pq.read_schema(gallery).metadata[b"osr"])["feature_contract"]
             for name in ("original", "foreground"):
                 eval_contract = json.loads(
-                    pq.read_schema(root / f"CNX-E01-{name}.parquet").metadata[b"osr"]
+                    pq.read_schema(root / f"CONVNEXTV2-E1-{name}.parquet").metadata[b"osr"]
                 )["feature_contract"]
                 for key in ("code_revision", "clean_checkout", "software", "feature_transform_sha256"):
                     self.assertIn(key, eval_contract)
@@ -495,24 +495,24 @@ class ConvNeXtTests(unittest.TestCase):
                              recon["mask_coverage"]["masked_foreground_pixels"])
             self.assertIsNone(recon["masked_patch_objective_mse"])
             self.assertTrue((root / "grids" / "0000.png").is_file())
-            cfg["fcmae"].update(STANDARD_LOSS)
+            cfg["fcmae"]["mask_ratio"] = 0.5
             config_path.write_text(json.dumps(cfg), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "same config and data"):
                 call("pretrain", "--authorize-training", *FIXTURE_EVIDENCE, "--resume")
             with self.assertRaisesRegex(ValueError, "Checkpoint condition"):
                 identity = torch.load(latest(run / "pretrain")[0], weights_only=True)["identity"]
-                read_checkpoint(run / "pretrain", identity)
+                read_checkpoint(run / "pretrain", {**identity, "condition": "E4"})
             path, _ = latest(run / "pretrain")
             with path.open("ab") as stream:
                 stream.write(b"x")
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
                 latest(run / "pretrain")
 
-    def test_legacy_recipe_and_mask_failure(self):
-        with (TemporaryDirectory() as temp, patch("convnextv2.trainer.build_convnextv2_base", small_classifier),
+    def test_fg_fcmae_only_and_mask_failure(self):
+        with (TemporaryDirectory() as tmp, patch("convnextv2.trainer.build_convnextv2_base", small_classifier),
               patch("convnextv2.cli.report"),
               patch("convnextv2.cli.authorize_training", side_effect=fixture_authorization)):
-            root = Path(temp)
+            root = Path(tmp)
             data = fixture(root)  # Original fixture lacks crop and padding fields.
             manifest = root / "annotations" / "metadata.parquet"
             rows = pq.read_table(manifest).to_pylist()
@@ -520,33 +520,28 @@ class ConvNeXtTests(unittest.TestCase):
             pq.write_table(pa.Table.from_pylist(rows), manifest)
             config_path = root / "recipe.json"
             cfg = load_config(DEFAULT.with_name("convnextv2.smoke.json"))
-            argv = ["pretrain", "--profile", "CNX-E01", "--data", str(data), "--run-dir", str(root / "run"),
+            argv = ["pretrain", "--profile", "CONVNEXTV2-E1", "--data", str(data), "--run-dir", str(root / "run"),
                     "--config", str(config_path), "--device", "cpu", "--authorize-training", *FIXTURE_EVIDENCE]
-            cfg["fcmae"]["background_weight"] = True
-            config_path.write_text(json.dumps(cfg), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "background_weight must be numeric"):
-                load_config(config_path)
-            cfg["fcmae"].update(background_weight=0., norm_pix_loss=False)
-            config_path.write_text(json.dumps(cfg), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "requires norm_pix_loss"):
-                load_config(config_path)
-            cfg["fcmae"]["norm_pix_loss"] = True
+            # Superseded objective-selection alternatives must fail closed.
+            for mut, pattern in (
+                ({"reconstruction_loss": "standard_fcmae", "background_weight": 1.0, "target_normalization": "valid"},
+                 "foreground_weighted"),
+                ({"background_weight": 0.25}, "background_weight=0.0"),
+                ({"target_normalization": "valid"}, "target_normalization='foreground'"),
+                ({"background_weight": True}, "background_weight must be numeric"),
+                ({"norm_pix_loss": False}, "requires norm_pix_loss"),
+            ):
+                bad = json.loads(json.dumps(cfg))
+                bad["fcmae"].update(mut)
+                config_path.write_text(json.dumps(bad), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, pattern):
+                    load_config(config_path)
             config_path.write_text(json.dumps(cfg), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "invalid or missing target-instance masks"):
                 main(argv)
-            run = root / "run" / "CNX-E01"
+            run = root / "run" / "CONVNEXTV2-E1"
             audit = json.loads((run / "mask-audit.json").read_text())
             self.assertGreater(audit["invalid_instances"], 0)
             self.assertIn("source_image_id", audit["errors"][0])
             self.assertFalse((run / "pretrain").exists())
-            for key in STANDARD_LOSS:
-                cfg["fcmae"].pop(key)
-            config_path.write_text(json.dumps(cfg), encoding="utf-8")
-            self.assertEqual(load_config(config_path), cfg)
-            self.assertEqual(loss_settings(cfg), STANDARD_LOSS)
-            main(argv)
-            path, _ = latest(run / "pretrain")
-            state = torch.load(path, weights_only=True)
-            self.assertEqual(state["format"], "osr-convnextv2-v1")
-            self.assertEqual(state["identity"]["recipe"], cfg)
-            main([*argv, "--resume"])
+            self.assertEqual(loss_settings(cfg), FINALIZED_LOSS)

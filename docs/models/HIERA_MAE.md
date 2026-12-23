@@ -1,6 +1,6 @@
 # Hiera-Base Two-Stage Sparse Masked Autoencoder (MAE)
 
-Runbook for the isolated Hiera-Base (`hiera_base_224`) two-stage sparse MAE pretraining + end-to-end supervised fine-tuning implementation (`HIERA-MAE-ORIGINAL` and `HIERA-MAE-FOREGROUND`). Legacy supervised-from-scratch Hiera profiles (`HIERA-ORIGINAL` / `HIERA-FOREGROUND`, [`HIERA.md`](HIERA.md)) remain preserved as inactive historical references.
+Runbook for the **sole active** Hiera-Base (`hiera_base_224`) training pipeline: two-stage sparse MAE pretraining + end-to-end supervised fine-tuning (`HIERA-E1`–`HIERA-E5`, migrated from `HIERA-MAE-ORIGINAL`/`HIERA-MAE-FOREGROUND`). Standalone supervised-from-scratch Hiera (`HIERA-ORIGINAL`/`HIERA-FOREGROUND`, `configs/hiera.json`, `scripts/hiera.py`) was removed on `2026-12-23`. `E1`/`E4` are implemented (`224×224` letterbox); `E2`/`E3`/`E5` runtime adapters remain explicitly pending before production launch. HQ-SAM 2 Hiera-Large extraction is completely separate and untouched.
 
 Primary references:
 - Ryali et al., *Hiera: A Hierarchical Vision Transformer without the Bells-and-Whistles*, ICML 2023 — https://arxiv.org/abs/2306.00989
@@ -29,7 +29,7 @@ Primary references:
 
 - **Stage 1 (`src/hiera_mae/model.py`, `src/hiera_mae/masking.py`, `src/hiera_mae/engine.py`)**:
   - Restricted strictly to `known_train` (`HieraMAEDataset`); zero unknown-test images enter pretraining.
-  - Per-instance, per-epoch SHA-256 mask-unit draws (`master_seed: 42`), independent of class label and foreground membership, matched across `HIERA-MAE-ORIGINAL` and `HIERA-MAE-FOREGROUND`.
+  - Per-instance, per-epoch SHA-256 mask-unit draws (`master_seed: 42`), independent of class label and foreground membership, matched across `HIERA-E1` and `HIERA-E4`.
   - Sparse hierarchical encoder discards masked mask units before transformer blocks (`forward_intermediates(..., mask=keep_mask, output_fmt='NHWC')`). Hidden RGB pixels are zeroed before `PatchEmbed.proj(x * mask)` matching official `facebookresearch/hiera`.
   - FP32 target statistics & MSE loss; records `overall_loss`, `fg_only_mse`, `bg_only_mse`, `masked_fg_fraction`, `bg_only_masked_units`, `zero_variance_units`, and `skipped_empty_padded_units`.
 - **Stage 2 (End-to-End Fine-Tuning)**:
@@ -43,8 +43,11 @@ Primary references:
 
 | Profile | Dataset | Training method |
 | --- | --- | --- |
-| `HIERA-MAE-ORIGINAL` | `ImageNet-BBox` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`) + end-to-end CE fine-tuning |
-| `HIERA-MAE-FOREGROUND` | `ImageNet-Instance-Foreground` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`) + end-to-end CE fine-tuning |
+| `HIERA-E1` | `ImageNet-BBox` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`) + end-to-end CE fine-tuning (implemented) |
+| `HIERA-E2` | `ImageNet-BBox` | Bucketed aspect-preserved sparse MAE + fine-tuning (pending runtime adapter) |
+| `HIERA-E3` | `ImageNet-BBox` | Tight-rect sparse MAE + fine-tuning (pending runtime adapter) |
+| `HIERA-E4` | `ImageNet-Instance-Foreground` | Sparse MAE (`q_pool=3`, `mask_ratio=0.6`) + end-to-end CE fine-tuning (implemented) |
+| `HIERA-E5` | `ImageNet-Instance-Foreground` | Fixed class-noise sparse MAE + fine-tuning (pending runtime adapter) |
 
 - Native **768-D pooled classifier features** (`mean_pool_then_layer_norm`) and raw `[B, K]` logits integrate directly with unmodified `src/osr/` (`S01`–`S08`: MLS, Energy, Gaussian, Mahalanobis, GMM, COSTARR, Euclidean centroid, Cosine centroid).
 - Four cross-evaluation cells (`orig→orig`, `orig→fg`, `fg→orig`, `fg→fg`) preserve identical held-out source-instance identities and training-matched known-validation threshold transfer.
@@ -65,15 +68,15 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 
 & $py -B scripts/hiera_mae.py validate-config --recipe $recipe
 & $py -B scripts/hiera_mae.py validate-data @dataArgs
-& $py -B scripts/hiera_mae.py initialize @dataArgs --profile HIERA-MAE-ORIGINAL --trial 0 --run-root $runRoot --recipe $recipe
-& $py -B scripts/hiera_mae.py check-readiness @dataArgs --profile HIERA-MAE-ORIGINAL --trial 0 --run-root $runRoot --recipe $recipe --resources "$study/resources.json" --approval "$study/approval.json" --approval-sha256 '<sha256>' --annotation-policy "$study/annotation-policy.md" --initial-stage1-sha256 '<s1_sha>'
+& $py -B scripts/hiera_mae.py initialize @dataArgs --profile HIERA-E1 --trial 0 --run-root $runRoot --recipe $recipe
+& $py -B scripts/hiera_mae.py check-readiness @dataArgs --profile HIERA-E1 --trial 0 --run-root $runRoot --recipe $recipe --resources "$study/resources.json" --approval "$study/approval.json" --approval-sha256 '<sha256>' --annotation-policy "$study/annotation-policy.md" --initial-stage1-sha256 '<s1_sha>'
 
 # Production execution requires separate researcher --authorize-training
 & $py -B scripts/hiera_mae.py train-stage1 ... --authorize-training
 & $py -B scripts/hiera_mae.py resume-stage1 ... --authorize-training
 & $py -B scripts/hiera_mae.py train-stage2 ... --authorize-training
 & $py -B scripts/hiera_mae.py resume-stage2 ... --authorize-training
-& $py -B scripts/hiera_mae.py features @dataArgs --profile HIERA-MAE-ORIGINAL --trial 0 --run-root $runRoot --condition original --partition known_train --classifier-parameters "$study/scoring/hiera-mae/classifier.zip" --output "$study/scoring/hiera-mae/original-known_train.parquet"
+& $py -B scripts/hiera_mae.py features @dataArgs --profile HIERA-E1 --trial 0 --run-root $runRoot --condition original --partition known_train --classifier-parameters "$study/scoring/hiera-mae/classifier.zip" --output "$study/scoring/hiera-mae/original-known_train.parquet"
 & $py -B scripts/hiera_mae.py cross-evaluate @dataArgs --trial 0 --run-root $runRoot --output $results --semantic --projection pca
 & $py -B scripts/hiera_mae.py summarize --evaluations $results --trials 0 --output "$results/summary.json"
 # After future authorized repeats 2 and 3 (reserved seeds 43, 44): --trials 0 1 2

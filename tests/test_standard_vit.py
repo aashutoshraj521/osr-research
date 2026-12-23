@@ -17,13 +17,11 @@ from scipy.stats import rankdata
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from standard_vit.config import profiles, require_training_authorization
 from standard_vit.data import (COLUMNS, ClassSplit, PairedDataset, active_membership, annotation_audit,
                                exposure_summary, paired_samples, verify_paired_images)
 from standard_vit.engine import fit, optimizer_and_scheduler, train_epoch
 from standard_vit.metrics import calibration_threshold, knownness, unknown_detection
 from standard_vit.repro import digest, exclusive_writer, initialize_rng
-from standard_vit.cli import dispatch, parse_args
 from standard_vit.study import Cohort
 
 
@@ -432,182 +430,6 @@ class PairedDataTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "square padding"):
                 load_cohort(spec13)
 
-    def test_guarded_paired_cli_and_four_evaluation_cells_with_synthetic_inputs(self):
-        self.check_guarded_paired_study("vit_base_patch16_224", "VIT-E01", "VIT-E02")
-
-    def test_guarded_hiera_cli_resume_features_and_cross_evaluation(self):
-        self.check_guarded_paired_study("hiera_base_224", "HIERA-ORIGINAL", "HIERA-FOREGROUND")
-
-    def check_guarded_paired_study(self, model_id, original, foreground):
-        from standard_vit.metrics import calibration_threshold
-        from standard_vit.config import VIT_MODEL, read_json
-        from standard_vit.repro import json_digest, write_json
-        from standard_vit.resources import measurement_kind, runtime
-        from standard_vit.study import load_cohort, pair_directory
-
-        is_vit = model_id == VIT_MODEL
-        data_path, inventory, acquisition, archives = self.production_fixture()
-        receipt = self.root / "receipt.json"
-        settings = recipe()
-        config = self.root / "recipe.json"
-        approval = self.root / "approval.json"
-        policy = self.root / "annotations.md"
-        policy.write_text("Synthetic cohort with zero unresolved annotation issues.", encoding="utf-8")
-        write_json(config, settings)
-        resources = self.root / "resources.json"
-        write_json(resources, {"schema": 1, "measurement": measurement_kind(model_id), "model": model_id, "known_classes": 2,
-                               "runtime": runtime(torch.device("cpu")), "recipe_sha256": json_digest(settings),
-                               "warmup_updates": 1, "timed_updates": 2,
-                               "measurements": [
-                                   {"micro_batch_size": 2, "effective_batch_size": 4, "precision": "fp32",
-                                    "forward_seconds": 1, "backward_seconds": 1, "update_seconds": 1,
-                                    "images_per_second": 1, "peak_reserved_bytes": None}]})
-        run_root, evaluations = self.root / "runs", self.root / "evaluations"
-        data = ["--data", str(data_path), "--receipt", str(receipt)]
-        run = [*data, "--trial", "0", "--run-root", str(run_root)]
-        evidence = ["--device", "cpu", "--recipe", str(config), "--resources", str(resources),
-                    "--approval", str(approval), "--annotation-policy", str(policy)]
-        commit = "1" * 40
-
-        def invoke(*args):
-            return dispatch(parse_args(args, model_id=model_id)[1])
-
-        def make(n, **_options):
-            return SmallModel(n)
-
-        with patch("standard_vit.study.preflight", return_value=inventory), patch(
-                "standard_vit.evidence.ACQUISITION", acquisition), patch(
-                "standard_vit.study.git_commit", return_value=commit), patch(
-                "standard_vit.model.build_model", side_effect=make), patch("standard_vit.study.build_model", side_effect=make):
-            cohort = load_cohort(data_path)
-            self.assertTrue(invoke("validate-data", *data)["verified"])
-            initial = invoke("initialize", *run, "--profile", original)
-            common = [*run, *evidence, "--initial-sha256", initial["sha256"]]
-            approval_data = {
-                "schema": 1, "dataset": cohort.identity, "dataset_receipt_sha256": digest(receipt),
-                "recipe_sha256": json_digest(settings), "repository_commit": commit, "initialization": "scratch",
-                "annotation_policy_sha256": digest(policy), "resource_evidence_sha256": digest(resources),
-                "sampling": "matched_instance_exposures",
-                "input_policy": {"layout": "letterbox", "size": 224, "resampling": settings["resampling"],
-                                 "mean": settings["mean"], "std": settings["std"]},
-                "calibration_policy": {"cohort": "known_validation", "transfer": "training_matched",
-                                       "known_acceptance": settings["known_acceptance"]},
-            }
-            if not is_vit:
-                write_json(approval, approval_data)
-                with self.assertRaisesRegex(ValueError, "model"):
-                    invoke("check-readiness", *common, "--profile", original, "--approval-sha256", digest(approval))
-            approval_data["model"] = model_id
-            write_json(approval, approval_data)
-            first = [*common, "--profile", original]
-            with self.assertRaisesRegex(ValueError, "missing"):
-                invoke("train", *first, "--authorize-training")
-            with self.assertRaisesRegex(ValueError, "approval SHA-256"):
-                invoke("check-readiness", *first, "--approval-sha256", "0" * 64)
-            write_json(approval, ["not", "approval"])
-            with self.assertRaisesRegex(ValueError, "JSON object"):
-                invoke("check-readiness", *first, "--approval-sha256", digest(approval))
-            for field in ("recipe_sha256", "dataset", "repository_commit", "initialization"):
-                bad = dict(approval_data)
-                bad[field] = None
-                write_json(approval, bad)
-                with self.assertRaisesRegex(ValueError, field):
-                    invoke("check-readiness", *first, "--approval-sha256", digest(approval))
-            for field in ("cohort", "class_split", "manifest"):
-                bad = {**approval_data, "dataset": {**cohort.identity, field: "f" * 64}}
-                write_json(approval, bad)
-                with self.assertRaisesRegex(ValueError, "dataset"):
-                    invoke("check-readiness", *first, "--approval-sha256", digest(approval))
-            write_json(approval, approval_data)
-            shared = [*common, "--approval-sha256", digest(approval)]
-            first = [*shared, "--profile", original]
-            edited = Path(archives["train_archive"])
-            snapshot = edited.read_bytes()
-            edited.write_bytes(b"!" * len(snapshot))
-            with self.assertRaisesRegex(ValueError, "digest mismatch for train_archive"):
-                invoke("check-readiness", *first)
-            edited.write_bytes(snapshot)
-            image = cohort.samples[0].foreground
-            snapshot = image.read_bytes()
-            image.write_bytes(snapshot + b"modified")
-            with self.assertRaisesRegex(ValueError, "Image SHA-256 mismatch"):
-                invoke("check-readiness", *first)
-            image.write_bytes(snapshot)
-            self.assertEqual(invoke("check-readiness", *first)["status"], "ready_for_authorized_training")
-
-            initial_path = Path(initial["initial"])
-            saved = initial_path.read_bytes()
-            modified = torch.load(initial_path, weights_only=True)
-            modified["model"]["head.weight"][0, 0] += 1
-            torch.save(modified, initial_path)
-            changed = first.copy()
-            changed[changed.index("--initial-sha256") + 1] = digest(initial_path)
-            with self.assertRaisesRegex(ValueError, "tensor SHA-256"):
-                invoke("check-readiness", *changed)
-            initial_path.write_bytes(saved)
-
-            with patch("standard_vit.study.check_capacity", side_effect=[None, InterruptedError("fixture pause")]):
-                with self.assertRaisesRegex(InterruptedError, "fixture pause"):
-                    invoke("train", *first, "--authorize-training")
-            pair = pair_directory(run_root, "scratch", 0, model_id=model_id)
-            interrupted = read_json(pair / original / "registry.json")
-            self.assertEqual(interrupted["status"], "interrupted")
-            self.assertEqual(interrupted["checkpoints"]["latest"]["epoch"], 1)
-            self.assertEqual(invoke("resume", *first, "--authorize-training")["completed_epochs"], 2)
-            self.assertEqual(invoke("train", *shared, "--profile", foreground, "--authorize-training")[
-                "completed_epochs"], 2)
-            self.assertEqual(len(invoke("cross-evaluate", *run, "--device", "cpu", "--output",
-                                        str(evaluations), "--semantic", "--projection", "pca")["evaluations"]), 4)
-
-            if is_vit:
-                measured = invoke("summarize", "--evaluations", str(evaluations), "--run-root", str(run_root),
-                                  "--trials", "0", "1", "2", "--output", str(self.root / "summary.json"))
-                for result in measured["test_conditions"].values():
-                    self.assertEqual(result["paired"]["auroc"]["count"], 1)
-                    self.assertEqual(result["trials"][1]["results"][original]["status"], "pending")
-                self.assertTrue((self.root / "summary.md").is_file())
-            for profile, condition in ((original, "original"), (foreground, "foreground")):
-                matched, crossed = [read_json(evaluations / profile / "trial-000" / name / "evaluation.json")
-                                    for name in ("original", "foreground")]
-                self.assertEqual(matched["training_condition"], condition)
-                self.assertEqual(crossed["training_condition"], condition)
-                self.assertEqual(matched["test_condition"], "original")
-                self.assertEqual(crossed["test_condition"], "foreground")
-                self.assertEqual(matched["test_identity_sha256"], crossed["test_identity_sha256"])
-                self.assertEqual(matched["checkpoint_sha256"], crossed["checkpoint_sha256"])
-                self.assertEqual(matched["run"]["initialization"]["tensor_sha256"], initial["provenance"]["tensor_sha256"])
-                for key in ("mls", "msp", "energy"):
-                    actual = matched["measured"][key]["calibration"]
-                    self.assertEqual(actual["source_condition"], condition)
-                    self.assertEqual(actual["threshold"], crossed["measured"][key]["calibration"]["threshold"])
-                self.assertEqual(matched["measured"]["mls"]["calibration"]["threshold"],
-                                 calibration_threshold(matched["calibration"], target=settings["known_acceptance"]))
-                self.assertIn("adjacent", matched["measured"]["mls"]["by_unknown_difficulty"])
-                self.assertEqual(matched["measured"]["semantic"]["feature_dimension"], 3)
-                record = read_json(pair / profile / "registry.json")
-                self.assertEqual(record["status"], "experimentally_verified")
-                self.assertEqual(set(record["evaluations"]), {"original", "foreground"})
-                from scripts.semantic_analysis import analyze
-
-                filename = "cls.pt" if is_vit else "pooled.pt"
-                paths = {name: evaluations / profile / "trial-000" / name / filename
-                         for name in ("original", "foreground")}
-                analysis = analyze(paths[condition], paths, projection="pca")
-                self.assertEqual(analysis["feature_contract"]["model_id"], model_id)
-                self.assertEqual(analysis["representation_stability"]["count"], 3)
-                if not is_vit:
-                    artifact = torch.load(evaluations / profile / "trial-000" / "original" / "pooled.pt",
-                                          weights_only=True)
-                    self.assertEqual(artifact["run"]["initialization"]["model"], model_id)
-                    self.assertEqual(artifact["reference"]["features"].shape[1], 3)
-                    self.assertTrue(all(row["partition"] == "known_train" for row in artifact["reference"]["rows"]))
-            path = pair / original / "progress.json"
-            progress = read_json(path)
-            progress["best_sha256"] = "0" * 64
-            write_json(path, progress)
-            with self.assertRaisesRegex(ValueError, "provenance"):
-                invoke("evaluate", *run, "--profile", original, "--output", str(evaluations))
-
     def test_background_diagnostics_reconstruct_native_masks(self):
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -677,28 +499,21 @@ class PairedDataTests(unittest.TestCase):
 
 
 class SemanticAndCliTests(unittest.TestCase):
-    def test_data_free_cli_and_import(self):
+    def test_unified_study_cli_blocks_superseded_ids(self):
         import subprocess
 
         root = Path(__file__).resolve().parents[1]
-        script = ["scripts/standard_vit.py"]
-        run = ["--data", "missing.json", "--receipt", "missing-receipt.json", "--profile", "VIT-E01",
-               "--trial", "0", "--run-root", "missing-runs"]
-        train = ["train", *run, "--initial-sha256", "a" * 64, "--recipe", "missing-recipe.json"]
         checks = [
-            (["-c", "import sys; sys.path.insert(0, 'src'); import standard_vit.cli; "
-                    "assert 'torch' not in sys.modules"], 0, ""),
-            ([*script, "--help"], 0, "check-readiness"),
-            ([*script, "validate-config"], 0, "VIT-E02"),
-            ([*script, *train], 2, "authorize-training"),
-            ([*script, *train, "--authorize-training"], 2, "Production prerequisites missing"),
-            ([*script, "initialize", *run, "--profile", "VIT-F01"], 2, "authorize-fallback"),
-            ([*script, "evaluate", *run, "--output", "out", "--test-condition", "foreground", "--probes", "probe.json"],
-             2, "require original"),
+            (["scripts/run_study.py", "--validate"], 0, '"total_primary_runs": 30'),
+            (["scripts/run_study.py", "--plan"], 0, '"planned_runs": 30'),
+            (["scripts/run_study.py", "--plan", "--experiment", "VIT-E01"], 2, "Superseded/blocked"),
+            (["scripts/run_study.py", "--plan", "--experiment", "HIERA-ORIGINAL"], 2, "Superseded/blocked"),
+            (["scripts/run_study.py", "--plan", "--experiment", "RESNET-E1-v2"], 2, "Superseded/blocked"),
+            (["scripts/run_study.py", "--plan", "--experiment", "SIGLIP2-PRETRAINED"], 2, "inference-only"),
         ]
         for args, status, phrase in checks:
             with self.subTest(args=args):
-                result = subprocess.run([sys.executable, "-B", "-S", *args], cwd=root, text=True,
+                result = subprocess.run([sys.executable, "-B", *args], cwd=root, text=True,
                                         capture_output=True, check=False)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertIn(phrase, result.stdout + result.stderr)
@@ -803,27 +618,6 @@ class MetricAndConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "known validation"):
             calibration_threshold(known)
 
-    def test_fallback_strictly_loads_backbone_and_retains_head(self):
-        from safetensors.torch import save_file
-        from standard_vit.model import load_pretrained_backbone
-
-        class WithBody(nn.Module):
-            def __init__(self, k):
-                super().__init__()
-                self.body, self.head = nn.Linear(3, 4), nn.Linear(4, k)
-
-        source, target = WithBody(1000), WithBody(2)
-        head = target.head.weight.clone()
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "fixture.safetensors"
-            save_file(source.state_dict(), path)
-            load_pretrained_backbone(target, path, digest(path))
-            torch.testing.assert_close(source.body.weight, target.body.weight)
-            torch.testing.assert_close(head, target.head.weight)
-            self.assertTrue(all(p.requires_grad for p in target.parameters()))
-            with self.assertRaisesRegex(ValueError, "digest mismatch"):
-                load_pretrained_backbone(target, path, "0" * 64)
-
     def test_ties_and_orientation(self):
         scores, labels = [1., 2., 2., 0.], [0, 1, -1, -1]
         actual = unknown_detection(scores, labels, [0, 1, 0, 0], 2, threshold=1.)
@@ -837,14 +631,3 @@ class MetricAndConfigurationTests(unittest.TestCase):
             self.assertGreater(value[0], value[1])
         with self.assertRaises(ValueError):
             calibration_threshold([{"score": 1., "partition": "unknown_test", "label": -1}])
-
-    def test_exactly_two_primary_profiles_and_guards(self):
-        spec = profiles()
-        self.assertEqual({name for name, profile in spec.items() if profile["group"] == "primary"},
-                         {"VIT-E01", "VIT-E02"})
-        with self.assertRaisesRegex(PermissionError, "authorize-training"):
-            require_training_authorization(spec["VIT-E01"], False, False)
-        with self.assertRaisesRegex(PermissionError, "authorize-fallback"):
-            require_training_authorization(spec["VIT-F01"], True, False)
-        with self.assertRaisesRegex(PermissionError, "benchmark"):
-            require_training_authorization(spec["VIT-BENCHMARK"], True, True)

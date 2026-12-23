@@ -12,6 +12,7 @@ from .config import (
     DEFAULT_PROFILES_PATH,
     DEFAULT_RECIPE_TEMPLATE,
     HIERA_MAE_PROFILES,
+    PENDING_ADAPTER_PROFILES,
     load_profiles,
     require_training_authorization,
     validate_recipe,
@@ -20,7 +21,7 @@ from .config import (
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Operate the isolated Hiera-Base two-stage sparse MAE study (HIERA-MAE-ORIGINAL / HIERA-MAE-FOREGROUND)."
+        description="Operate the finalized Hiera-Base two-stage sparse MAE study (HIERA-E1..HIERA-E5)."
     )
     parser.add_argument("--profiles", type=Path, default=DEFAULT_PROFILES_PATH)
     cmds = parser.add_subparsers(dest="command", required=True)
@@ -132,6 +133,11 @@ def dispatch(args):
     if args.trial < 0:
         raise ValueError("Trial index must be nonnegative")
     profile = config[args.profile] if cmd != "cross-evaluate" else None
+    if cmd != "cross-evaluate" and args.profile in PENDING_ADAPTER_PROFILES:
+        raise NotImplementedError(
+            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
+            "refusing to silently substitute original/foreground or square stretching."
+        )
     if cmd == "initialize":
         settings = validate_recipe(args.recipe)
         check_receipt(cohort, args.receipt)

@@ -1,4 +1,4 @@
-"""Synthetic acceptance checks for the ResNet-50 baseline and paired CLI."""
+"""Synthetic acceptance checks for the ResNet-50 V1.5 architecture and adaptive config."""
 
 import json
 from pathlib import Path
@@ -7,15 +7,11 @@ import unittest
 from unittest.mock import patch
 
 import torch
-import pyarrow.parquet as pq
 from torchvision.models import ResNet50_Weights
 
 from models import build_resnet50
-from resnet50.cli import main
-from resnet50.config import DEFAULT, EVALUATIONS, PROFILES, load_config
+from resnet50.config import DEFAULT, load_config
 from resnet50.trainer import initialize_model
-from standard_vit.metrics import knownness
-from test_dinov3 import FIXTURE_EVIDENCE, fixture, fixture_authorization
 
 
 class ResNet50Tests(unittest.TestCase):
@@ -75,7 +71,6 @@ class ResNet50Tests(unittest.TestCase):
             previous = model.backbone.conv1.weight.detach().clone()
             logits = model(inputs)
             self.assertEqual(logits.shape, (2, 2))
-            # The target also supports gradient-based interpretation in eval mode.
             model.eval()
             eval_logits = model(inputs)
             gradient, = torch.autograd.grad(eval_logits[:, 0].sum(), captured[-1])
@@ -89,98 +84,18 @@ class ResNet50Tests(unittest.TestCase):
         finally:
             handle.remove()
 
-    def test_paired_cli_resume_evaluation_and_feature_artifacts(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            study = fixture(root)
-            config = load_config(DEFAULT)
-            for name, value in (("micro_batch_size", 2), ("accumulation", 2)):
-                config["runtime"][name] = value
-            config["training"].update(epochs=2, warmup_epochs=1)
-            config["input"]["buckets"] = [[64, 96]]
-            recipe = root / "recipe.json"
-            recipe.write_text(json.dumps(config))
-            runs = root / "runs"
-
-            def args(profile, run_dir=runs):
-                return ["--profile", profile, "--config", str(recipe), "--device", "cpu", "--data", str(study),
-                        "--run-dir", str(run_dir)]
-
-            original, foreground = PROFILES
-
-            def interrupt(value):
-                if value.get("epoch") == 1:
-                    raise InterruptedError("synthetic interruption")
-
-            with (patch("resnet50.cli.report", side_effect=interrupt),
-                  patch("resnet50.cli.authorize_training", side_effect=fixture_authorization)):
-                with self.assertRaises(InterruptedError):
-                    main(["train", *args(original), "--authorize-training", *FIXTURE_EVIDENCE])
-            with (patch("resnet50.cli.report"),
-                  patch("resnet50.cli.authorize_training", side_effect=fixture_authorization)):
-                main(["train", *args(original), "--authorize-training", *FIXTURE_EVIDENCE, "--resume"])
-                main(["train", *args(foreground), "--authorize-training", *FIXTURE_EVIDENCE])
-                main(["train", *args(original, root / "control"), "--authorize-training", *FIXTURE_EVIDENCE])
-
-            def state(run_dir, profile):
-                path = run_dir / "repeat-1" / profile
-                pointer = json.loads((path / "latest.json").read_text())
-                return torch.load(path / f"state-{pointer['slot']}.pt", weights_only=True)
-
-            left, right = state(runs, original), state(runs, foreground)
-            self.assertEqual(left["provenance"]["initialization_sha256"], right["provenance"]["initialization_sha256"])
-            self.assertEqual(left["budget"], right["budget"])
-            self.assertEqual(left["global_step"], 4)
-            self.assertEqual(int(left["model"]["backbone.bn1.num_batches_tracked"]), 8)
-            self.assertFalse(torch.equal(left["model"]["backbone.conv1.weight"],
-                                         right["model"]["backbone.conv1.weight"]))
-            del right
-            control = state(root / "control", original)
-            self.assertEqual(left["scheduler"], control["scheduler"])
-            self.assertTrue(all(torch.equal(value, control["model"][name]) for name, value in left["model"].items()))
-            del control, left
-
-            with patch("resnet50.cli.report"):
-                for profile, training_condition in PROFILES.items():
-                    for testing_condition in PROFILES.values():
-                        evaluation_id = EVALUATIONS[training_condition, testing_condition]
-                        report, artifact = (root / f"{evaluation_id}.{suffix}" for suffix in ("json", "parquet"))
-                        main(["evaluate", *args(profile), "--condition", testing_condition, "--output", str(report),
-                              "--artifacts", str(artifact)])
-                        result = json.loads(report.read_text())
-                        self.assertEqual(result["evaluation_id"], evaluation_id)
-                        self.assertEqual(result["calibration_condition"], training_condition)
-                        self.assertEqual(result["test_size"], 3)
-                        for method in ("mls", "energy"):
-                            self.assertIn("oscr", result[method]["unknown_detection"])
-                            self.assertIn("auroc", result[method]["by_difficulty"]["hard"])
-                            self.assertIn("known_validation", result[method]["score_quantiles"])
-                        table = pq.read_table(artifact)
-                        metadata = json.loads(table.schema.metadata[b"osr"])
-                        self.assertEqual(metadata["checkpoint_sha256"], result["checkpoint_sha256"])
-                        self.assertEqual(table.schema.field("features").type.list_size, 2048)
-                        self.assertEqual(table.schema.field("logits").type.list_size, 2)
-                        logits = torch.tensor(table["logits"].to_pylist())
-                        self.assertEqual(knownness(logits).tolist(), table["mls"].to_pylist())
-                output = root / "known-training.parquet"
-                main(["features", *args(original), "--partition", "known_train", "--output", str(output)])
-                cache = pq.read_table(output)
-                self.assertEqual(cache.num_rows, 8)
-                self.assertEqual(set(cache["partition"].to_pylist()), {"known_train"})
-                self.assertEqual(json.loads(cache.schema.metadata[b"osr"])["partition"], "known_train")
-                from scripts.semantic_analysis import analyze
-
-                measured = analyze(output, {view: root / f"{EVALUATIONS['original', view]}.parquet"
-                                            for view in PROFILES.values()})
-                self.assertEqual(measured["feature_contract"]["normalization"], "native_adaptive_average_pool")
-                self.assertEqual(measured["representation_stability"]["count"], 3)
-
-    def test_configuration_rejects_invalid_buckets_and_schedule(self):
+    def test_configuration_rejects_fixed_batch_invalid_buckets_and_schedule(self):
         config = load_config(DEFAULT)
         self.assertEqual(config["training"]["epochs"], 90)
-        self.assertEqual(config["repeats"], 3)
+        self.assertEqual(config["repeats"], 1)
+        self.assertIn("batch_schedule", config)
         with TemporaryDirectory() as directory:
             recipe = Path(directory) / "recipe.json"
+            fixed = {k: v for k, v in config.items() if k != "batch_schedule"}
+            fixed["training"] = {**config["training"], "scale_lr": True}
+            recipe.write_text(json.dumps(fixed))
+            with self.assertRaisesRegex(ValueError, "adaptive progressive batch-size schedule"):
+                load_config(recipe)
             config["training"]["warmup_epochs"] = 90
             recipe.write_text(json.dumps(config))
             with self.assertRaisesRegex(ValueError, "schedule"):

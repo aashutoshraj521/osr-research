@@ -663,7 +663,7 @@ class CompatibilityTests(unittest.TestCase):
             hiera(torch.randn(1, 3, 192, 256))
 
         # 3. DINOv3 natively handles rectangular 16-divisible tensors and rejects non-divisible
-        dino = build_dinov3("dinov3_vits16").eval()
+        dino = build_dinov3("dinov3_vitb16").eval()
         feats = dino.forward_features(torch.randn(1, 3, 32, 48))
         self.assertEqual(feats.grid, (2, 3))
         with self.assertRaisesRegex(ValueError, "multiples of 16"):

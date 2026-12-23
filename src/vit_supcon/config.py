@@ -12,7 +12,9 @@ from standard_vit.config import VIT_MODEL, read_json
 DEFAULT_PROFILES_PATH = Path(__file__).resolve().parents[2] / "configs" / "vit_supcon.json"
 DEFAULT_RECIPE_TEMPLATE = Path(__file__).resolve().parents[2] / "configs" / "vit_supcon_recipe.template.json"
 TRAINING_STRATEGY = "supcon_two_stage"
-SUPCON_PROFILES = ("VIT-SUPCON-ORIGINAL", "VIT-SUPCON-FOREGROUND")
+SUPCON_PROFILES = ("VIT-E1", "VIT-E2", "VIT-E3", "VIT-E4", "VIT-E5")
+IMPLEMENTED_SUPCON_PROFILES = ("VIT-E1", "VIT-E4")
+PENDING_ADAPTER_PROFILES = frozenset({"VIT-E2", "VIT-E3", "VIT-E5"})
 AUGMENTATION_POLICIES = ("reference", "candidate_strong")
 SAMPLER_MODES = ("class_balanced", "standard_shuffle")
 RARE_CLASS_POLICIES = ("report_and_fail", "allow_partial_no_oversample")
@@ -35,20 +37,43 @@ def load_profiles(path: Path = DEFAULT_PROFILES_PATH) -> dict[str, dict]:
     ):
         raise ValueError("ViT-SupCon fixed study settings differ from approved specification")
     expected = {
-        "VIT-SUPCON-ORIGINAL": {
+        "VIT-E1": {
             "condition": "original",
+            "preprocessing_condition": "E1",
             "initialization": "scratch",
             "training_strategy": TRAINING_STRATEGY,
         },
-        "VIT-SUPCON-FOREGROUND": {
-            "condition": "foreground",
+        "VIT-E2": {
+            "condition": "E2",
+            "preprocessing_condition": "E2",
             "initialization": "scratch",
             "training_strategy": TRAINING_STRATEGY,
+            "adapter_status": "pending_adapter_implementation",
+        },
+        "VIT-E3": {
+            "condition": "E3",
+            "preprocessing_condition": "E3",
+            "initialization": "scratch",
+            "training_strategy": TRAINING_STRATEGY,
+            "adapter_status": "pending_adapter_implementation",
+        },
+        "VIT-E4": {
+            "condition": "foreground",
+            "preprocessing_condition": "E4",
+            "initialization": "scratch",
+            "training_strategy": TRAINING_STRATEGY,
+        },
+        "VIT-E5": {
+            "condition": "E5",
+            "preprocessing_condition": "E5",
+            "initialization": "scratch",
+            "training_strategy": TRAINING_STRATEGY,
+            "adapter_status": "pending_adapter_implementation",
         },
     }
     primary = spec.get("primary")
     if primary != expected:
-        raise ValueError("ViT-SupCon primary profiles must be VIT-SUPCON-ORIGINAL and VIT-SUPCON-FOREGROUND")
+        raise ValueError("ViT-SupCon primary profiles must be canonical VIT-E1..VIT-E5")
     return {name: {**settings, "group": "primary"} for name, settings in primary.items()}
 
 

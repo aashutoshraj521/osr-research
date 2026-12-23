@@ -8,7 +8,9 @@ from models.dinov3 import DINOV3_VARIANTS, PATCH_SIZE
 
 
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "dinov3.json"
-CONDITIONS = {"DINOv3-E1": "original", "DINOv3-E2": "foreground"}
+CONDITIONS = {"DINOV3-E1": "original", "DINOV3-E4": "foreground"}
+ALL_CANONICAL_PROFILES = {f"DINOV3-E{n}": f"E{n}" for n in range(1, 6)}
+PENDING_ADAPTER_PROFILES = frozenset({"DINOV3-E2", "DINOV3-E3", "DINOV3-E5"})
 
 
 def read_json(path):

@@ -28,11 +28,11 @@ from .fcmae import (
     transfer_encoder, weighted_reconstruction_terms,
 )
 
-CHECKPOINT_FORMAT = "osr-convnextv2-v1"
+CHECKPOINT_FORMAT = "osr-convnextv2-v2"
 
 
 def recipe_checkpoint_format(recipe):
-    return "osr-convnextv2-v2" if "reconstruction_loss" in recipe["fcmae"] else CHECKPOINT_FORMAT
+    return CHECKPOINT_FORMAT
 
 
 def latest(directory, *, record=None):
@@ -70,8 +70,8 @@ def save_checkpoint(directory, identity, step, previous, *, checkpoint_format=CH
     return record
 
 
-def stage_identity(base, stage, *, parent=None, scratch=False):
-    return {**base, "stage": stage, "pretrain_sha256": parent, "supervised_only": scratch}
+def stage_identity(base, stage, *, parent=None):
+    return {**base, "stage": stage, "pretrain_sha256": parent}
 
 
 def build_model(config, classes, stage):
@@ -82,22 +82,22 @@ def build_model(config, classes, stage):
     return classifier
 
 
-def setup_model(root, base, stage, scratch, *, resume=False):
+def setup_model(root, base, stage, *, resume=False):
     checkpoint = transfer = None
     classes = len(base["class_to_index"])
     model = build_model(base["recipe"], classes, stage)
     initialization = tensor_digest(model)
-    if stage == "finetune" and not scratch:
+    if stage == "finetune":
         identity = stage_identity(base, "pretrain")
         if resume:
             _, record = latest(root / "pretrain")
         else:
             checkpoint, record = read_checkpoint(
-                root / "pretrain", identity, complete=True, checkpoint_format=recipe_checkpoint_format(base["recipe"]),
+                root / "pretrain", identity, complete=True, checkpoint_format=CHECKPOINT_FORMAT,
             )
             transfer = transfer_encoder(model, checkpoint["model"])
         return model, stage_identity(base, stage, parent=record["sha256"]), transfer, initialization
-    return model, stage_identity(base, stage, scratch=scratch), transfer, initialization
+    return model, stage_identity(base, stage), transfer, initialization
 
 
 def mask_batch(batch, ratio, *, epoch=None):
@@ -290,7 +290,7 @@ def git_head():
     ).strip()
 
 
-def fit(train, validation, root, base, stage, device, *, resume=False, scratch=False, report=print):
+def fit(train, validation, root, base, stage, device, *, resume=False, report=print):
     config = base["recipe"]
     require_budget(config, stage)
     objective = loss_settings(config)
@@ -300,11 +300,11 @@ def fit(train, validation, root, base, stage, device, *, resume=False, scratch=F
             or any(row.partition != "known_train" or row.label < 0 for row in train.rows)
             or any(row.partition != "known_validation" or row.label < 0 for row in validation.rows)):
         raise ValueError("Require exclusively known training and known validation data in each respective loader")
-    directory = root / ("supervised-only" if scratch else stage)
+    directory = root / stage
     if resume != (directory / "latest.json").is_file():
         raise ValueError("An existing stage requires --resume, and --resume requires latest.json")
     initialize_rng(f"convnextv2:{stage}", device)
-    model, identity, transfer, initialization = setup_model(root, base, stage, scratch, resume=resume)
+    model, identity, transfer, initialization = setup_model(root, base, stage, resume=resume)
     model.to(device)
     amp_dtype = precision(device, runtime["precision"])
     scaler = torch.amp.GradScaler(device.type, enabled=amp_dtype == torch.float16)

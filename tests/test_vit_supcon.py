@@ -210,12 +210,12 @@ class SupConConfigTests(unittest.TestCase):
     def test_profiles_and_template_fail_closed(self):
         profs = load_profiles(DEFAULT_PROFILES_PATH)
         self.assertEqual(set(profs.keys()), set(SUPCON_PROFILES))
-        self.assertEqual(profs["VIT-SUPCON-ORIGINAL"]["condition"], "original")
-        self.assertEqual(profs["VIT-SUPCON-FOREGROUND"]["condition"], "foreground")
+        self.assertEqual(profs["VIT-E1"]["condition"], "original")
+        self.assertEqual(profs["VIT-E4"]["condition"], "foreground")
         with self.assertRaises(ValueError):
             validate_recipe(DEFAULT_RECIPE_TEMPLATE)
         with self.assertRaises(PermissionError):
-            require_training_authorization(profs["VIT-SUPCON-ORIGINAL"], False)
+            require_training_authorization(profs["VIT-E1"], False)
         cfg = _sample_recipe()
         self.assertEqual(validate_recipe(cfg)["temperature"], 0.1)
 

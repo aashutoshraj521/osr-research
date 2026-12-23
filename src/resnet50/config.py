@@ -1,4 +1,4 @@
-"""One recipe for both scratch ResNet-50 training profiles."""
+"""Finalized adaptive progressive-batch recipe for scratch ResNet-50 V1.5 (RESNET-E1..E5)."""
 
 import json
 import math
@@ -10,30 +10,43 @@ from models import RESNET50_MODEL_ID
 from standard_vit.repro import validate_repeat_policy_fields
 from .schedule import validate_batch_schedule
 
-DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "resnet50.json"
 ADAPTIVE_DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "resnet50_adaptive.json"
-OPTIONAL_SECTIONS = frozenset({"dynamic", "batch_schedule", "max_supported_repeats", "reserved_additional_repeat_seeds"})
-PROFILES = {"RESNET-ORIGINAL": "original", "RESNET-FOREGROUND": "foreground"}
-DYNAMIC_PROFILES = {f"RESNET-E{n}-v2": f"E{n}" for n in range(1, 6)}
-EVALUATIONS = {
-    ("original", "original"): "ResNet-E1",
-    ("original", "foreground"): "ResNet-E2",
-    ("foreground", "original"): "ResNet-E3",
-    ("foreground", "foreground"): "ResNet-E4",
+DEFAULT = ADAPTIVE_DEFAULT
+OPTIONAL_SECTIONS = frozenset({"dynamic", "max_supported_repeats", "reserved_additional_repeat_seeds"})
+DYNAMIC_PROFILES = {f"RESNET-E{n}": f"E{n}" for n in range(1, 6)}
+LEGACY_PROFILE_MIGRATION = {
+    "RESNET-ORIGINAL": "RESNET-E1",
+    "RESNET-FOREGROUND": "RESNET-E4",
+    **{f"RESNET-E{n}-v2": f"RESNET-E{n}" for n in range(1, 6)},
+}
+REFERENCE_INPUT = {
+    "buckets": [[224, 224]],
+    "resampling": "bicubic",
+    "flip_probability": 0.5,
+    "mean": [0.485, 0.456, 0.406],
+    "std": [0.229, 0.224, 0.225],
 }
 
 
 def load_config(path):
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    reference = json.loads(DEFAULT.read_text(encoding="utf-8"))
-    validate_fields({k: v for k, v in config.items() if k not in OPTIONAL_SECTIONS}, reference)
+    if "batch_schedule" not in config:
+        raise ValueError(
+            "Only the finalized adaptive progressive batch-size schedule (configs/resnet50_adaptive.json) "
+            "is active for ResNet-50; standalone fixed-batch primary training has been removed."
+        )
+    reference = json.loads(ADAPTIVE_DEFAULT.read_text(encoding="utf-8"))
+    validate_fields(
+        {k: v for k, v in config.items() if k not in OPTIONAL_SECTIONS},
+        {k: v for k, v in reference.items() if k not in OPTIONAL_SECTIONS},
+    )
     if "dynamic" in config:
         identity = config["dynamic"]
         if (not isinstance(identity, dict) or set(identity) != {"version", "bucket_bank_sha256", "noise_atlas_sha256"}
                 or identity["version"] != 2 or any(not isinstance(identity[k], str) or
                     not re.fullmatch(r"[a-f0-9]{64}", identity[k])
                     for k in ("bucket_bank_sha256", "noise_atlas_sha256"))
-                or config["input"] != reference["input"]):
+                or config["input"] != REFERENCE_INPUT):
             raise ValueError("Dynamic v2 requires the approved input recipe and two manifest SHA-256 values")
     if (config["model"], config["variant"], config["seed"]) != (RESNET50_MODEL_ID, "v1_5", 42):
         raise ValueError("Require ResNet-50 V1.5 and master seed 42")
@@ -65,17 +78,16 @@ def load_config(path):
             or not 0 < training["reference_lr"] < math.inf or not 0 <= training["momentum"] < 1
             or not 0 <= training["weight_decay"] < math.inf):
         raise ValueError("Invalid SGD or learning-rate schedule configuration")
-    if "batch_schedule" in config:
-        if training["scale_lr"]:
-            raise ValueError(
-                "Adaptive batch_schedule applies linear_noise_scale_v1 directly; "
-                "set training.scale_lr to false to avoid double scaling"
-            )
-        validate_batch_schedule(
-            config["batch_schedule"],
-            epochs=training["epochs"],
-            micro_batch_size=runtime["micro_batch_size"],
-            reference_batch_size=training["reference_batch_size"],
-            accumulation=runtime["accumulation"],
+    if training["scale_lr"]:
+        raise ValueError(
+            "Adaptive batch_schedule applies linear_noise_scale_v1 directly; "
+            "set training.scale_lr to false to avoid double scaling"
         )
+    validate_batch_schedule(
+        config["batch_schedule"],
+        epochs=training["epochs"],
+        micro_batch_size=runtime["micro_batch_size"],
+        reference_batch_size=training["reference_batch_size"],
+        accumulation=runtime["accumulation"],
+    )
     return config

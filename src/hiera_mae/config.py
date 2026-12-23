@@ -13,7 +13,9 @@ DEFAULT_PROFILES_PATH = Path(__file__).resolve().parents[2] / "configs" / "hiera
 DEFAULT_RECIPE_TEMPLATE = Path(__file__).resolve().parents[2] / "configs" / "hiera_mae_recipe.template.json"
 TRAINING_STRATEGY = "mae_two_stage"
 OFFICIAL_HIERA_COMMIT = "b12b842542ee5c757fcfec8c41f6b56fcbe89b65"
-HIERA_MAE_PROFILES = ("HIERA-MAE-ORIGINAL", "HIERA-MAE-FOREGROUND")
+HIERA_MAE_PROFILES = ("HIERA-E1", "HIERA-E2", "HIERA-E3", "HIERA-E4", "HIERA-E5")
+IMPLEMENTED_HIERA_MAE_PROFILES = ("HIERA-E1", "HIERA-E4")
+PENDING_ADAPTER_PROFILES = frozenset({"HIERA-E2", "HIERA-E3", "HIERA-E5"})
 
 
 def load_profiles(path: Path = DEFAULT_PROFILES_PATH) -> dict[str, dict]:
@@ -33,20 +35,43 @@ def load_profiles(path: Path = DEFAULT_PROFILES_PATH) -> dict[str, dict]:
     ):
         raise ValueError("Hiera-MAE fixed study settings differ from approved specification")
     expected = {
-        "HIERA-MAE-ORIGINAL": {
+        "HIERA-E1": {
             "condition": "original",
+            "preprocessing_condition": "E1",
             "initialization": "scratch",
             "training_strategy": TRAINING_STRATEGY,
         },
-        "HIERA-MAE-FOREGROUND": {
-            "condition": "foreground",
+        "HIERA-E2": {
+            "condition": "E2",
+            "preprocessing_condition": "E2",
             "initialization": "scratch",
             "training_strategy": TRAINING_STRATEGY,
+            "adapter_status": "pending_adapter_implementation",
+        },
+        "HIERA-E3": {
+            "condition": "E3",
+            "preprocessing_condition": "E3",
+            "initialization": "scratch",
+            "training_strategy": TRAINING_STRATEGY,
+            "adapter_status": "pending_adapter_implementation",
+        },
+        "HIERA-E4": {
+            "condition": "foreground",
+            "preprocessing_condition": "E4",
+            "initialization": "scratch",
+            "training_strategy": TRAINING_STRATEGY,
+        },
+        "HIERA-E5": {
+            "condition": "E5",
+            "preprocessing_condition": "E5",
+            "initialization": "scratch",
+            "training_strategy": TRAINING_STRATEGY,
+            "adapter_status": "pending_adapter_implementation",
         },
     }
     primary = spec.get("primary")
     if primary != expected:
-        raise ValueError("Hiera-MAE primary profiles must be HIERA-MAE-ORIGINAL and HIERA-MAE-FOREGROUND")
+        raise ValueError("Hiera-MAE primary profiles must be canonical HIERA-E1..HIERA-E5")
     return {name: {**settings, "group": "primary"} for name, settings in primary.items()}
 
 

@@ -1,6 +1,6 @@
 # Hiera-Base (`hiera_base_224`) Classifier Architecture
 
-> **Historical reference note (`2026-12-21`)**: Supervised-from-scratch Hiera profiles (`HIERA-ORIGINAL` / `HIERA-FOREGROUND`) are retained below as inactive historical references. The active researcher-approved primary Hiera training strategy is two-stage sparse MAE pretraining + end-to-end supervised fine-tuning (`HIERA-MAE-ORIGINAL` / `HIERA-MAE-FOREGROUND`); see [`HIERA_MAE.md`](HIERA_MAE.md).
+> **Superseded (`2026-12-23`)**: Standalone supervised-from-scratch Hiera training (`HIERA-ORIGINAL`/`HIERA-FOREGROUND`, `configs/hiera.json`, `scripts/hiera.py`) has been **removed** from active execution. The shared `HieraBase224Classifier` wrapper in `src/models/hiera.py` and `tests/test_hiera.py` are retained for the sole active Hiera-Base pipeline: two-stage sparse MAE pretraining + end-to-end supervised fine-tuning (`HIERA-E1`–`HIERA-E5`); see [`HIERA_MAE.md`](HIERA_MAE.md).
 
 Standard 2D Hiera-Base (`hiera_base_224`) image-classification wrapper constructed directly from the pinned `timm==1.0.31` library for future Open Set Recognition (OSR) and foreground/background experiments.
 
@@ -11,49 +11,9 @@ Standard 2D Hiera-Base (`hiera_base_224`) image-classification wrapper construct
 
 ---
 
-## Paired supervised pipeline on Windows
+## Historical standalone supervised pipeline (removed 2026-12-23)
 
-`HIERA-ORIGINAL` and `HIERA-FOREGROUND` use the same reviewed cohort, trainable scratch tensors, recipe, seeded order, augmentations and known-validation checkpoint selection. The runner shares the ViT supervised epoch engine and uses plain cross-entropy, AdamW, warmup and cosine decay. Every input batch is 224 × 224. The position table and fixed mask-unit unroll/reroll layouts provide the reference geometry. The wrapper rejects rectangular tensors. The zero-initialized classifier sends zero backbone gradients on the first backward pass. The full-model CPU check verifies a finite, nonzero stem gradient and stem parameter updates on the next step.
-
-~~~powershell
-$python = '..\test research\.venv\Scripts\python.exe'
-$env:PYTHONPATH = 'src'
-& $python -B scripts/hiera.py validate-config
-& $python -B -m unittest discover -s tests -p test_hiera.py -v
-$probe = Join-Path ([IO.Path]::GetTempPath()) ('hiera-resources-' + [guid]::NewGuid() + '.json')
-& $python -B scripts/hiera.py assess-resources --recipe tests/fixtures/standard_vit_resource_recipe.json `
-    --device cuda:0 --classes 3 --micro-batches 2 --warmup 2 --timed 4 --output $probe
-~~~
-
-Use the [dataset and approval contract](../STANDARD_VIT_TRAINING_PROTOCOL.md#inputs-for-a-future-production-run). Copy the shared [recipe template](../../configs/standard_vit_recipe.template.json) outside Git. Set label smoothing and drop path to zero, and gradient checkpointing to false. The training budget has no approved default. The Hiera approval JSON also requires `model: "hiera_base_224"`. The assessment must come from `scripts/hiera.py` with the approved recipe, device and number of classes. A fresh verified archive and dataset receipt is required before any optimization. Run paths are namespaced by model, trial and profile.
-
-~~~powershell
-$study = 'D:/OSR-Study'
-$recipe = "$study/hiera-approved-recipe.json"
-$data = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-receipt.json")
-$trial = $data + @('--trial', '0', '--run-root', "$study/runs")
-& $python -B scripts/hiera.py validate-data @data
-$classes = (Get-Content -Raw "$study/class-split.json" | ConvertFrom-Json).known_train.Count
-& $python -B scripts/hiera.py assess-resources --recipe $recipe --device cuda:0 --classes $classes `
-    --output "$study/hiera-resources.json"
-$initial = & $python -B scripts/hiera.py initialize @trial --profile HIERA-ORIGINAL | ConvertFrom-Json
-& $python -B scripts/hiera.py verify-initialization --initial $initial.initial --sha256 $initial.sha256
-$launch = $trial + @('--device', 'cuda:0', '--recipe', $recipe, '--initial-sha256', $initial.sha256,
-    '--resources', "$study/hiera-resources.json", '--annotation-policy', "$study/annotation-policy.md",
-    '--approval', "$study/hiera-approval.json", '--approval-sha256', '<researcher-provided SHA-256>')
-foreach ($profile in @('HIERA-ORIGINAL', 'HIERA-FOREGROUND')) {
-    & $python -B scripts/hiera.py check-readiness @launch --profile $profile
-    if ($LASTEXITCODE) { throw "Readiness failed for $profile" }
-}
-
-# Future execution requires separate production training authorization.
-& $python -B scripts/hiera.py train @launch --profile HIERA-ORIGINAL --authorize-training
-& $python -B scripts/hiera.py train @launch --profile HIERA-FOREGROUND --authorize-training
-& $python -B scripts/hiera.py resume @launch --profile HIERA-ORIGINAL --authorize-training
-& $python -B scripts/hiera.py cross-evaluate @trial --device cuda:0 --output "$study/evaluations" --semantic
-~~~
-
-Checkpoints restore optimizer, scaler, scheduler, model, RNG, sampler and progress at the last published epoch. Two checkpoints produce four condition cells. Each checkpoint calibrates MLS, MSP and energy on its training image condition in known validation and transfers the thresholds unchanged. `--semantic` writes `pooled.pt` with 768-dimensional pre-head vectors, known-training reference rows, held-out identities and checkpoint provenance. The shared semantic analysis can fit PCA on the known-training reference using `--projection pca`.
+Standalone supervised-from-scratch Hiera training (`HIERA-ORIGINAL`/`HIERA-FOREGROUND`, `configs/hiera.json`, `scripts/hiera.py`, and `configs/recipes/hiera_supervised_pilot.json`) was removed on `2026-12-23` (`RD-017`). See [`HIERA_MAE.md`](HIERA_MAE.md) for all active Hiera-Base commands, pilot optimization settings, and single-seed settings (`HIERA-E1`–`HIERA-E5`, `master_seed: 42`, `initial_repeats: 1`).
 
 ---
 
@@ -205,12 +165,8 @@ All checks below ran on CPU using synthetic tensors (`..\test research\.venv\Scr
 
 ## Post-training OSR
 
-Use `scripts/hiera.py features` to export the pooled tensor that enters the upstream linear classifier. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.
+Use `scripts/hiera_mae.py features` to export the pooled tensor that enters the upstream linear classifier. See the [shared scoring runbook](OSR_SCORING.md) for the export commands, `--classifier-parameters`, and production evidence.
 
-## Proposed pilot optimization policy (unverified)
+## Active pilot & single-seed policy
 
-[`configs/recipes/hiera_supervised_pilot.json`](../../configs/recipes/hiera_supervised_pilot.json) records the proposed pilot candidate for the preserved supervised baseline (`B=128`, peak LR `2.5e-4`, sweep `{1.25e-4, 2.5e-4, 5.0e-4}`, `min_lr = 1%` = `2.5e-6`, WD `0.05`, AdamW betas `(0.9, 0.999)`, ~5% linear warmup, `label_smoothing=0`, `drop_path_rate=0`, `gradient_checkpointing=false`). Pilot values are not empirically verified; recompute `epochs` and `warmup_updates` from finalized `N` before pilot execution.
-
-## Universal single-seed policy (2026-12-23)
-
-`configs/hiera.json` specifies `master_seed: 42`, **`initial_repeats: 1`**, `minimum_supported_paired_trials: 3`, and `reserved_additional_repeat_seeds: [43, 44]` (derived via SHA-256 seed derivation v1; additional trials require separate researcher authorization).
+See [`HIERA_MAE.md`](HIERA_MAE.md) and [`configs/optimization_policies.json`](../../configs/optimization_policies.json) (`configs/hiera_mae.json`, `master_seed: 42`, `initial_repeats: 1`, reserved repeat seeds `43`/`44`). Standalone `configs/recipes/hiera_supervised_pilot.json` and `configs/hiera.json` were removed on `2026-12-23`.

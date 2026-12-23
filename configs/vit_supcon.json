@@ -9,19 +9,38 @@
   "primary_knownness": "mls",
   "training_enabled": false,
   "primary": {
-    "VIT-SUPCON-ORIGINAL": {
+    "VIT-E1": {
       "condition": "original",
+      "preprocessing_condition": "E1",
       "initialization": "scratch",
       "training_strategy": "supcon_two_stage"
     },
-    "VIT-SUPCON-FOREGROUND": {
+    "VIT-E2": {
+      "condition": "E2",
+      "preprocessing_condition": "E2",
+      "initialization": "scratch",
+      "training_strategy": "supcon_two_stage",
+      "adapter_status": "pending_adapter_implementation"
+    },
+    "VIT-E3": {
+      "condition": "E3",
+      "preprocessing_condition": "E3",
+      "initialization": "scratch",
+      "training_strategy": "supcon_two_stage",
+      "adapter_status": "pending_adapter_implementation"
+    },
+    "VIT-E4": {
       "condition": "foreground",
+      "preprocessing_condition": "E4",
       "initialization": "scratch",
       "training_strategy": "supcon_two_stage"
+    },
+    "VIT-E5": {
+      "condition": "E5",
+      "preprocessing_condition": "E5",
+      "initialization": "scratch",
+      "training_strategy": "supcon_two_stage",
+      "adapter_status": "pending_adapter_implementation"
     }
-  },
-  "legacy_reference_profiles": {
-    "VIT-E01": "standard_vit.json (cross-entropy reference, preserved unchanged)",
-    "VIT-E02": "standard_vit.json (cross-entropy reference, preserved unchanged)"
   }
 }

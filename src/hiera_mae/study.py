@@ -21,7 +21,7 @@ from standard_vit.resources import check_capacity, runtime
 from standard_vit.semantic import diagnostic_report, extract_features, feature_report, representation_stability
 from standard_vit.study import Cohort, check_receipt, prediction_identity, register_pair, score_evaluation
 
-from .config import HIERA_MAE_PROFILES, TRAINING_STRATEGY, require_training_authorization
+from .config import IMPLEMENTED_HIERA_MAE_PROFILES, TRAINING_STRATEGY, require_training_authorization
 from .data import HieraMAEDataset
 from .engine import fit_stage1, fit_stage2, stage_epoch_path, verify_stage1_artifact
 from .model import (
@@ -424,7 +424,7 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
 def cross_evaluate(args, config: dict, cohort: Cohort) -> list[Path]:
     from argparse import Namespace
 
-    ops = [(Namespace(**vars(args), profile=name), prof) for name, prof in config.items() if name in HIERA_MAE_PROFILES]
+    ops = [(Namespace(**vars(args), profile=name), prof) for name, prof in config.items() if name in IMPLEMENTED_HIERA_MAE_PROFILES]
     paths = [path for opts, prof in ops for path in evaluate(opts, prof, cohort)]
     ids = {read_json(p)["test_identity_sha256"] for p in paths}
     if len(paths) != 4 or len(ids) != 1:
@@ -448,7 +448,7 @@ def summarize(root: Path, trials: list[int], output: Path) -> dict:
         rows = []
         for trial in trials:
             pair = {}
-            for profile in HIERA_MAE_PROFILES:
+            for profile in IMPLEMENTED_HIERA_MAE_PROFILES:
                 p = root / profile / f"trial-{trial:03}" / cond / "evaluation.json"
                 if not p.is_file():
                     pair[profile] = {"status": "pending", **dict.fromkeys(metrics)}
@@ -462,8 +462,8 @@ def summarize(root: Path, trials: list[int], output: Path) -> dict:
                     **{k: mls["unknown_detection"].get(k) for k in metrics[1:]},
                 }
             gain = {
-                k: pair["HIERA-MAE-FOREGROUND"][k] - pair["HIERA-MAE-ORIGINAL"][k]
-                if all(pair[prof][k] is not None for prof in HIERA_MAE_PROFILES)
+                k: pair["HIERA-E4"][k] - pair["HIERA-E1"][k]
+                if all(pair[prof][k] is not None for prof in ("HIERA-E1", "HIERA-E4"))
                 else None
                 for k in metrics
             }
@@ -472,7 +472,7 @@ def summarize(root: Path, trials: list[int], output: Path) -> dict:
             "trials": rows,
             "by_training_profile": {
                 prof: {k: desc([r["results"][prof][k] for r in rows if r["results"][prof][k] is not None]) for k in metrics}
-                for prof in HIERA_MAE_PROFILES
+                for prof in IMPLEMENTED_HIERA_MAE_PROFILES
             },
             "paired": {k: desc([r["foreground_minus_original"][k] for r in rows if r["foreground_minus_original"][k] is not None]) for k in metrics},
         }

@@ -21,7 +21,7 @@ from standard_vit.repro import digest, exclusive_writer, json_digest, repeat_pol
 from standard_vit.semantic import add_probe_arguments, study_diagnostics
 
 from .buckets import load_bank, validate_bank_training_budget
-from .config import DEFAULT, DYNAMIC_PROFILES, EVALUATIONS, PROFILES, load_config
+from .config import ADAPTIVE_DEFAULT, DYNAMIC_PROFILES, load_config
 from .data import DynamicDataset, read_geometry
 from .evaluate import evaluate
 from .schedule import transition_epochs
@@ -32,11 +32,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     check = actions.add_parser("validate-config")
-    check.add_argument("--config", type=Path, default=DEFAULT)
+    check.add_argument("--config", type=Path, default=ADAPTIVE_DEFAULT)
     for action in ("train", "evaluate", "features"):
         command = actions.add_parser(action)
-        command.add_argument("--config", type=Path, default=DEFAULT)
-        command.add_argument("--profile", choices=(*PROFILES, *DYNAMIC_PROFILES), required=True)
+        command.add_argument("--config", type=Path, default=ADAPTIVE_DEFAULT)
+        command.add_argument("--profile", choices=tuple(DYNAMIC_PROFILES), required=True)
         command.add_argument("--repeat", type=int, default=1)
         command.add_argument("--data", type=Path, required=True)
         command.add_argument("--run-dir", type=Path, required=True)
@@ -48,7 +48,7 @@ def main(argv=None):
             command.add_argument("--authorize-training", action="store_true", required=True)
             add_training_evidence(command)
         else:
-            command.add_argument("--condition", choices=tuple(PROFILES.values()))
+            command.add_argument("--condition", choices=("original", "foreground"))
             command.add_argument("--output", type=Path, required=True)
         if action == "features":
             command.add_argument("--partition", choices=PARTITIONS, required=True)
@@ -64,24 +64,23 @@ def main(argv=None):
     config = load_config(args.config)
     max_repeats = config.get("max_supported_repeats", config["repeats"])
     if args.action == "validate-config":
-        summary = {"model": config["model"], "variant": config["variant"],
-                   "profiles": DYNAMIC_PROFILES if "dynamic" in config else PROFILES,
-                   "repeats": config["repeats"], "initial_repeats": config["repeats"],
-                   "max_supported_repeats": max_repeats,
-                   "reserved_additional_repeat_seeds": config.get("reserved_additional_repeat_seeds"),
-                   "seed_policy": repeat_policy(1, run_prefix="resnet50-dynamic-v2" if "dynamic" in config else "resnet50"),
-                   "config_sha256": json_digest(config)}
-        if "batch_schedule" in config:
-            sched = config["batch_schedule"]
-            summary.update(
-                recipe_kind="adaptive",
-                checkpoint_format=checkpoint_format_for(config),
-                batch_schedule_policy=sched["policy"],
-                batch_schedule_version=sched["version"],
-                lr_scaling_policy=sched["lr_scaling_policy"],
-                max_effective_batch_size=sched["max_effective_batch_size"],
-                transition_epochs=transition_epochs(sched),
-            )
+        sched = config["batch_schedule"]
+        summary = {
+            "model": config["model"], "variant": config["variant"],
+            "profiles": DYNAMIC_PROFILES,
+            "repeats": config["repeats"], "initial_repeats": config["repeats"],
+            "max_supported_repeats": max_repeats,
+            "reserved_additional_repeat_seeds": config.get("reserved_additional_repeat_seeds"),
+            "seed_policy": repeat_policy(1, run_prefix="resnet50-dynamic-v2"),
+            "config_sha256": json_digest(config),
+            "recipe_kind": "adaptive",
+            "checkpoint_format": checkpoint_format_for(config),
+            "batch_schedule_policy": sched["policy"],
+            "batch_schedule_version": sched["version"],
+            "lr_scaling_policy": sched["lr_scaling_policy"],
+            "max_effective_batch_size": sched["max_effective_batch_size"],
+            "transition_epochs": transition_epochs(sched),
+        }
         report(summary)
         return
     if not 1 <= args.repeat <= max_repeats:
@@ -98,19 +97,16 @@ def main(argv=None):
     if any(path.exists() or path.suffix.lower() != suffix for path, suffix in outputs):
         parser.error("Use new .json metrics and .parquet artifact paths")
 
-    dynamic = args.profile in DYNAMIC_PROFILES
-    if dynamic != ("dynamic" in config) or dynamic != bool(args.bucket_bank) or (args.noise_atlas and not dynamic):
-        parser.error("Match the versioned recipe and bucket bank to the dynamic profile")
-    if args.action == "evaluate":
-        if dynamic and (args.test_images or args.probes):
-            parser.error("Dynamic evaluation accepts aligned --dynamic-probes")
-        if not dynamic and args.dynamic_probes:
-            parser.error("--dynamic-probes requires a dynamic profile")
-    condition = (DYNAMIC_PROFILES if dynamic else PROFILES)[args.profile]
-    if dynamic and (digest(args.bucket_bank) != config["dynamic"]["bucket_bank_sha256"] or
-                    args.noise_atlas and digest(args.noise_atlas) != config["dynamic"]["noise_atlas_sha256"]):
+    if "dynamic" not in config or not args.bucket_bank:
+        parser.error("Finalized ResNet-50 E1-E5 requires a dynamic v2 recipe and --bucket-bank")
+    if args.action == "evaluate" and (args.test_images or args.probes):
+        parser.error("Dynamic evaluation accepts aligned --dynamic-probes")
+    condition = DYNAMIC_PROFILES[args.profile]
+    dynamic = True
+    if (digest(args.bucket_bank) != config["dynamic"]["bucket_bank_sha256"] or
+            args.noise_atlas and digest(args.noise_atlas) != config["dynamic"]["noise_atlas_sha256"]):
         parser.error("Dynamic manifest checksum differs from the approved recipe")
-    if dynamic and args.action == "train" and condition == "E5" and not args.noise_atlas:
+    if args.action == "train" and condition == "E5" and not args.noise_atlas:
         parser.error("E5 training requires the versioned --noise-atlas manifest")
 
     verified = approval = None
@@ -182,7 +178,7 @@ def main(argv=None):
             if args.test_images:
                 images, provenance["diagnostic_images_sha256"] = test_images(args.test_images, rows)
             test = dataset(rows, partitions, chosen, images=images)
-            evaluation_id = f"{args.profile}/{chosen}" if dynamic else EVALUATIONS[condition, chosen]
+            evaluation_id = f"{args.profile}/{chosen}"
             provenance.update(evaluation_id=evaluation_id, calibration_condition=calibration_view)
             metadata = {"osr": json.dumps({**provenance, "partitions": sorted(partitions)})}
             probes = {}

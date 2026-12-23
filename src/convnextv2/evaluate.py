@@ -15,13 +15,13 @@ from .data import evaluation_batches, loader
 from .trainer import build_model, latest, read_checkpoint, recipe_checkpoint_format, stage_identity
 
 
-def load_model(root, base, stage, device, *, scratch=False):
+def load_model(root, base, stage, device):
     parent = None
-    if stage == "finetune" and not scratch:
+    if stage == "finetune":
         _, parent_record = latest(root / "pretrain")
         parent = parent_record["sha256"]
-    directory = root / ("supervised-only" if scratch else stage)
-    identity = stage_identity(base, stage, parent=parent, scratch=scratch)
+    directory = root / stage
+    identity = stage_identity(base, stage, parent=parent)
     checkpoint, record = read_checkpoint(
         directory, identity, complete=True, checkpoint_format=recipe_checkpoint_format(base["recipe"]),
     )

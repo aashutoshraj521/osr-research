@@ -5,7 +5,7 @@
 - **Initial approved training policy**:
   - Master seed: `42` (`seed_derivation_version: 1`)
   - Initial training repeats: `1` (reserved additional repeat seeds `43`, `44` require separate researcher authorization)
-  - Primary ResNet-50 conditions: `5` (`RESNET-E1-v2`, `RESNET-E2-v2`, `RESNET-E3-v2`, `RESNET-E4-v2`, `RESNET-E5-v2`)
+  - Primary ResNet-50 conditions: `5` (`RESNET-E1`, `RESNET-E2`, `RESNET-E3`, `RESNET-E4`, `RESNET-E5`; migrated from `RESNET-E1-v2`..`RESNET-E5-v2`)
   - Initial primary training runs: **`5`** (NOT `15`), `90` epochs each = **`450` model-epochs**
   - Common evaluation combinations: **`10`** (`5` checkpoints × `{original, foreground}`)
   - Deferred separate dependency: **NVMe SSD migration** (`BUG-018`, [`docs/storage/SSD_MIGRATION_AUDIT.md`](storage/SSD_MIGRATION_AUDIT.md)) — not modified or performed in this revision.
@@ -112,7 +112,7 @@ The adaptive schedule (`adaptive_progressive_cosine_v1`, `osr-resnet50-adaptive-
 5. Optimizer-update overhead and `amp_overflow_retries`.
 6. Training loss, `known_validation` loss, and `known_validation` top-1 accuracy.
 7. Gradient-norm variability (`min`, `mean`, `std`, `p50`, `p95`, `max`).
-8. Fixed (`configs/resnet50.json` dynamic copy, `B=256`) vs adaptive (`B=256 → 512 → 1024`) optimization behavior — plus proxy-unknown `AUROC`/`AUOSCR` on `unknown_validation` (never `unknown_test`!).
+8. Fixed-batch reference (external pilot copy with `B=256`, not a primary recipe) vs adaptive (`B=256 → 512 → 1024`) optimization behavior — plus proxy-unknown `AUROC`/`AUOSCR` on `unknown_validation` (never `unknown_test`!).
 
 ### Critical Transition Coverage Rule
 **A shorter run that stops before epoch 49 never reaches an accumulation transition and does NOT validate the full adaptive schedule.**
@@ -147,16 +147,12 @@ $apprMap = "$bankDir/approvals-map.json"
 ## 5. Single-Seed Sequential Training Orchestration (5 Runs × 90 Epochs = 450 Model-Epochs)
 
 ```powershell
-# 1. Read-only dry-run plan (lists 5 runs, never 15; safe to inspect anytime)
-& $py -B scripts/run_resnet50_study.py --plan `
-    --config $cfg --run-dir $runs --repeat 1 `
-    --data $data --receipt $receipt `
-    --bucket-bank "$bankDir/bucket-bank-adaptive.json" --noise-atlas $atlasManifest `
-    --resource-report $resReport --approval-map $apprMap `
+# 1. Read-only dry-run plan (lists 5 ResNet-50 runs via unified orchestrator; safe to inspect anytime)
+& $py -B scripts/run_study.py --plan --architecture resnet50 --repeat 1 `
     --output-log "$runs/plan-repeat-1.json"
 
 # 2. Future authorized sequential execution (DO NOT RUN NOW)
-# & $py -B scripts/run_resnet50_study.py --execute `
+# & $py -B scripts/run_study.py --execute --architecture resnet50 `
 #     --config $cfg --run-dir $runs --repeat 1 `
 #     --data $data --receipt $receipt `
 #     --bucket-bank "$bankDir/bucket-bank-adaptive.json" --noise-atlas $atlasManifest `
@@ -188,4 +184,4 @@ Future authorized additional repeats (`--repeat 2` / reserved label seed `43`, `
 #     --device cuda:0 --output-log "$evals/eval-exec-repeat-1.json"
 ```
 
-**Explicit reference-view policy**: For all five dynamic profiles (including `RESNET-E5-v2`), `known_train` feature fitting and `known_validation` threshold calibration use the study's shared label-independent `selection_condition` (`original` or `foreground`) — **never** class-conditioned `E5` training noise or true test WNIDs.
+**Explicit reference-view policy**: For all five primary profiles (including `RESNET-E5`), `known_train` feature fitting and `known_validation` threshold calibration use the study's shared label-independent `selection_condition` (`original` or `foreground`) — **never** class-conditioned `E5` training noise or true test WNIDs.

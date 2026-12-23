@@ -171,14 +171,14 @@ class DynamicPreprocessingTests(unittest.TestCase):
                   patch("resnet50.cli.load_best", return_value=(
                       build_resnet50(2).eval(), {"sha256": "a" * 64, "epoch": 1, "provenance": {}})),
                   patch("resnet50.cli.report")):
-                main(["features", "--profile", "RESNET-E5-v2", "--partition", "unknown_test", "--config", str(recipe),
+                main(["features", "--profile", "RESNET-E5", "--partition", "unknown_test", "--config", str(recipe),
                       "--bucket-bank", str(bank_path), "--data", str(root / "fixture"), "--run-dir", str(root / "runs"),
                       "--device", "cpu", "--output", str(output)])
             table = pq.read_table(output)
             self.assertEqual(table["condition"].to_pylist(), ["foreground"])
             contract = json.loads(table.schema.metadata[b"osr"])["feature_contract"]
             self.assertEqual((contract["training_condition"], contract["reference_condition"]),
-                             ("RESNET-E5-v2", "foreground"))
+                             ("RESNET-E5", "foreground"))
             self.assertEqual(table.schema.field("features").type.list_size, 2048)
 
     def test_batch_plan_and_singleton_batchnorm(self):
@@ -252,7 +252,16 @@ class DynamicPreprocessingTests(unittest.TestCase):
         config = load_config(DEFAULT)
         config["dynamic"] = {"version": 2}
         config["runtime"].update(micro_batch_size=2, accumulation=2, precision="fp32")
-        config["training"].update(epochs=2, warmup_epochs=0)
+        config["training"].update(epochs=2, warmup_epochs=0, reference_batch_size=4)
+        config["batch_schedule"] = {
+            **config["batch_schedule"],
+            "reference_batch_size": 4,
+            "max_effective_batch_size": 4,
+            "phases": [{
+                "start_epoch": 1, "end_epoch": 2,
+                "physical_batch_size": 2, "accumulation": 2, "effective_batch_size": 4,
+            }],
+        }
         base = {"recipe": config, "seed_run": Inputs.seed_run, "class_to_index": dict(zip(KNOWN, (0, 1)))}
         device = torch.device("cpu")
         train = Inputs("known_train", [(1, 1)] * 3 + [(2, 2)] * 4)

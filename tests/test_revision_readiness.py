@@ -38,12 +38,25 @@ from hiera_mae.config import load_profiles as load_hiera_mae_profiles
 from optimization import export_policy_table
 from optimization_policy import validate_all_configs
 from osr.config import METHODS as OSR_METHODS
-from resnet50.config import ADAPTIVE_DEFAULT, DEFAULT as RESNET_LEGACY_DEFAULT, load_config as load_resnet_config
+from resnet50.config import ADAPTIVE_DEFAULT, load_config as load_resnet_config
 from resnet50.schedule import transition_epochs
 from resnet50.trainer import ADAPTIVE_CHECKPOINT_FORMAT, checkpoint_format_for, initialize_model
-from run_resnet50_study import ORDERED_PROFILES, build_execution_plan, inspect_run_completion
+from run_study import (
+    ORDERED_RESNET_PROFILES as ORDERED_PROFILES,
+    build_resnet50_execution_plan as build_execution_plan,
+    inspect_resnet50_completion as inspect_run_completion,
+    validate_all_pipelines,
+)
+from experiments.study_registry import (
+    ARCHITECTURES,
+    INFERENCE_ONLY_REFERENCES,
+    SUPERSEDED_IDS,
+    export_registry,
+    plan_study,
+    resolve_experiment,
+    validate_registry,
+)
 from siglip2.config import DEFAULT as SIGLIP2_DEFAULT, load_config as load_siglip2_config
-from standard_vit.config import hiera_profiles, profiles as vit_profiles
 from standard_vit.data import ClassSplit, cohort_assignments
 from standard_vit.repro import (
     INITIAL_REPEATS,
@@ -196,21 +209,40 @@ class RevisionReadinessTests(unittest.TestCase):
         self.assertEqual(checkpoint_format_for(adapt), ADAPTIVE_CHECKPOINT_FORMAT)
         self.assertEqual(transition_epochs(adapt["batch_schedule"]), [49, 63])
 
-        # Legacy fixed-batch ResNet-50 recipe preserved unchanged.
-        legacy = load_resnet_config(RESNET_LEGACY_DEFAULT)
-        self.assertEqual(legacy["repeats"], 3)
-        self.assertTrue(legacy["training"]["scale_lr"])
+        # Only the adaptive ResNet-50 recipe is active; superseded configs/scripts are removed.
+        self.assertFalse((ROOT / "configs" / "resnet50.json").exists())
+        self.assertFalse((ROOT / "configs" / "standard_vit.json").exists())
+        self.assertFalse((ROOT / "configs" / "hiera.json").exists())
+        self.assertFalse((ROOT / "scripts" / "standard_vit.py").exists())
+        self.assertFalse((ROOT / "scripts" / "hiera.py").exists())
 
         siglip = load_siglip2_config(SIGLIP2_DEFAULT)
         self.assertEqual(siglip["repeats"], 1)
         self.assertEqual(siglip["max_supported_repeats"], 3)
         self.assertEqual(siglip["reserved_additional_repeat_seeds"], [43, 44])
 
-        # Profile registries load cleanly with initial_repeats=1 and minimum_supported_paired_trials>=3.
-        self.assertIn("VIT-E01", vit_profiles())
-        self.assertIn("HIERA-ORIGINAL", hiera_profiles())
-        self.assertIn("VIT-SUPCON-ORIGINAL", load_vit_supcon_profiles())
-        self.assertIn("HIERA-MAE-ORIGINAL", load_hiera_mae_profiles())
+        # Canonical profile registries contain E1..E5 with initial_repeats=1.
+        self.assertEqual(set(load_vit_supcon_profiles()), {f"VIT-E{n}" for n in range(1, 6)})
+        self.assertEqual(set(load_hiera_mae_profiles()), {f"HIERA-E{n}" for n in range(1, 6)})
+
+        # Canonical 6-architecture, 30-run registry passes all acceptance checks.
+        reg_check = validate_registry()
+        self.assertEqual(reg_check["architecture_count"], 6)
+        self.assertEqual(reg_check["conditions_per_architecture"], 5)
+        self.assertEqual(reg_check["total_primary_runs"], 30)
+        self.assertEqual(plan_study(repeat=1)["planned_runs"], 30)
+        self.assertTrue(validate_all_pipelines()["valid"])
+        for bad_id in ("VIT-E01", "VIT-F01", "VIT-SUPCON-ORIGINAL", "HIERA-ORIGINAL",
+                       "HIERA-MAE-ORIGINAL", "DINOv3-E2", "CNX-E01", "SIGLIP2-E01",
+                       "RESNET-ORIGINAL", "RESNET-E1-v2"):
+            self.assertIn(bad_id, SUPERSEDED_IDS)
+            with self.assertRaises(ValueError):
+                resolve_experiment(bad_id)
+        with self.assertRaises(PermissionError):
+            resolve_experiment("SIGLIP2-PRETRAINED")
+        self.assertFalse(INFERENCE_ONLY_REFERENCES["SIGLIP2-PRETRAINED"]["training_allowed"])
+        self.assertEqual(len(ARCHITECTURES), 6)
+        self.assertEqual(export_registry()["total_primary_runs"], 30)
 
     def test_seed_derivation_worker_init_and_repeat_independence(self):
         p1 = repeat_policy(1, run_prefix="resnet50-dynamic-v2")
@@ -236,8 +268,8 @@ class RevisionReadinessTests(unittest.TestCase):
 
         # Same repeat -> identical scratch init across conditions; different repeat -> distinct init.
         base = {"seed_run": "resnet50-dynamic-v2:repeat-1", "class_to_index": {"n01": 0, "n02": 1}}
-        _, h1 = initialize_model({**base, "profile": "RESNET-E1-v2"}, torch.device("cpu"))
-        _, h5 = initialize_model({**base, "profile": "RESNET-E5-v2"}, torch.device("cpu"))
+        _, h1 = initialize_model({**base, "profile": "RESNET-E1"}, torch.device("cpu"))
+        _, h5 = initialize_model({**base, "profile": "RESNET-E5"}, torch.device("cpu"))
         _, h_r2 = initialize_model({**base, "seed_run": "resnet50-dynamic-v2:repeat-2"}, torch.device("cpu"))
         self.assertEqual(h1, h5)
         self.assertNotEqual(h1, h_r2)
@@ -330,10 +362,10 @@ class RevisionReadinessTests(unittest.TestCase):
             self.assertFalse(plan["concurrent_gpu_jobs_allowed"])
 
             # Corrupt latest.json must fail closed as error rather than silently restarting.
-            e1_dir = run_dir / "repeat-1" / "RESNET-E1-v2"
+            e1_dir = run_dir / "repeat-1" / "RESNET-E1"
             e1_dir.mkdir(parents=True)
             (e1_dir / "latest.json").write_text('{"path":"missing.pt","sha256":"bad"}', encoding="utf-8")
-            self.assertEqual(inspect_run_completion(run_dir, "RESNET-E1-v2", 1, load_resnet_config(ADAPTIVE_DEFAULT))["action"], "error")
+            self.assertEqual(inspect_run_completion(run_dir, "RESNET-E1", 1, load_resnet_config(ADAPTIVE_DEFAULT))["action"], "error")
 
             # Evaluation plan produces 10 primary cells and reuses checkpoints across all 8 OSR detectors.
             ev = build_evaluation_plan(config_path=ADAPTIVE_DEFAULT, run_dir=run_dir, output_dir=out_dir, repeat=1)

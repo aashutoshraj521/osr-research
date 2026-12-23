@@ -28,7 +28,7 @@ from standard_vit.study import (
     score_evaluation,
 )
 
-from .config import SUPCON_PROFILES, TRAINING_STRATEGY, require_training_authorization
+from .config import IMPLEMENTED_SUPCON_PROFILES, TRAINING_STRATEGY, require_training_authorization
 from .data import SupConTwoViewDataset
 from .diagnostics import (
     diagnostic_report,
@@ -584,7 +584,7 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
 def cross_evaluate(args, config: dict, cohort: Cohort) -> list[Path]:
     from argparse import Namespace
 
-    operations = [(Namespace(**vars(args), profile=name), prof) for name, prof in config.items() if name in SUPCON_PROFILES]
+    operations = [(Namespace(**vars(args), profile=name), prof) for name, prof in config.items() if name in IMPLEMENTED_SUPCON_PROFILES]
     paths = [path for opts, prof in operations for path in evaluate(opts, prof, cohort)]
     identities = {read_json(path)["test_identity_sha256"] for path in paths}
     if len(paths) != 4 or len(identities) != 1:
@@ -608,7 +608,7 @@ def summarize(root: Path, trials: list[int], output: Path) -> dict:
         rows = []
         for trial in trials:
             pair = {}
-            for profile in SUPCON_PROFILES:
+            for profile in IMPLEMENTED_SUPCON_PROFILES:
                 path = root / profile / f"trial-{trial:03}" / cond / "evaluation.json"
                 if not path.is_file():
                     pair[profile] = {"status": "pending", **dict.fromkeys(metrics)}
@@ -622,8 +622,8 @@ def summarize(root: Path, trials: list[int], output: Path) -> dict:
                     **{k: mls["unknown_detection"].get(k) for k in metrics[1:]},
                 }
             gain = {
-                k: pair["VIT-SUPCON-FOREGROUND"][k] - pair["VIT-SUPCON-ORIGINAL"][k]
-                if all(pair[p][k] is not None for p in SUPCON_PROFILES)
+                k: pair["VIT-E4"][k] - pair["VIT-E1"][k]
+                if all(pair[p][k] is not None for p in ("VIT-E1", "VIT-E4"))
                 else None
                 for k in metrics
             }
@@ -632,7 +632,7 @@ def summarize(root: Path, trials: list[int], output: Path) -> dict:
             "trials": rows,
             "by_training_profile": {
                 p: {k: desc([r["results"][p][k] for r in rows if r["results"][p][k] is not None]) for k in metrics}
-                for p in SUPCON_PROFILES
+                for p in IMPLEMENTED_SUPCON_PROFILES
             },
             "paired": {k: desc([r["foreground_minus_original"][k] for r in rows if r["foreground_minus_original"][k] is not None]) for k in metrics},
         }

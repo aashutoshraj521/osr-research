@@ -11,6 +11,7 @@ import sys
 from .config import (
     DEFAULT_PROFILES_PATH,
     DEFAULT_RECIPE_TEMPLATE,
+    PENDING_ADAPTER_PROFILES,
     SUPCON_PROFILES,
     load_profiles,
     require_training_authorization,
@@ -20,7 +21,7 @@ from .config import (
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Operate the isolated ViT-B/16 two-stage SupCon study (VIT-SUPCON-ORIGINAL / VIT-SUPCON-FOREGROUND)."
+        description="Operate the finalized ViT-B/16 two-stage SupCon study (VIT-E1..VIT-E5)."
     )
     parser.add_argument("--profiles", type=Path, default=DEFAULT_PROFILES_PATH)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -164,6 +165,11 @@ def dispatch(args):
     if args.trial < 0:
         raise ValueError("Trial index must be nonnegative")
     profile = config[args.profile] if cmd != "cross-evaluate" else None
+    if args.profile in PENDING_ADAPTER_PROFILES if cmd != "cross-evaluate" else False:
+        raise NotImplementedError(
+            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
+            "refusing to silently substitute original/foreground or square stretching."
+        )
 
     if cmd == "initialize":
         settings = validate_recipe(args.recipe)

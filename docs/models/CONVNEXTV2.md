@@ -4,7 +4,7 @@ Production training requires the canonical receipt and the researcher’s stage-
 
 The run root binds both profiles to the same recipe and cohort and records a shared scratch tensor digest per stage before encoder transfer. Resume verifies that digest along with code revision, environment, stage and complete recipe. Older compatible files can still be evaluated. Checkpoints without the scratch digest lack the provenance required for resume.
 
-The paired profiles are `CNX-E01` for original images and `CNX-E02` for stored black-background foreground instances. Both use foreground-aware FCMAE and the same approved source-group cohort and recipe under one run root. See the [implementation record](../IMPLEMENTATION_RECORD.md#10--convnext-v2-base-and-fcmae) and [project status](../PROJECT_STATUS.md).
+Canonical profiles are `CONVNEXTV2-E1` through `CONVNEXTV2-E5` (migrated from `CNX-E01`/`CNX-E02`). **Only FG-FCMAE** (`reconstruction_loss="foreground_weighted"`, `background_weight=0.0`, `target_normalization="foreground"`, `norm_pix_loss=true`) followed by end-to-end supervised fine-tuning is active; `standard_fcmae` and `--supervised-only` were removed on `2026-12-23`. `E1`/`E4` are implemented; `E2`/`E3`/`E5` runtime adapters remain explicitly pending.
 
 ## Prepare the inputs
 
@@ -35,17 +35,7 @@ Pretraining verifies the packed bytes, SHA-256, foreground count and both image 
 
 Use `target_normalization="valid"` for whole-valid-patch target statistics. With foreground normalization and a positive fractional background weight, valid background RGB elements use their own statistics within the patch. This also defines targets for background-only patches. Training and validation report the effective denominator and separate counts for samples, masked eligible patches, foreground/background pixels and artificial padding.
 
-For a future standard FCMAE ablation, set these three fields in an external copy of the recipe and choose a fresh paired run directory.
-
-~~~json
-{
-  "reconstruction_loss": "standard_fcmae",
-  "background_weight": 1.0,
-  "target_normalization": "valid"
-}
-~~~
-
-Standard mode averages per-patch MSE over scored patches and can train without segmentation masks. A saved pre-revision recipe with all three fields absent selects exactly the v1 standard mode and retains its original config hash. Use that original recipe, cohort and directory to resume or read v1 checkpoints. Recipes with explicit objective fields use v2, including explicit standard recipes. `pair.json` and the checkpoint identity bind the exact recipe, so a weighted run and a standard run use different roots.
+Historical `standard_fcmae` and `--supervised-only` execution paths were removed on `2026-12-23`; only FG-FCMAE (`foreground_weighted`, `background_weight=0.0`, `target_normalization="foreground"`, `norm_pix_loss=true`) followed by end-to-end supervised fine-tuning is active (`osr-convnextv2-v2`).
 
 ## Pretrain and fine-tune after approval
 
@@ -56,8 +46,8 @@ $recipe = "D:/OSR-Runs/convnextv2/approved-fg-recipe.json"
 $runRoot = "D:/OSR-Runs/convnextv2/paired-fg-run"
 $entry = "scripts/convnextv2.py"
 $common = @("--data", $data, "--config", $recipe, "--run-dir", $runRoot, "--device", "cuda:0")
-$original = $common + @("--profile", "CNX-E01")
-$foreground = $common + @("--profile", "CNX-E02")
+$original = $common + @("--profile", "CONVNEXTV2-E1")
+$foreground = $common + @("--profile", "CONVNEXTV2-E4")
 
 & $python -B $entry validate-config --config $recipe
 
@@ -74,14 +64,14 @@ $foreground = $common + @("--profile", "CNX-E02")
 & $python -B $entry finetune @foreground @finetuneEvidence --authorize-training --resume
 ~~~
 
-For CPU verification set the device to `cpu` with FP32. Resume from the last saved optimizer update with the same resolved recipe, cohort, stage and device software. Work after that update is replayed. Keep the completed pretraining checkpoint while using the corresponding fine-tuned model. Use the mode flag `--supervised-only` on the same fine-tuning, feature and evaluation commands for the separate scratch capability if later authorized. The default supervised stage requires completed FCMAE.
+For CPU verification set the device to `cpu` with FP32. Resume from the last saved optimizer update with the same resolved recipe, cohort, stage and device software. Work after that update is replayed. Keep the completed pretraining checkpoint while using the corresponding fine-tuned model. The supervised fine-tuning stage requires completed FG-FCMAE.
 
 ## Evaluate and export
 
 Run after the respective training stage completes. These commands write new report paths under the run root. The four OSR calls calibrate on each trained model's known validation scores and score the same test identities under either image condition.
 
 ~~~powershell
-foreach ($profile in @("CNX-E01", "CNX-E02")) {
+foreach ($profile in @("CONVNEXTV2-E1", "CONVNEXTV2-E4")) {
     $profileArgs = $common + @("--profile", $profile)
     foreach ($testCondition in @("original", "foreground")) {
         $stem = "$runRoot/reports/$profile-$testCondition"

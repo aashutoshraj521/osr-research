@@ -12,8 +12,6 @@ from .repro import atomic_write, digest, exclusive_writer, seed
 
 
 MODEL = VIT_MODEL
-FALLBACK = "vit_base_patch16_224.augreg_in1k"
-FALLBACK_SHA256 = "678a1ce471be7da9822fe2508497a5bcf6da4c6802053151b232ba88a42c21a2"
 
 
 def build_model(num_classes, *, drop_path_rate=0.0, gradient_checkpointing=False, model_id=MODEL):
@@ -46,46 +44,17 @@ def parameter_counts(model):
             "position": model.pos_embed.numel(), "head": sum(p.numel() for p in model.head.parameters())}
 
 
-def load_pretrained_backbone(model, artifact, sha256):
-    from safetensors.torch import load
-
-    path = Path(artifact)
-    if path.suffix != ".safetensors" or not re.fullmatch(r"[a-f0-9]{64}", sha256 or ""):
-        raise ValueError("Fallback requires a local safetensors file and pinned SHA-256")
-    payload = path.read_bytes()
-    if hashlib.sha256(payload).hexdigest() != sha256:
-        raise ValueError("Fallback checkpoint digest mismatch")
-    supplied = load(payload)
-    expected = model.state_dict()
-    head = {"head.weight", "head.bias"}
-    if set(supplied) != set(expected):
-        raise ValueError("Fallback state keys differ from the standard model")
-    for name, value in supplied.items():
-        expected_shape = (1000, *expected[name].shape[1:]) if name in head else expected[name].shape
-        if value.shape != expected_shape or value.dtype != expected[name].dtype:
-            raise ValueError(f"Fallback tensor mismatch: {name}")
-    model.load_state_dict({**supplied, **{name: expected[name] for name in head}}, strict=True)
-
-
 def initial_model(known, trial, *, strategy="scratch", artifact=None, artifact_sha256=None,
                   drop_path_rate=0.0, gradient_checkpointing=False, model_id=MODEL):
-    if strategy not in {"scratch", FALLBACK}:
-        raise ValueError("Unknown initialization strategy")
-    if model_id != MODEL and strategy != "scratch":
-        raise ValueError("Hiera supports scratch initialization only")
-    if strategy == "scratch" and (artifact is not None or artifact_sha256 is not None):
+    if strategy != "scratch":
+        raise ValueError("Only scratch initialization is active for ViT-B/16 and Hiera-Base")
+    if artifact is not None or artifact_sha256 is not None:
         raise ValueError("Scratch initialization accepts no pretrained artifact")
-    if strategy == FALLBACK and (artifact is None or artifact_sha256 is None):
-        raise ValueError("Fallback requires the approved local artifact")
-    if strategy == FALLBACK and artifact_sha256 != FALLBACK_SHA256:
-        raise ValueError("Fallback does not identify the pinned ImageNet-1K artifact")
     value = initialization_seed(model_id, strategy, trial)
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(value)
         model = build_model(len(known), drop_path_rate=drop_path_rate,
                             gradient_checkpointing=gradient_checkpointing, model_id=model_id)
-    if strategy == FALLBACK:
-        load_pretrained_backbone(model, artifact, artifact_sha256)
     return model, value
 
 
@@ -129,7 +98,7 @@ def restore_initial(model, path, sha256, known, trial, strategy, *, verify_scrat
     expected = {"model": model_id, "strategy": strategy, "known": list(known), "trial": trial,
                 "timm": timm.__version__, "torch": str(torch.__version__),
                 "seed": initialization_seed(model_id, strategy, trial),
-                "pretrained_sha256": FALLBACK_SHA256 if strategy == FALLBACK else None}
+                "pretrained_sha256": None}
     if any(state["provenance"][k] != v for k, v in expected.items()):
         raise ValueError("Initial state provenance differs from this paired trial")
     model.load_state_dict(state["model"], strict=True)

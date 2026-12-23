@@ -21,7 +21,7 @@ from standard_vit.production import add_training_evidence, authorize_training, b
 from standard_vit.repro import digest, exclusive_writer, json_digest, repeat_policy, write_json
 from standard_vit.semantic import diagnostic_report
 
-from .config import CACHE_ROOT, DEFAULT, PROFILES, REFERENCE, load_config
+from .config import ALL_CANONICAL_PROFILES, CACHE_ROOT, DEFAULT, PENDING_ADAPTER_PROFILES, PROFILES, REFERENCE, load_config
 from .evaluate import CENTROID_SCORE, LOGIT_SCORES, SCORES, concept_scores, evaluate, export_features
 from .pretrained import Pretrained, WEIGHTS_SHA256, prompt_rows, text_cache
 from .trainer import fit, restore_best
@@ -45,7 +45,7 @@ def parse_args(argv):
             command.add_argument("--class-split", type=Path, required=True)
             command.add_argument("--class-mapping", type=Path, required=True)
             continue
-        command.add_argument("--profile", choices=tuple(PROFILES) if name == "train" else (*PROFILES, REFERENCE),
+        command.add_argument("--profile", choices=tuple(ALL_CANONICAL_PROFILES) if name == "train" else (*ALL_CANONICAL_PROFILES, REFERENCE),
                              required=True)
         command.add_argument("--repeat", type=int, default=1)
         command.add_argument("--data", type=Path, required=True)
@@ -74,7 +74,7 @@ def parse_args(argv):
         if name == "predict":
             command.add_argument("--image", type=Path, nargs="+", required=True)
     args = parser.parse_args(argv)
-    if getattr(args, "profile", None) in PROFILES and args.run_dir is None:
+    if getattr(args, "profile", None) in ALL_CANONICAL_PROFILES and args.run_dir is None:
         parser.error("Fine-tuned profiles require --run-dir")
     if args.action == "evaluate" and len(set(args.scores)) != len(args.scores):
         parser.error("Select each scoring method once")
@@ -131,6 +131,11 @@ def main(argv=None):
                 "seed_policy": repeat_policy(1, run_prefix="siglip2"),
                 "config_sha256": json_digest(recipe)})
         return
+    if hasattr(args, "profile") and args.profile in PENDING_ADAPTER_PROFILES:
+        raise NotImplementedError(
+            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
+            "refusing to silently substitute original/foreground or square stretching."
+        )
     if hasattr(args, "repeat") and not 1 <= args.repeat <= max_repeats:
         raise ValueError("--repeat must select a supported paired seed")
 

@@ -1,6 +1,6 @@
 # ViT-B/16 Two-Stage Supervised Contrastive Learning (SupCon)
 
-Runbook for the isolated ViT-B/16 two-stage Supervised Contrastive Learning implementation (`VIT-SUPCON-ORIGINAL` and `VIT-SUPCON-FOREGROUND`). Legacy standard cross-entropy ViT profiles (`VIT-E01` / `VIT-E02`) and Hiera (`HIERA-ORIGINAL` / `HIERA-FOREGROUND`) remain preserved and unaffected.
+Runbook for the **sole active** ViT-B/16 training pipeline: two-stage Supervised Contrastive Learning (`VIT-E1`–`VIT-E5`, migrated from `VIT-SUPCON-ORIGINAL`/`VIT-SUPCON-FOREGROUND`). Standalone cross-entropy ViT (`VIT-E01`/`VIT-E02`, `scripts/standard_vit.py`, `configs/standard_vit.json`), `VIT-F01`/`VIT-F02`, and `VIT-BENCHMARK` were removed on `2026-12-23`. `E1`/`E4` are implemented (`224×224` letterbox); `E2`/`E3`/`E5` runtime adapters remain explicitly pending before production launch.
 
 Reference: Khosla et al., *Supervised Contrastive Learning*, NeurIPS 2020 — https://arxiv.org/abs/2004.11362
 
@@ -44,8 +44,11 @@ Stage 2 (Frozen-backbone linear classification — projection head removed):
 
 | Profile | Dataset | Image condition | Training strategy | Status |
 | --- | --- | --- | --- | --- |
-| `VIT-SUPCON-ORIGINAL` | `ImageNet-BBox` | `original` | `supcon_two_stage` | Implementation complete; production training pending approval |
-| `VIT-SUPCON-FOREGROUND` | `ImageNet-Instance-Foreground` | `foreground` | `supcon_two_stage` | Implementation complete; production training pending approval |
+| `VIT-E1` | `ImageNet-BBox` | `original` | `supcon_two_stage` | Implemented; pending finalized dataset & approvals |
+| `VIT-E2` | `ImageNet-BBox` | `original` (bucketed aspect-preserved) | `supcon_two_stage` | Pending `E2` runtime adapter |
+| `VIT-E3` | `ImageNet-BBox` | `tight_rect` | `supcon_two_stage` | Pending `E3` runtime adapter |
+| `VIT-E4` | `ImageNet-Instance-Foreground` | `foreground` | `supcon_two_stage` | Implemented; pending finalized dataset & approvals |
+| `VIT-E5` | `ImageNet-Instance-Foreground` | `noise` | `supcon_two_stage` | Pending `E5` runtime adapter |
 
 Configuration: [`configs/vit_supcon.json`](../../configs/vit_supcon.json) and [`configs/vit_supcon_recipe.template.json`](../../configs/vit_supcon_recipe.template.json) (intentionally contains `null` placeholders until the researcher approves final training hyperparameters).
 
@@ -68,7 +71,7 @@ $$\mathcal{L}_i = -\frac{1}{|P(i)|} \sum_{p \in P(i)} \log \frac{\exp(z_i \cdot 
 - **Class-balanced batch sampler (`src/vit_supcon/data.py`)**:
   - Initial reference: `classes_per_batch = 8`, `samples_per_class = 4` → `B = 32` source exposures → `2B = 64` contrastive views → `64 × 64` similarity matrix.
   - Prioritizes distinct `source_image_id` entries within each class before reusing multiple instances from the same source.
-  - Identical `paired_run` + `epoch` yield identical sample-ID schedules across `VIT-SUPCON-ORIGINAL` and `VIT-SUPCON-FOREGROUND`.
+  - Identical `paired_run` + `epoch` yield identical sample-ID schedules across `VIT-E1` and `VIT-E4`.
   - Records exact telemetry per epoch: distinct classes per batch, min/max/mean positives & negatives per anchor, independent source images per batch, repeated-source exposures, rare-class shortfalls, tail batches, dropped sample IDs, total exposures, and `plan_sha256`.
   - Default `rare_class_policy = "report_and_fail"` refuses silent oversampling; `"allow_partial_no_oversample"` explicitly logs shortfalls without repeating samples.
   - **Batch-size distinction**: `physical_contrastive_batch_size` (`B`) and `physical_contrastive_views` (`2B`) are always logged separately from `effective_optimizer_batch_size` (`B × accumulation`), with `accumulation_expands_similarity_matrix: false`.
@@ -102,20 +105,20 @@ $dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-rece
 & $py -B scripts/vit_supcon.py validate-data @dataArgs
 
 # 2. Initialize shared Stage 1 & Stage 2 states once per trial
-& $py -B scripts/vit_supcon.py initialize @dataArgs --profile VIT-SUPCON-ORIGINAL --trial 0 --run-root $runRoot --recipe $recipe
+& $py -B scripts/vit_supcon.py initialize @dataArgs --profile VIT-E1 --trial 0 --run-root $runRoot --recipe $recipe
 
 # 3. Check readiness (both profiles)
-& $py -B scripts/vit_supcon.py check-readiness @dataArgs --profile VIT-SUPCON-ORIGINAL --trial 0 --run-root $runRoot --recipe $recipe --resources "$study/resources.json" --approval "$study/approval.json" --approval-sha256 '<sha256>' --annotation-policy "$study/annotation-policy.md" --initial-stage1-sha256 '<s1_sha>' --initial-classifier-sha256 '<s2_sha>'
+& $py -B scripts/vit_supcon.py check-readiness @dataArgs --profile VIT-E1 --trial 0 --run-root $runRoot --recipe $recipe --resources "$study/resources.json" --approval "$study/approval.json" --approval-sha256 '<sha256>' --annotation-policy "$study/annotation-policy.md" --initial-stage1-sha256 '<s1_sha>' --initial-classifier-sha256 '<s2_sha>'
 
 # 4. Stage 1 & Stage 2 (require separate researcher --authorize-training)
-& $py -B scripts/vit_supcon.py train-stage1 @dataArgs --profile VIT-SUPCON-ORIGINAL --trial 0 --run-root $runRoot --recipe $recipe --resources "$study/resources.json" --approval "$study/approval.json" --approval-sha256 '<sha256>' --annotation-policy "$study/annotation-policy.md" --initial-stage1-sha256 '<s1_sha>' --initial-classifier-sha256 '<s2_sha>' --authorize-training
+& $py -B scripts/vit_supcon.py train-stage1 @dataArgs --profile VIT-E1 --trial 0 --run-root $runRoot --recipe $recipe --resources "$study/resources.json" --approval "$study/approval.json" --approval-sha256 '<sha256>' --annotation-policy "$study/annotation-policy.md" --initial-stage1-sha256 '<s1_sha>' --initial-classifier-sha256 '<s2_sha>' --authorize-training
 & $py -B scripts/vit_supcon.py resume-stage1 ... --authorize-training
 & $py -B scripts/vit_supcon.py train-stage2 ... --authorize-training
 & $py -B scripts/vit_supcon.py resume-stage2 ... --authorize-training
 
 # 5. Export 768-D CLS features for S01–S08 / COSTARR (and optional 128-D diagnostic)
-& $py -B scripts/vit_supcon.py features @dataArgs --profile VIT-SUPCON-ORIGINAL --trial 0 --run-root $runRoot --condition original --partition known_train --classifier-parameters "$study/scoring/vit-supcon-orig/classifier.zip" --output "$study/scoring/vit-supcon-orig/original-known_train.parquet"
-& $py -B scripts/vit_supcon.py projection-features @dataArgs --profile VIT-SUPCON-ORIGINAL --trial 0 --run-root $runRoot --condition original --partition known_test --output "$study/scoring/vit-supcon-orig/proj128-original-known_test.pt"
+& $py -B scripts/vit_supcon.py features @dataArgs --profile VIT-E1 --trial 0 --run-root $runRoot --condition original --partition known_train --classifier-parameters "$study/scoring/vit-supcon-orig/classifier.zip" --output "$study/scoring/vit-supcon-orig/original-known_train.parquet"
+& $py -B scripts/vit_supcon.py projection-features @dataArgs --profile VIT-E1 --trial 0 --run-root $runRoot --condition original --partition known_test --output "$study/scoring/vit-supcon-orig/proj128-original-known_test.pt"
 
 # 6. Four-cell cross-evaluation & summary
 & $py -B scripts/vit_supcon.py cross-evaluate @dataArgs --trial 0 --run-root $runRoot --output $results --semantic --projection pca

@@ -10,7 +10,9 @@ from standard_vit.repro import validate_repeat_policy_fields
 DEFAULT = Path(__file__).resolve().parents[2] / "configs" / "siglip2.json"
 OPTIONAL_SECTIONS = frozenset({"max_supported_repeats", "reserved_additional_repeat_seeds"})
 CACHE_ROOT = DEFAULT.parents[1] / ".cache" / "siglip2"
-PROFILES = {"SIGLIP2-E01": "original", "SIGLIP2-E02": "foreground"}
+PROFILES = {"SIGLIP2-E1": "original", "SIGLIP2-E4": "foreground"}
+ALL_CANONICAL_PROFILES = {f"SIGLIP2-E{n}": f"E{n}" for n in range(1, 6)}
+PENDING_ADAPTER_PROFILES = frozenset({"SIGLIP2-E2", "SIGLIP2-E3", "SIGLIP2-E5"})
 REFERENCE = "SIGLIP2-PRETRAINED"
 
 

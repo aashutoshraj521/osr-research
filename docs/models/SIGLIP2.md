@@ -2,7 +2,7 @@
 
 Production training requires the canonical receipt and the researcher’s stage-specific approval digest. Add `production_config` to the paired study JSON and set each named evidence array from the shared contract before using the training commands. [Production training evidence](../PRODUCTION_APPROVAL.md)
 
-`SIGLIP2-E01` fine-tunes on original photographs. `SIGLIP2-E02` uses their matched foreground instances. `SIGLIP2-PRETRAINED` evaluates the original Google checkpoint with the same known prompts. See the [implementation record](../IMPLEMENTATION_RECORD.md#13--siglip-2-base16-recognition) for the pinned weights, parameter counts, preprocessing and loss.
+Canonical profiles are `SIGLIP2-E1` through `SIGLIP2-E5` (migrated from `SIGLIP2-E01`/`SIGLIP2-E02`). `SIGLIP2-PRETRAINED` is strictly **inference-only** (not a training experiment). `E1`/`E4` are implemented (`224×224` bilinear black letterbox); `E2`/`E3`/`E5` runtime adapters remain explicitly pending. See the [implementation record](../IMPLEMENTATION_RECORD.md#13--siglip-2-base16-recognition) for pinned weights, parameter counts, preprocessing, and sigmoid loss.
 
 ## Prepare the runtime and cache
 
@@ -34,11 +34,11 @@ After production data and the paired recipe are approved, use the following comm
 
 ```powershell
 $studyArgs = @('--config', $config, '--data', $study, '--cache-dir', $cache, '--device', 'cuda:0')
-& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 @stageEvidence --authorize-training
-& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E02 --repeat 1 @stageEvidence --authorize-training
+& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 @stageEvidence --authorize-training
+& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E4 --repeat 1 @stageEvidence --authorize-training
 
 # Resume the interrupted original profile from its most recent complete epoch.
-& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 @stageEvidence --authorize-training --resume
+& $python -B $runner train @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 @stageEvidence --authorize-training --resume
 ```
 
 Set `--device cpu` for lightweight checks. For other approved repeats, pass the same `--repeat` to both profiles. Resume uses the same runtime, implementation, recipe, cohort and cache and can replay an unfinished epoch.
@@ -49,7 +49,7 @@ Use a common `--condition original` when comparing all three checkpoints on orig
 
 ```powershell
 foreach ($condition in @('original', 'foreground')) {
-    foreach ($profile in @('SIGLIP2-PRETRAINED', 'SIGLIP2-E01', 'SIGLIP2-E02')) {
+    foreach ($profile in @('SIGLIP2-PRETRAINED', 'SIGLIP2-E1', 'SIGLIP2-E4')) {
         $stem = Join-Path $results "$profile-$condition"
         & $python -B $runner evaluate @studyArgs --run-dir $runs --repeat 1 --profile $profile `
             --condition $condition --output "$stem.json" --artifacts "$stem.parquet"
@@ -57,14 +57,14 @@ foreach ($condition in @('original', 'foreground')) {
     }
 }
 
-& $python -B $runner evaluate @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 `
+& $python -B $runner evaluate @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 `
     --condition original --scores mls msp energy max_image_text_cosine max_sigmoid mcm visual_centroid_cosine `
     --retrieval --output "$results/original-extra.json" --artifacts "$results/original-extra.parquet"
 
-& $python -B $runner features @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 `
+& $python -B $runner features @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 `
     --condition original --partition known_train --representation pooled --output "$results/known-train.parquet"
 
-& $python -B $runner predict @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 `
+& $python -B $runner predict @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 `
     --image 'D:/OSR-Datasets/studies/siglip2/example.jpg' --output "$results/prediction.json"
 ```
 
@@ -78,7 +78,7 @@ The background diagnostic consumes the existing native-mask probe format. Supply
 
 ```powershell
 $probes = 'D:/OSR-Datasets/studies/siglip2/probes.json'
-& $python -B $runner diagnostics @studyArgs --run-dir $runs --profile SIGLIP2-E01 --repeat 1 `
+& $python -B $runner diagnostics @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 `
     --probes $probes --output "$results/background-probes.json"
 ```
 

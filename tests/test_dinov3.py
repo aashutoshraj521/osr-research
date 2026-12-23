@@ -124,8 +124,9 @@ class DinoTests(unittest.TestCase):
         torch.set_num_threads(cls.original_threads)
 
     def test_variants_and_rotary_grid(self):
-        for name, dim, heads, count in (("dinov3_vitb16", 768, 12, 85666560),
-                                         ("dinov3_vits16", 384, 6, 21599616)):
+        with self.assertRaisesRegex(ValueError, "Unknown DINOv3 model"):
+            build_dinov3("dinov3_vits16")
+        for name, dim, heads, count in (("dinov3_vitb16", 768, 12, 85666560),):
             with self.subTest(model=name), torch.no_grad():
                 model = build_dinov3(name).eval()
                 self.assertEqual(len(model.blocks), 12)
@@ -251,7 +252,7 @@ class DinoTests(unittest.TestCase):
             samples, classes, manifest, identity, _ = read_study(fixture(study))
             cfg = small_config()
             device = torch.device("cpu")
-            base = base_identity(cfg, identity, "DINOv3-E1", "original")
+            base = base_identity(cfg, identity, "DINOV3-E1", "original")
             forms = MultiCrop(cfg["crops"])
             train = SSLDataset(samples, "original", forms, run_seed=cfg["seed"])
             masks = diagnostic_masks(manifest, train.rows, 1)
@@ -283,7 +284,7 @@ class DinoTests(unittest.TestCase):
             corrupted.write_bytes(b"corrupt checkpoint")
             with self.assertRaisesRegex(ValueError, "integrity check"):
                 read_checkpoint(corrupted, base)
-            second = base_identity(cfg, identity, "DINOv3-E2", "foreground")
+            second = base_identity(cfg, identity, "DINOV3-E4", "foreground")
             with self.assertRaisesRegex(ValueError, "different condition"):
                 fit_ssl(foreground, clean, second, device, resume=True)
             fit_ssl(foreground, root / "foreground", second, device, report=lambda _: None)

@@ -1,4 +1,4 @@
-"""Run the two ConvNeXt V2-Base profiles through shared OSR data and metrics."""
+"""Run the finalized ConvNeXt V2-Base FG-FCMAE pipeline through shared OSR data and metrics."""
 
 import argparse
 from contextlib import ExitStack
@@ -16,7 +16,7 @@ from standard_vit.production import add_training_evidence, authorize_training, b
 from standard_vit.repro import digest, exclusive_writer, json_digest, write_json
 from standard_vit.semantic import add_probe_arguments, study_diagnostics
 
-from .config import DEFAULT, PROFILES, load_config, loss_settings, require_budget
+from .config import ALL_CANONICAL_PROFILES, DEFAULT, PENDING_ADAPTER_PROFILES, PROFILES, load_config, loss_settings, require_budget
 from .data import BucketDataset, PackedMaskIndex
 from .diagnostics import reconstruct
 from .evaluate import evaluate, extract_features, load_model
@@ -80,7 +80,7 @@ def main(argv=None):
     validate.add_argument("--config", type=Path, default=DEFAULT)
     for name in ("pretrain", "finetune", "evaluate", "features", "reconstruct"):
         cmd = sub.add_parser(name)
-        cmd.add_argument("--profile", choices=PROFILES, required=True)
+        cmd.add_argument("--profile", choices=tuple(ALL_CANONICAL_PROFILES), required=True)
         cmd.add_argument("--data", type=Path, required=True)
         cmd.add_argument("--run-dir", type=Path, required=True)
         cmd.add_argument("--config", type=Path, default=DEFAULT)
@@ -92,8 +92,6 @@ def main(argv=None):
         else:
             cmd.add_argument("--output", type=Path, required=True)
             cmd.add_argument("--condition", choices=tuple(PROFILES.values()))
-        if name in ("finetune", "evaluate", "features"):
-            cmd.add_argument("--supervised-only", action="store_true")
         if name == "evaluate":
             cmd.add_argument("--artifacts", type=Path, required=True)
             cmd.add_argument("--test-images", type=Path)
@@ -118,9 +116,11 @@ def main(argv=None):
         require_budget(config, action)
     elif config["runtime"]["micro_batch_size"] is None:
         parser.error("Set a micro_batch_size in the resolved recipe")
-    scratch = getattr(args, "supervised_only", False)
-    if action == "features" and args.stage == "pretrain" and scratch:
-        parser.error("--supervised-only applies to the fine-tuned classifier")
+    if args.profile in PENDING_ADAPTER_PROFILES:
+        parser.error(
+            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
+            "refusing to silently substitute original/foreground or square stretching."
+        )
     if action == "reconstruct" and (args.grids < 0 or (args.grids and args.grid_dir is None)):
         parser.error("--grids needs a nonnegative count and --grid-dir when positive")
     outputs = []
@@ -136,8 +136,8 @@ def main(argv=None):
             parser.error("Use a new grid directory")
     verified = approval = None
     if action in TRAINING:
-        stage = "supervised-only" if scratch else action
-        initialization = "scratch" if action == "pretrain" or scratch else "completed_fcmae"
+        stage = action
+        initialization = "scratch" if action == "pretrain" else "completed_fcmae"
         cohort, receipt, approval = authorize_training(args, config, config["model"], stage, initialization)
         verified = (cohort, receipt)
     device = select_device(args.device)
@@ -169,14 +169,13 @@ def main(argv=None):
             validation = BucketDataset(samples, {"known_validation"}, data["selection_condition"], settings,
                                        masks=masks, require_masks=require_masks)
             report({**base, "exposure": exposure, "training": train.summary(), "validation": validation.summary()})
-            fit(train, validation, root, base, action, device, resume=args.resume, scratch=scratch, report=report)
+            fit(train, validation, root, base, action, device, resume=args.resume, report=report)
             return
         stage = args.stage if action == "features" else ("finetune" if action == "evaluate" else "pretrain")
-        model, checkpoint = load_model(root, base, stage, device, scratch=scratch)
+        model, checkpoint = load_model(root, base, stage, device)
         chosen = args.condition or condition
         provenance = {**base, "checkpoint_sha256": checkpoint["sha256"],
-                      "stage": "supervised-only" if scratch else stage,
-                      "evaluation_condition": chosen, "supervised_only": scratch}
+                      "stage": stage, "evaluation_condition": chosen}
         provenance["feature_contract"] = feature_contract(
             {**provenance, "seed_run": f"convnextv2:{provenance['stage']}"}, model_id=config["model"], logits=stage == "finetune",
             normalization=("spatial_mean_then_affine_layer_norm" if stage == "finetune"

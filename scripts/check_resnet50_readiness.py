@@ -113,7 +113,7 @@ def _check_approvals(
             "Training authorization",
             "BLOCKED",
             "launch_authorization",
-            "Missing stage-specific approval map for all five RESNET-E1-v2..RESNET-E5-v2 profiles",
+            "Missing stage-specific approval map for all five RESNET-E1..RESNET-E5 profiles",
             {"required_stages": [f"train:{p}" for p in profiles]},
         )
     if commit is None or cohort_identity is None or receipt_path is None or not receipt_path.is_file():

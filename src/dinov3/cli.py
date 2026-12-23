@@ -9,7 +9,7 @@ from standard_vit.production import add_training_evidence, authorize_training, b
 from standard_vit.repro import exclusive_writer, json_digest, write_json
 from standard_vit.semantic import add_probe_arguments
 
-from .config import CONDITIONS, DEFAULT, load_config
+from .config import ALL_CANONICAL_PROFILES, CONDITIONS, DEFAULT, PENDING_ADAPTER_PROFILES, load_config
 from .data import MultiCrop, SSLDataset, diagnostic_masks, read_study
 from .linear import evaluate, export_features, fit_linear
 from .trainer import base_identity, fit_ssl, select_device
@@ -28,7 +28,7 @@ def main(argv=None):
     validate.add_argument("--config", type=Path, default=DEFAULT)
     for name in ("ssl", "gram", "linear", "evaluate", "features"):
         command = sub.add_parser(name)
-        command.add_argument("--profile", choices=CONDITIONS, required=True)
+        command.add_argument("--profile", choices=tuple(ALL_CANONICAL_PROFILES), required=True)
         command.add_argument("--data", type=Path, required=True)
         command.add_argument("--run-dir", type=Path, required=True)
         command.add_argument("--config", type=Path, default=DEFAULT)
@@ -72,6 +72,11 @@ def main(argv=None):
             stage = f"linear:{args.source_stage}"
         cohort, receipt, approval = authorize_training(args, config, config["model"]["model_id"], stage, initialization)
         verified = (cohort, receipt)
+    if args.profile in PENDING_ADAPTER_PROFILES:
+        raise NotImplementedError(
+            f"{args.profile} runtime E1-E5 preprocessing adapter is pending implementation; "
+            "refusing to silently substitute original/foreground or square stretching."
+        )
     device = select_device(args.device)
     condition = CONDITIONS[args.profile]
     with exclusive_writer(args.run_dir / "writer.lock"):

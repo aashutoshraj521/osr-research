@@ -187,7 +187,7 @@ def build_class_balanced_batches(
       instances from the same source photograph.
     - Never silently oversamples rare classes or discards difficult samples.
     - Identical inputs + paired_run + epoch produce identical sample-index schedules across
-      VIT-SUPCON-ORIGINAL and VIT-SUPCON-FOREGROUND.
+      VIT-E1 (original) and VIT-E4 (foreground) paired runs.
     """
     if type(classes_per_batch) is not int or classes_per_batch < 2:
         raise ValueError("classes_per_batch must be an integer >= 2")
