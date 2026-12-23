@@ -1,5 +1,21 @@
 # Project status
 
+## Production recovered from host suspension (2026-12-23)
+
+- **Last updated** 2026-12-23 04:48 UTC.
+- **Current research phase** Live recovery of production `run_prod_c992530a1e9c` following a host sleep interval, with the supervisor reporting `foreground_extraction` and its replacement builder performing startup verification.
+- **Approved tasks** Preserve automatic checkpoint recovery and single-writer operation on D:, continue construction, verify the full final dataset and publish descriptive aggregates after matching receipts.
+- **Completed implementation** Confirmed the host sleep/wake interval, watchdog false stall and automatic cooperative restart. Independently checked the preserved run signature and counts, observed ongoing reads by the replacement worker, and registered BUG-019.
+- **Files created or modified** `docs/PROJECT_STATUS.md`, `docs/BUG_TRACKER.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Ordered Git/startup checks, scheduled task and process inspection, Windows System power event reads, supervisor and builder logs, progress and SQLite read-only counts, disk and stop-marker checks, watchdog code inspection, documentation diff and Git synchronization checks.
+- **Actual measured results** Windows recorded sleep at 2026-12-22 11:40:10 UTC and wake at 2026-12-23 04:45:58 UTC (17 h 05 min 48 s). Supervisor 60712 triggered a 61,571.3 s stall at 04:46:03 UTC, obtained a clean cooperative checkpoint, and launched the replacement builder 62392 (worker 51112) at 04:46:35 UTC. Independent SQLite count at 04:48:26 UTC returned the expected signature `c992530a1e9cc29bb93f2bc8fd8bdaea115dacdfad97a54d7509837250dfad9a`, 1,331,167 processed sources, 187,946 instance records across 148,515 source IDs (27.94%), and zero error rows. New builder read-transfer count advanced from 25,785,061,543 to 27,430,277,287 B during inspection, stderr remained empty and writer lock was held. D: free 742,235,971,584 B. Two historical watchdog stalls and retries, one consecutive failure from the restart, no persistent stop marker.
+- **Software verification status** Same-run checkpoint preserved and replacement startup I/O verified. Previous readiness evidence remains valid. Fresh extraction resumption and final verification are pending.
+- **Known errors and limitations** BUG-019 records the watchdog treating host suspension as elapsed stall time. The displayed 20-second ETA immediately after restart is invalid. Current recovery must revalidate its inputs and existing records before continuing extraction.
+- **Pending implementation tasks** Monitor the independent supervisor and replacement worker through input revalidation, reuse checks and renewed extraction. Preserve the existing run and publish verified aggregates after final construction and descriptive geometry receipts.
+- **Research decisions requiring approval** None for the authorized recovery and ongoing production. A future watchdog repair can be reviewed independently of the live build.
+- **Paths to supporting files** [Bug register](BUG_TRACKER.md), `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `logs/supervisor.log`, `logs/build_supervisor_20261221-152603.out.log`, `logs/build_supervisor_20261223-101635.out.log`, Windows System Power-Troubleshooter event 1, scheduler `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Prior one-quarter milestone `b4378d9c0237c327808f06f52d28524f0255f61c`; production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This documentation checkpoint is identified by its history entry.
+
 ## Production foreground extraction passed one-quarter completion (2026-12-22)
 
 - **Last updated** 2026-12-22 11:20 UTC.

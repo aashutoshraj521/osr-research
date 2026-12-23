@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-23 — Documented host sleep and automatic same-run cooperative recovery (BUG-019). The checkpoint retains 187,946 instance records (27.94%) and zero error rows. Replacement builder startup verification is active.
+
 - 2026-12-22 — Production foreground processing passed one-quarter completion (182,812 committed instance records, 27.18%, zero errors). The original supervised run continues; final dispositions and verification remain pending.
 
 - 2026-12-22 — Audited the live C0 extraction's SSD/HDD storage configuration and independent performance window. Recommended completing extraction and verification on D: before verified, resumable staging of both training datasets on C:. Recorded capacity, throughput, projected timing, the canonical path-provenance constraint (BUG-018), and the follow-on migration procedure in [SSD storage audit](storage/SSD_MIGRATION_AUDIT.md).
