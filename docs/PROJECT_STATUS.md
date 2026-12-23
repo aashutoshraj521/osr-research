@@ -1,5 +1,21 @@
 # Project status
 
+## Dataset-independent final preparation (2026-12-23)
+
+- **Last updated** 2026-12-23 07:04 UTC (last observed extraction telemetry).
+- **Current research phase** Dataset-independent preparation while production C0 + adaptive dilation extraction continues.
+- **Approved tasks** Generate the single 700/100/200 partition candidate, connect common diagnostics, prepare fully NVMe-local runtime paths, and verify on CPU.
+- **Completed implementation** Strict candidate validation, deterministic manifest and roster, cohort source-policy gate, candidate identity check in study preflight, all 30 diagnostic commands with explicit deferred status and probe identity, shared native-mask interventions and separate gated oracle results, copied acquisition runtime paths preserving original provenance.
+- **Files created or modified** `docs/cand_700k_100uv_200u.{json,md}`, `src/experiments/{partition,cohort}.py`, `src/standard_vit/{study,evidence,semantic}.py`, `scripts/{run_study,evaluate_study}.py`, targeted tests and authoritative/migration/evaluation documentation.
+- **Commands executed** Mandatory startup checks, `prepare_class_partition.py generate` with canonical meta.mat and class distribution, independent repeat and hash recomputation, `prepare_class_partition.py validate --manifest docs/cand_700k_100uv_200u.json --meta-mat D:/OSR-Datasets/devkit/data/meta.mat`, targeted CPU unittest methods in `test_pretraining_integration`, `test_revision_readiness`, `test_standard_vit`, `test_experiments_e1_e5`, read-only process/disk/download telemetry.
+- **Actual measured results** 700/100/200 disjoint classes, 100/100 tiers, exact repeated manifest, class-list digest `46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`, full JSON digest `5082caa0f0d5baa1c233fecf8bc08c9365db81114dce6ab5fdf8c04c8f213065`. Seven focused tests passed in 3.992 s. Earlier runs exposed deferred-status expectation and Windows short-path fixture issues, corrected before final pass. 30 diagnostic plans and 60 primary cells. Last observed supervisor 60712/writer 62392 (child 51112) alive, writer lock held, telemetry 187,946/672,578 instances (27.9441%), D: free 742,235,426,816 B, C: free 769,383,194,624 B. All four download resources complete (train image archive 147,897,477,120 B; validation 6,744,924,160 B; train XML 20,861,852 B; devkit 2,568,145 B). No extraction process intervention or file movement.
+- **Software verification status** CPU-only targeted checks and exact candidate validation passed; no real-data inference, training, GPU benchmark, full archive rehash or actual relocation performed. Historical YAML SHA-256 `492db0ec784ed64545eab7742d40204ce74f7e0b7e00ef6b3c4f111f3920e2b7`.
+- **Known errors and limitations** BUG-018 actual migration remains pending; BUG-020 preparation defects addressed and focused verification passed. Common probes use a reference 224 square canvas; actual trained-checkpoint inference awaits completed data and training.
+- **Pending implementation tasks** Complete and verify extraction, separately authorize migration and verify all copied files and path independence, construct approved cohort, freeze bucket bank/atlas, finalize recipes and required stage approvals, then execute study.
+- **Research decisions requiring approval** Exact manifest identity sign-off (RD-016 methodology already approved), remaining post-dataset recipe, resource and stage approvals.
+- **Paths to supporting files** [Manifest](cand_700k_100uv_200u.json), [summary](cand_700k_100uv_200u.md), [migration runbook](storage/SSD_MIGRATION_AUDIT.md), [evaluation](models/OSR_SCORING.md), [RD-016](RESEARCH_DECISIONS.md#rd-016--shared-imagenet-1k-knownunknown-class-partition-and-wordnet-semantic-difficulty).
+- **Relevant Git commit identifiers** Baseline `6c43d861e09a54bc25d6320fec8a7b5af31c1143`; preparation commit recorded in Git history.
+
 ## Final pre-training integration corrections and NVMe relocation software gate on `main` (2026-12-23)
 
 - **Last updated** 2026-12-23 06:47 UTC.

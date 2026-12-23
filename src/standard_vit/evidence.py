@@ -29,8 +29,9 @@ def git_commit(*, require_clean=False):
     return git("rev-parse", "HEAD")
 
 
-def acquisition_evidence(config, inventory):
+def acquisition_evidence(config, inventory, *, original_config=None):
     """Check recorded completion and resolve the canonical inputs without scanning archive bytes."""
+    original_config = original_config or config
     manifest_path = Path(config["download_root"]) / "download_manifest.json"
     manifest = read_json(manifest_path)
     if not isinstance(manifest, dict) or not isinstance(inventory.get("sha256"), dict):
@@ -47,7 +48,7 @@ def acquisition_evidence(config, inventory):
             item = manifest.get(name, {})
             if (not isinstance(item, dict) or item.get("status") != "complete" or item.get("expected_bytes") != size
                     or item.get("current_bytes") != size or item.get("md5") != md5
-                    or Path(item.get("final_path") or ".").resolve() != path):
+                    or Path(item.get("final_path") or ".").resolve() != Path(original_config[key]).resolve()):
                 raise ValueError(f"Acquisition manifest does not verify {name}")
         paths[key] = path
     return manifest_path, paths

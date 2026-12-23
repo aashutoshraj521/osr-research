@@ -415,6 +415,9 @@ def generate_partition_manifest(
         "unknown_test": unknown_test,
         "unknown_difficulty": difficulty,
         "semantic_difficulty_method": f"wordnet_dag_wu_palmer_quantiles_{difficulty_tiers}tier_v1",
+        "known_eval_source_policy": "split_official_val",
+        "known_val_fraction": 0.5,
+        "known_train_source": "train",
         "uses_test_performance": False,
         "architecture_independent": True,
         "preprocessing_independent": True,
@@ -479,6 +482,42 @@ def validate_partition_manifest(
         extra = all_assigned - canonical
         if extra:
             raise ValueError(f"Partition references non-canonical WNIDs: {sorted(extra)[:5]}")
+    if spec.get("partition_name") == "cand_700k_100uv_200u":
+        known = classes.partitions["known_train"]
+        unknown = classes.partitions["unknown_test"]
+        if (len(known), len(classes.partitions["unknown_validation"]), len(unknown)) != (700, 100, 200):
+            raise ValueError("Final study requires 700/100/200 classes")
+        if any(classes.partitions[role] != known for role in ("known_validation", "known_test")):
+            raise ValueError("Known roles must contain identical classes")
+        if set(classes.difficulty) != unknown or Counter(classes.difficulty.values()) != {
+            "semantically_adjacent": 100, "semantically_distant": 100
+        }:
+            raise ValueError("Final unknown classes require exactly two balanced tiers")
+        if (spec.get("master_seed") != 42 or spec.get("strategy") != "branch_balanced_random"
+                or spec.get("semantic_difficulty_method") != "wordnet_dag_wu_palmer_quantiles_2tier_v1"
+                or spec.get("uses_test_performance") is not False
+                or spec.get("known_eval_source_policy") != "split_official_val"
+                or spec.get("known_val_fraction") != 0.5 or spec.get("known_train_source") != "train"):
+            raise ValueError("Final study partition methodology differs")
+        metrics = spec.get("semantic_metrics", {})
+        if set(metrics) != unknown or any(
+            not isinstance(m.get("wu_palmer"), (int, float)) or not 0 <= m["wu_palmer"] <= 1
+            or m.get("nearest_known_wnid") not in known
+            or not isinstance(m.get("lca_depth"), int) or m["lca_depth"] < 0
+            or (m.get("shortest_path_length") is not None and
+                (not isinstance(m["shortest_path_length"], int) or m["shortest_path_length"] < 0))
+            for m in metrics.values()
+        ):
+            raise ValueError("Invalid semantic metrics")
+        if canonical_wnids is not None and all_assigned != set(canonical_wnids):
+            raise ValueError("Final study requires every canonical WNID")
+    if "class_lists_sha256" in spec or spec.get("partition_name") == "cand_700k_100uv_200u":
+        actual_digest = hashlib.sha256(json.dumps(
+            {p: spec[p] for p in (*PARTITIONS, "unknown_difficulty")},
+            sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+        if spec.get("class_lists_sha256") != actual_digest:
+            raise ValueError("Class-list SHA-256 mismatch")
     return {
         "valid": True,
         "approved": spec.get("approved") is True,

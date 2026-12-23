@@ -139,6 +139,17 @@ class PretrainingIntegrationTests(unittest.TestCase):
                 bucket_bank_path=bank,
             )
             self.assertEqual(plan["primary_combinations"], 60)
+            probes = t / "probes.json"
+            write_json(probes, {"instance_ids": ["probe"]})
+            probe_plan = build_common_evaluation_plan(repeat=1, run_dir=t / "runs", output_dir=t / "evals",
+                                                     data_path=data, receipt_path=rcpt, bucket_bank_path=bank,
+                                                     probes_path=probes)
+            self.assertEqual(len(probe_plan["diagnostics"]), 30)
+            for diag in probe_plan["diagnostics"]:
+                self.assertEqual(diag["status"], "planned")
+                self.assertIn("--probes", diag["diagnostic_command"])
+                self.assertIn("--bucket-bank", diag["diagnostic_command"])
+                self.assertTrue(diag["output_json"].endswith(".json"))
             self.assertTrue(plan["common_bucket_bank_unconditional"])
 
             # Every single primary and feature command across ALL 30 runs (E1..E5) passes --bucket-bank.
@@ -253,7 +264,7 @@ class PretrainingIntegrationTests(unittest.TestCase):
             with patch("evaluate_study._run_step", side_effect=fake_run):
                 res2 = execute_lifecycle(args, plan, full_osr=True)
             self.assertEqual(calls, [])
-            self.assertTrue(all(x["status"] in {"reused_verified", "verified"} for x in res2["executed"]))
+            self.assertTrue(all(x["status"] in {"reused_verified", "verified", "deferred_no_probes"} for x in res2["executed"]))
 
             # Tampering bytes OR removing sidecar MUST fail closed!
             target_pq = Path(plan["feature_exports"][0]["output_parquet"])
@@ -343,6 +354,45 @@ class PretrainingIntegrationTests(unittest.TestCase):
             self.assertEqual(exp_dino["stage"], "linear:gram")
             self.assertEqual(exp_dino["initialization"], "frozen_ema_teacher:gram")
 
+    def test_relocated_acquisition_paths_preserve_original_manifest_identity(self):
+        from standard_vit.study import relocated_acquisition_config
+        from standard_vit.evidence import acquisition_evidence
+        from unittest.mock import patch
+
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            old = base / "missing-source"
+            copied = base / "copied"
+            config = {"download_root": str(old / "downloads"),
+                      "verified_inventory": str(old / "inventory" / "verified.json")}
+            from standard_vit.evidence import ACQUISITION
+            for key, (name, _, _) in ACQUISITION.items():
+                config[key] = str(old / "downloads" / "completed" / name)
+            config["validation_xml"] = str(base / "absent-external" / "val.tgz")
+            runtime = relocated_acquisition_config(config, copied)
+            self.assertFalse(old.exists())
+            self.assertEqual(Path(runtime["verified_inventory"]), copied / "inventory" / "verified.json")
+            self.assertEqual(Path(runtime["validation_xml"]), copied / "external" / ACQUISITION["validation_xml"][0])
+            small = {key: (name, 3, md5) for key, (name, _, md5) in ACQUISITION.items()}
+            manifest = {}
+            inventory = {"sha256": {key: "a" * 64 for key in small}}
+            for key, (name, size, md5) in small.items():
+                file = Path(runtime[key])
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"abc")
+                manifest[name] = {"status": "complete", "expected_bytes": size, "current_bytes": size,
+                                  "md5": md5, "final_path": config[key]}
+            manifest_path = Path(runtime["download_root"]) / "download_manifest.json"
+            write_json(manifest_path, manifest)
+            with patch("standard_vit.evidence.ACQUISITION", small):
+                actual, archives = acquisition_evidence(runtime, inventory, original_config=config)
+                self.assertEqual(actual, manifest_path)
+                self.assertEqual(set(archives), set(small))
+                manifest[small["train_archive"][0]]["final_path"] = runtime["train_archive"]
+                write_json(manifest_path, manifest)
+                with self.assertRaisesRegex(ValueError, "Acquisition manifest"):
+                    acquisition_evidence(runtime, inventory, original_config=config)
+
     def test_06_nvme_relocation_contract_valid_and_tamper_rejections(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -367,6 +417,16 @@ class PretrainingIntegrationTests(unittest.TestCase):
                 deep=True,
             )
             self.assertTrue(ok["verified"])
+
+            copied_cfg = base / "copied.yaml"
+            copied_cfg.write_bytes(cfg_path.read_bytes())
+            cfg_path.unlink()
+            cfg_path = copied_cfg
+            self.assertTrue(validate_relocation_evidence(
+                reloc_path, trusted_sha256=reloc_sha, production_config_path=cfg_path,
+                production=production, bbox_root=dest / BBOX, foreground_root=dest / FG,
+                repro_manifest=repro, integrity_report_path=dest / FG / "reports" / "DATASET_INTEGRITY_REPORT.md",
+            )["verified"])
 
             # 1) Wrong trusted SHA-256 fails closed.
             with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):

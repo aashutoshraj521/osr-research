@@ -299,6 +299,14 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
         logits, feature = logits.float(), feature.float()
         return F.normalize(feature, dim=-1), int(logits.argmax(-1)), float(knownness(logits).item())
 
+    from experiments.diagnostics import PreprocessMode, apply_diagnostic_mode
+    from experiments.atlas import atlas_generator
+
+    known = sorted({sample.wnid for sample in cohort.samples if sample.partition == "known_train"})
+    noise = atlas_generator(known, (224, 224), known, expected_count=None)
+    modes = [mode for mode in PreprocessMode if mode.value.startswith("EVAL_")]
+    if spec.get("allow_oracle") is True:
+        modes.append(PreprocessMode.DIAGNOSTIC_ORACLE_KNOWN_NOISE)
     rows = []
     for instance in ids:
         rgb, mask, crop = original(instance)
@@ -306,8 +314,30 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
         target = samples[instance]
         views = {"background": composite(np.zeros_like(rgb), mask, rgb),
                  "foreground": composite(rgb, mask, np.zeros_like(rgb)), "natural_crop": crop}
+        # Render the common diagnostic canvas first so class-noise pixels retain
+        # the approved centered atlas coordinates without interpolation.
+        aligned_rgb = letterbox(rgb, (224, 224), resample=transform.resample)
+        aligned_mask = letterbox(mask.astype(np.uint8), (224, 224), resample=Image.Resampling.NEAREST).astype(bool)
+        valid = letterbox(np.ones(mask.shape, dtype=np.uint8), (224, 224), resample=Image.Resampling.NEAREST).astype(bool)
+        interventions = {}
+        for mode in modes:
+            oracle = mode == PreprocessMode.DIAGNOSTIC_ORACLE_KNOWN_NOISE
+            result = apply_diagnostic_mode(
+                mode, aligned_rgb, aligned_mask, natural_rgb=aligned_rgb, valid_content_mask=valid, instance_id=instance,
+                split_role="known_test", noise_generator=noise,
+                true_wnid=target.wnid if oracle or mode == PreprocessMode.EVAL_SWAPPED_NOISE else None,
+                allow_oracle=oracle, use_true_wnid_for_bg=oracle, primary_metric=False,
+                noise_version=noise.config.noise_version, crop_rule=noise.config.crop_rule,
+            )
+            views[mode.value] = result.image
+            interventions[mode.value] = result.metadata
+        views["EVAL_PADDING_ONLY"] = apply_diagnostic_mode(
+            PreprocessMode.EVAL_PADDING_SILHOUETTE, aligned_rgb, aligned_mask,
+            valid_content_mask=valid, silhouette_variant="canvas_padding_only",
+            instance_id=instance, split_role="known_test",
+        ).image
         row = {"instance_id": instance, "source_image_id": target.source_id, "wnid": target.wnid,
-               "label": target.label, "original_prediction": prediction, "original_mls": score}
+               "label": target.label, "source_sha256": target.source_digest, "interventions": interventions, "original_prediction": prediction, "original_mls": score}
         if instance in swaps:
             donor_id = swaps[instance]
             donor, donor_mask, _ = original(donor_id)
@@ -339,7 +369,7 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
         rows.append(row)
 
     summary = {}
-    for name in ("background", "foreground", "natural_crop", "swapped"):
+    for name in ("background", "foreground", "natural_crop", "swapped", *(m.value for m in modes), "EVAL_PADDING_ONLY"):
         entries = [(row, row["views"][name]) for row in rows if name in row["views"]]
         if not entries:
             summary[name] = {"unavailable": "No eligible configured probes"}
@@ -351,7 +381,14 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
                          "prediction_consistency": sum(p["matches_original_prediction"] for _, p in entries) / count,
                          **{f"mean_{key}": sum(p[key] for _, p in entries) / count
                             for key in ("mls_delta", "cls_cosine", "cls_l2")}}
-    return {"rows": rows, "summary": summary, "swap_seed": spec.get("swap_seed"),
+    oracle_name = PreprocessMode.DIAGNOSTIC_ORACLE_KNOWN_NOISE.value
+    oracle_report = None
+    if oracle_name in summary:
+        oracle_report = {"summary": summary.pop(oracle_name), "rows": [
+            {"instance_id": row["instance_id"], "intervention": row["interventions"].pop(oracle_name),
+             **row["views"].pop(oracle_name)} for row in rows
+        ]}
+    return {"rows": rows, "summary": summary, "oracle_diagnostic": oracle_report, "oracle_excluded_from_primary": True, "swap_seed": spec.get("swap_seed"),
             "attribution": "absolute target-logit input gradient" if attribution else None}
 
 
@@ -362,8 +399,6 @@ def add_probe_arguments(parser):
 
 def study_diagnostics(model, samples, data, recipe, device, probes, *, attribution=False):
     """Adapt a paired study to the existing square native-mask inference protocol."""
-    if recipe.get("buckets", [[224, 224]]) != [[224, 224]]:
-        raise ValueError("Controlled native-mask diagnostics require the reference 224 x 224 input")
     foreground = Path(data).parent / read_json(data)["foreground_root"]
     cohort = SimpleNamespace(samples=samples, foreground_root=foreground,
                              manifest=foreground / "annotations/metadata.parquet")

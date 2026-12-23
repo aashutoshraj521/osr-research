@@ -1,6 +1,6 @@
 # ImageNet-1K Known/Unknown Class Partition & Semantic Difficulty Recommendation
 
-- **Status**: **PROPOSED — PENDING RESEARCHER APPROVAL** (not finalized; do not treat any candidate split below as approved).
+- **Status**: **Methodology approved; exact manifest identity pending researcher sign-off.**
 - **Date**: 2026-12-23
 - **Master seed**: `42` (SHA-256 seed derivation v1 via `src/standard_vit/repro.py::seed`)
 - **Tooling**: [`src/experiments/partition.py`](../src/experiments/partition.py), [`scripts/prepare_class_partition.py`](../scripts/prepare_class_partition.py)
@@ -32,7 +32,7 @@ All candidates assign classes proportionally per WordNet branch (`branch_depth =
 
 ---
 
-## 2. Recommendation (For Researcher Review — Not Approved)
+## 2. Approved recommendation and historical rationale
 
 ### Recommended starting candidate: **`700 known / 100 proxy-unknown val / 200 unknown test`** (`branch_balanced_random`, 2-tier or 3-tier taxonomic difficulty)
 
@@ -57,7 +57,7 @@ All candidates assign classes proportionally per WordNet branch (`branch_depth =
 
 ---
 
-## 4. Open Decisions Requiring Explicit Researcher Approval
+## 4. Historical review questions (methodology now approved)
 
 1. **Class counts**: Approve `700 / 100 / 200`, or select an alternative (`800 / 0 / 200`, `600 / 100 / 300`, `500 / 100 / 400`, `800 / 50 / 150`, or custom counts).
 2. **Proxy-unknown validation (`U_val`)**: Confirm whether `unknown_validation` is enabled (recommended for adaptive vs fixed optimizer pilot and hyperparameter checks without touching `unknown_test`).
@@ -88,3 +88,7 @@ $study = 'D:/OSR-Study'
 & $py -B scripts/prepare_class_partition.py validate --manifest "$study/class-split-proposed.json" --meta-mat $meta
 & $py -B scripts/prepare_class_partition.py validate --manifest "$study/class-split-approved.json" --meta-mat $meta --require-approved
 ```
+
+## Final deterministic candidate
+
+The researcher approved 700 known, 100 proxy-unknown validation, 200 unknown test, seed 42, branch-balanced random, and two DAG-safe Wu-Palmer tiers of 100 each. Known validation and test each receive half of the official validation sources. Known training uses official training sources only. [Exact JSON manifest](cand_700k_100uv_200u.json) and [human-readable roster and superclass counts](cand_700k_100uv_200u.md). Class-list SHA-256 `46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`; full JSON SHA-256 `5082caa0f0d5baa1c233fecf8bc08c9365db81114dce6ab5fdf8c04c8f213065`. The repeated generation was identical and canonical coverage, digest, labels and scores validated. The manifest remains `approved: false` until exact identity sign-off. No model performance was consulted.

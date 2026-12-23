@@ -457,7 +457,7 @@ class PairedDataTests(unittest.TestCase):
                                    {"instance_ids": [a], "swap_donors": {a: b}}, attribution=True)
         self.assertEqual(result["rows"][0]["donor"], b)
         self.assertGreater(result["rows"][0]["foreground_gradient_mass"], 0)
-        self.assertEqual(set(result["rows"][0]["views"]), {"background", "foreground", "natural_crop", "swapped"})
+        self.assertTrue({"background", "foreground", "natural_crop", "swapped", "EVAL_INDEPENDENT_NOISE", "EVAL_SWAPPED_NOISE", "EVAL_PADDING_ONLY"} <= set(result["rows"][0]["views"]))
         self.assertEqual(result["summary"]["swapped"]["count"], 1)
         from standard_vit.semantic import background_probe, select_donors
 
@@ -495,7 +495,7 @@ class PairedDataTests(unittest.TestCase):
         rect_cohort = Cohort(self.classes, samples, {}, rect_manifest, self.foreground)
         rect_result = diagnostic_report(SmallModel(2), rect_cohort, recipe(), torch.device("cpu"),
                                           {"instance_ids": [a], "swap_donors": {a: b}}, attribution=True)
-        self.assertEqual(set(rect_result["rows"][0]["views"]), {"background", "foreground", "natural_crop", "swapped"})
+        self.assertTrue({"background", "foreground", "natural_crop", "swapped", "EVAL_UNSEEN_NOISE", "EVAL_OCCLUDED"} <= set(rect_result["rows"][0]["views"]))
 
 
 class SemanticAndCliTests(unittest.TestCase):

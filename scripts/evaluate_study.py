@@ -584,14 +584,30 @@ def build_common_evaluation_plan(
                 python_exe, "-B", str(ROOT / "scripts" / "siglip2.py"), "diagnostics",
                 "--config", cfg_arg, *cache_flags, "--profile", exp_id, "--repeat", str(repeat),
                 "--data", data_arg, "--run-dir", str(run_root / "siglip2"),
-                "--device", device, "--probes", str(probes_path),
+                "--device", device, "--bucket-bank", bank_arg, "--probes", str(probes_path),
                 "--output", str(exp_out / "diagnostics" / "probes.json"),
             ]
+        elif probes_path is not None:
+            diag_cmd, diag_output = _evaluate_command(
+                entry, python_exe=python_exe, data_arg=data_arg, receipt_arg=receipt_arg,
+                run_root=run_root, view="original", exp_out=exp_out / "diagnostics",
+                stem=exp_out / "diagnostics" / "probes", bank_arg=bank_arg,
+                cfg_arg=cfg_arg, device=device, cache_dir_arg=cache_arg,
+            )
+            diag_cmd.extend(["--probes", str(probes_path)])
+        if probes_path is not None:
+            if allow_oracle_diagnostic != (read_json(probes_path).get("allow_oracle") is True):
+                raise ValueError("Oracle diagnostic requires matching explicit flag and probe specification")
+            if arch == "siglip2":
+                diag_output = Path(diag_cmd[-1])
         diagnostics.append({
             "experiment_id": exp_id,
             "architecture": arch,
-            "diagnostic_modes": list(PRIMARY_DIAGNOSTICS),
+            "diagnostic_modes": ["EVAL_ORIGINAL", "EVAL_BLACK_BG", *PRIMARY_DIAGNOSTICS, "EVAL_PADDING_ONLY"],
+            "status": "planned" if diag_cmd else "deferred_no_probes",
+            "output_json": str(diag_output) if diag_cmd else None,
             "probes_path": str(probes_path) if probes_path else None,
+            "probes_sha256": digest(probes_path) if probes_path else None,
             "diagnostic_command": diag_cmd,
             "oracle_mode_id": ORACLE_DIAGNOSTIC_ID,
             "oracle_requires_explicit_gate": True,
@@ -717,6 +733,7 @@ def _aggregate_reports(plan: dict[str, Any], output_dir: Path, repeat: int, exec
             "calibration_reference_view": ckpt["calibration_reference_view"],
             "primary_evaluations": prim,
             "osr_detectors": dets,
+            "diagnostics": [step for step in execution_log if step["step"] == f"diag:{exp_id}"],
             "oracle_excluded_from_primary": True,
         }
         exp_report_path = Path(ckpt["experiment_report"])
@@ -857,14 +874,19 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
         # Step 9: optional approved diagnostic probes (oracle stays gated and excluded from primary).
         for diag in plan["diagnostics"]:
             if diag["diagnostic_command"] is not None:
-                out_p = Path(diag["diagnostic_command"][-1])
+                out_p = Path(diag["output_json"])
+                if digest(Path(diag["probes_path"])) != diag["probes_sha256"]:
+                    raise ValueError("Diagnostic probe specification changed after planning")
                 d_meta = {
                     "kind": "diagnostic_probes",
                     "experiment_id": diag["experiment_id"],
                     "checkpoint_sha256": ckpt_by_exp[diag["experiment_id"]]["checkpoint_sha256"],
                     "oracle_enabled": diag["oracle_enabled"],
+                    "probes_sha256": diag["probes_sha256"],
                 }
                 logs.append(_execute_verified_step(out_p, d_meta, diag["diagnostic_command"], f"diag:{diag['experiment_id']}"))
+            else:
+                logs.append({"step": f"diag:{diag['experiment_id']}", "status": diag["status"]})
 
     agg = _aggregate_reports(plan, args.output_dir, args.repeat, logs)
     return {"plan": plan, "executed": logs, "reports": agg}

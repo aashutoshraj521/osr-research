@@ -20,7 +20,7 @@ The system has a Xeon w7-2595X (26 cores, 52 logical processors), 137,060,737,02
 
 The launch capacity model estimated 71.03 GB JPEGs, 0.36 GB XML, 48.87 GB final PNGs, 0.57 GB compressed masks, 7.44 GB other QC metadata, and approximately 136 GB steady-state storage including checkpoint and filesystem allowances. Its streaming peak was 170.82 GB. Using the launch PNG estimate and the observed initial processing fraction of about 17%, current PNG payload is provisionally around 8 GB; class, image size, and mask geometry bias this estimate. The final projection is based on the earlier validation sample and is not a final measured size.
 
-Recommended destination is `C:/OSR-Training/v1.3-c0/{ImageNet-BBox,ImageNet-Instance-Foreground}`, containing both dataset trees, the compacted database and the original construction receipt. Keep study configuration/cohort files in `C:/OSR-Training/study` and future model runs in `C:/OSR-Training/runs`, partitioned by architecture, trial and condition. Keep archives, original annotations and verified source tree on D:. Both training datasets fit simultaneously: at 136 GB projected final allocation and a 20% C: reserve (204.58 GB), approximately 427.8 GB remain for training artifacts and other system growth. Even budgeting 171 GB for staging leaves approximately 392.8 GB. Recompute the capacity gate using measured final allocation and the approved checkpoint retention budget. Sequential staging is only a contingency if the final workload exceeds that envelope and must give each condition identical NVMe data access.
+Recommended destination is `C:/OSR-Training/v1.3-c0/{ImageNet-BBox,ImageNet-Instance-Foreground}`, containing both dataset trees, the compacted database and the original construction receipt. Keep study configuration/cohort files in `C:/OSR-Training/study` and future model runs in `C:/OSR-Training/runs`, partitioned by architecture, trial and condition. Preserve the original acquisition archives and copy the runtime-required archives and evidence to C: during separately authorized migration. Both training datasets fit simultaneously: at 136 GB projected final allocation and a 20% C: reserve (204.58 GB), approximately 427.8 GB remain for training artifacts and other system growth. Even budgeting 171 GB for staging leaves approximately 392.8 GB. Recompute the capacity gate using measured final allocation and the approved checkpoint retention budget. Sequential staging is only a contingency if the final workload exceeds that envelope and must give each condition identical NVMe data access.
 
 ## Relocation procedure after verified completion
 
@@ -39,7 +39,7 @@ Recommended destination is `C:/OSR-Training/v1.3-c0/{ImageNet-BBox,ImageNet-Inst
    if ($LASTEXITCODE -ge 8) { throw "Checkpoint copy failed ($LASTEXITCODE)" }
    ~~~
 
-   These commands are a planned procedure and have not run. Preserve original analysis receipts, configuration and any necessary run logs as provenance; the authoritative archived copies remain on D:. No archive duplication or source cleanup is required.
+   These commands are a planned procedure and have not run. Preserve original analysis receipts, configuration and any necessary run logs as provenance; the authoritative archived copies remain on D:. Runtime independence additionally requires the acquisition copies described below.
 3. Independently compare the complete source and destination file sets (relative path, size, SHA-256 per file), reject extras, missing paths and links, and preserve timestamps. Reuse `src/completion.py::read_construction(root, signature, deep=True)` on each root and compare its recorded artifact snapshot including both trees and compacted SQLite. Compare the construction receipt bytes directly. Record the matched run ID, signature, dataset counts, snapshot digest, source/destination roots, copy log and verification time in an external migration receipt. Reject any mismatch and resume copying only after diagnosing it.
 4. Validate that the original and foreground Parquet references are root-relative, all referenced files exist on the target, sample IDs/class mapping/splits/masks agree, and both image loaders read their matched examples. Do not rewrite existing reproducibility evidence or checkpoint signatures. Run the shared production data gate and architecture-specific read-only data validation commands after any necessary location-support change and once the approved cohort is available.
 5. On success, update the centralized external study's configured `bbox_root` and `foreground_root` to the C: paths. Verify the full training evidence contract and retain the original D: build YAML and source tree as archival evidence. Record the actual results in project status and update the implementation record only after the storage configuration and migration procedure have been successfully verified.
@@ -95,7 +95,7 @@ $migLog = 'C:/OSR-Training/migration.log'
 & $py -B scripts/verify_relocation.py publish `
     --original-root $orig --destination-root $dest `
     --production-config $prodCfg --output $relocReceipt `
-    --migration-log $migLog --deep
+    --migration-log $migLog
 
 # 2. Record the trusted SHA-256 and pass both fields together in dataset.json:
 $relocSha = (Get-FileHash $relocReceipt -Algorithm SHA256).Hash.ToLower()
@@ -104,10 +104,45 @@ Write-Output "relocation_evidence_sha256=$relocSha"
 
 # 3. Standalone deep verification against the relocated roots before activating dataset.json
 & $py -B scripts/verify_relocation.py verify `
-    --receipt $relocReceipt --expected-sha256 $relocSha `
-    --production-config $prodCfg `
-    --bbox-root "$dest/ImageNet-BBox" `
-    --foreground-root "$dest/ImageNet-Instance-Foreground" --deep
+    --relocation $relocReceipt --relocation-sha256 $relocSha `
+    --production-config $prodCfg --destination-root $dest --deep
 ~~~
 
-In `C:/OSR-Training/study/dataset.json`, keep `production_config` pointing to the unchanged original YAML (`D:/osr_c0_v13.yaml`), point `bbox_root`/`foreground_root` to `C:/OSR-Training/v1.3-c0/{ImageNet-BBox,ImageNet-Instance-Foreground}`, and add the paired fields `"relocation_evidence"` and `"relocation_evidence_sha256"`. Missing, unpaired, mismatched, altered-root, or tampered evidence fails closed.
+In `C:/OSR-Training/study/dataset.json`, point `production_config` to the byte-identical NVMe YAML copy described below, point `bbox_root`/`foreground_root` to `C:/OSR-Training/v1.3-c0/{ImageNet-BBox,ImageNet-Instance-Foreground}`, and add the paired fields `"relocation_evidence"` and `"relocation_evidence_sha256"`. Missing, unpaired, mismatched, altered-root, or tampered evidence fails closed.
+
+## Runtime independence inventory and future commands
+
+The production YAML SHA-256 observed on 2026-12-23 is `492db0ec784ed64545eab7742d40204ce74f7e0b7e00ef6b3c4f111f3920e2b7`. The existing relocation receipt still binds this SHA, original construction signature, run ID and original D: root. Publish with the original YAML to retain its historical path. The subsequent verify and training use the byte-identical C: copy.
+
+| Dependency | Future NVMe location / handling |
+|---|---|
+| Original and foreground dataset trees, compacted database, completion receipt, reports | `C:/OSR-Training/v1.3-c0`, copied and validated as described above |
+| Effective YAML | `C:/OSR-Training/study/osr_c0_v13.yaml`, byte-identical |
+| Verified inventory, class distribution, devkit | `C:/OSR-Training/acquisition/inventory` and `devkit`, original evidence bytes |
+| Training/validation image archives, train XML and devkit archive, download manifest | `C:/OSR-Training/acquisition/downloads` preserving relative paths and manifest bytes |
+| Validation XML (already on C: in sibling research directory) | `C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz` |
+| Class split/cohort, bucket bank, noise atlas, approval and recipe JSON, resource report | `C:/OSR-Training/study`, generated after gates; all runtime references on C: |
+| Model cache and trained checkpoints | explicit C: cache and `C:/OSR-Training/runs`; SigLIP 2 pinned weights/text cache must be available locally |
+| Python environment, repo, HQ-SAM weights and source repo | Existing sibling environment and repository on C:. Extraction-only weights and references are archival dependencies; no recognition runtime requires them. |
+| Historical raw image directory paths and production logs | Historical YAML fields retain original provenance; use completed dataset trees for loaders. Preserve originals. |
+
+The archives add approximately 154.67 GB to the earlier 136 GB projected dataset budget. At the observed 769.39 GB free on C:, combined projected storage is 290.67 GB, leaving 478.72 GB before reserve and training artifacts. Recalculate with actual completed bytes, 20% reserve and approved checkpoint retention before copying.
+
+After the separate migration authorization and final construction verification, publish relocation evidence as above, then execute these commands (future only):
+
+~~~powershell
+$study = 'C:/OSR-Training/study'
+$acq = 'C:/OSR-Training/acquisition'
+New-Item -ItemType Directory -Force $study, "$acq/external" | Out-Null
+Copy-Item -LiteralPath $prodCfg -Destination "$study/osr_c0_v13.yaml"
+if ((Get-FileHash $prodCfg).Hash -ne (Get-FileHash "$study/osr_c0_v13.yaml").Hash) { throw 'YAML copy mismatch' }
+foreach ($subdir in @('downloads/completed', 'inventory', 'devkit')) {
+    robocopy "D:/OSR-Datasets/$subdir" "$acq/$subdir" /E /Z /COPY:DAT /DCOPY:DAT /R:3 /W:5 /XJ /LOG+:$migLog
+    if ($LASTEXITCODE -ge 8) { throw "Acquisition copy failed: $subdir" }
+}
+Copy-Item -LiteralPath 'D:/OSR-Datasets/downloads/download_manifest.json' -Destination "$acq/downloads/download_manifest.json"
+Copy-Item -LiteralPath '../test research/data/ILSVRC2012_bbox_val_v3.tgz' -Destination "$acq/external/ILSVRC2012_bbox_val_v3.tgz"
+& $py -B scripts/verify_relocation.py verify --relocation $relocReceipt --relocation-sha256 $relocSha --production-config "$study/osr_c0_v13.yaml" --destination-root $dest --deep
+~~~
+
+Independently compare the inventory and manifest file hashes to their originals and each archive SHA-256 to the finalized inventory before activating the study. Preserve all original manifest `final_path` values. The study JSON must include `acquisition_root: "C:/OSR-Training/acquisition"`, `production_config: "C:/OSR-Training/study/osr_c0_v13.yaml"`, both relocated dataset roots, the relocation receipt path and its trusted SHA, and existing cohort/class split and selection fields. The runtime maps acquisition paths relative to the original acquisition root into the copy and maps separately sourced XML into `external/`. It validates original manifest path records against historical YAML values while checking copied files and archive digests through the existing verification lifecycle. No historical evidence is rewritten. After all copies and gates pass, verify dataset and training preflight with D: unavailable to the training process before declaring complete independence. No production file copy or movement occurred during preparation.

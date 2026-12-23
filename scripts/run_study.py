@@ -1030,6 +1030,10 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
         else:
             try:
                 split_info = validate_partition_manifest(split_path, require_approved=True)
+                candidate = read_json(ROOT / "docs" / "cand_700k_100uv_200u.json")
+                if (read_json(split_path).get("partition_name") != candidate["partition_name"]
+                        or split_info["class_lists_sha256"] != candidate["class_lists_sha256"]):
+                    raise ValueError("Class partition differs from the researcher-selected candidate awaiting identity approval")
                 split_sha = digest(split_path)
                 verified["class_split_sha256"] = split_sha
                 verified["class_split"] = split_info

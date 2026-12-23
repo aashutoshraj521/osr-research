@@ -75,6 +75,24 @@ def _validate_v13_metadata_invariants(manifest):
                     raise ValueError(f"Negative foreground_pixel_count for {iid}")
 
 
+def relocated_acquisition_config(production, acquisition_root):
+    """Resolve copies of acquisition inputs without altering signed YAML or manifests."""
+    from .evidence import ACQUISITION
+
+    original_root = Path(production["download_root"]).resolve().parent
+    target = Path(acquisition_root).resolve()
+    runtime = dict(production)
+    for key in ("download_root", "verified_inventory", *ACQUISITION):
+        original = Path(production[key]).resolve()
+        if original.is_relative_to(original_root):
+            runtime[key] = str(target / original.relative_to(original_root))
+        elif key in ACQUISITION:
+            runtime[key] = str(target / "external" / ACQUISITION[key][0])
+        else:
+            raise ValueError(f"Cannot relocate acquisition path: {key}")
+    return runtime
+
+
 def load_cohort(path, *, paired_options=False):
     path = Path(path)
     spec = read_json(path)
@@ -83,10 +101,13 @@ def load_cohort(path, *, paired_options=False):
     relocation_keys = {"relocation_evidence", "relocation_evidence_sha256"}
     if not isinstance(spec, dict):
         raise ValueError("Supply canonical roots, class split, cohort and effective production configuration")
+    acquisition_option = {"acquisition_root"} if "acquisition_root" in spec else set()
     present_reloc = set(spec) & relocation_keys
+    if acquisition_option and present_reloc != relocation_keys:
+        raise ValueError("Acquisition relocation requires verified dataset relocation evidence")
     if present_reloc and present_reloc != relocation_keys:
         raise ValueError("Relocation requires both relocation_evidence and relocation_evidence_sha256")
-    if (spec.keys() != keys | options | present_reloc
+    if (spec.keys() != keys | options | present_reloc | acquisition_option
             or any(not isinstance(value, str) or not value for value in spec.values())):
         raise ValueError("Supply canonical roots, class split, cohort and effective production configuration")
     if paired_options and (spec["sampling"] != "matched_instance_exposures"
@@ -96,13 +117,15 @@ def load_cohort(path, *, paired_options=False):
     production = yaml.safe_load(paths["production_config"].read_text(encoding="utf-8-sig"))
     if not isinstance(production, dict):
         raise ValueError("The effective production configuration must be a YAML mapping")
-    source = preflight(production)
+    runtime_config = (relocated_acquisition_config(production, path.parent / spec["acquisition_root"])
+                      if acquisition_option else production)
+    source = preflight(runtime_config)
     hashes = source["sha256"]
-    acquisition, archives = acquisition_evidence(production, source)
+    acquisition, archives = acquisition_evidence(runtime_config, source, original_config=production)
     fg = paths["foreground_root"]
     manifest = fg / "annotations/metadata.parquet"
     proof = fg / "reports/REPRODUCIBILITY_MANIFEST.json"
-    inventory = digest(production["verified_inventory"])
+    inventory = digest(runtime_config["verified_inventory"])
     verified = read_json(proof)
     report = fg / "reports/DATASET_INTEGRITY_REPORT.md"
     with report.open(encoding="utf-8") as stream:
@@ -216,6 +239,11 @@ def load_cohort(path, *, paired_options=False):
         raise ValueError("Original and foreground datasets disagree on canonical class mappings")
     if not set().union(*classes.partitions.values()) <= class_mapping.keys():
         raise ValueError("The approved split contains classes outside the ImageNet mapping")
+    split_spec = read_json(paths["class_split"])
+    if split_spec.get("partition_name") == "cand_700k_100uv_200u":
+        from experiments.partition import validate_partition_manifest
+
+        validate_partition_manifest(split_spec, require_approved=True, canonical_wnids=list(class_mapping))
     identity["dataset_class_mapping"] = json_digest(class_mapping)
     samples = paired_samples(manifest, paths["cohort"], classes, paths["bbox_root"], fg,
                              active=active)

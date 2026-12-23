@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import csv
+import json
 from pathlib import Path
 import random
 import re
@@ -180,6 +181,11 @@ def build_matched_cohort(
     foreground_root = Path(foreground_root).resolve()
     class_split_path = Path(class_split_path).resolve()
     split_validation = validate_partition_manifest(class_split_path, require_approved=require_approved_split)
+    if json.loads(class_split_path.read_text(encoding="utf-8-sig")).get("partition_name") == "cand_700k_100uv_200u":
+        if known_eval_source_policy != "split_official_val" or known_val_fraction != 0.5:
+            raise ValueError("Final study requires a 50/50 official-validation source split")
+        canonical = json.loads((bbox_root / "metadata/class_mapping.json").read_text(encoding="utf-8-sig"))
+        validate_partition_manifest(class_split_path, canonical_wnids=list(canonical), require_approved=require_approved_split)
     classes = ClassSplit.from_json(class_split_path)
     manifest_path = foreground_root / "annotations" / "metadata.parquet"
     if not manifest_path.is_file():

@@ -196,3 +196,5 @@ Attempted detached `Start-Process` launch (`PID 8580`) for `ILSVRC2012_img_train
 
 ## 2026-12-09 — Phase A preparation
 Corrected archive routing, added production preflight and reusable geometry, mask and exposure checks. Verified seven stored instances. Experimental bucket fitting and sampling remain in test-research. See [readiness](PRE_DATASET_READINESS.md).
+
+- 2026-12-23: Recorded approved RD-016 methodology and exact pending-signoff class manifest; connected common background diagnostics across all six architectures and prepared NVMe-local acquisition/YAML runtime paths with immutable provenance. Seven focused CPU tests passed.
