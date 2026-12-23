@@ -12,14 +12,15 @@ from .repro import json_digest
 ROW_FIELDS = ("instance_id", "source_image_id", "source_split", "wnid", "partition", "condition", "difficulty", "label")
 
 
-def feature_contract(metadata, *, model_id, normalization, logits=True, pretrained_reference=False):
+def feature_contract(metadata, *, model_id, normalization, logits=True, pretrained_reference=False,
+                     reference_condition=None):
     """Describe the vectors without transforming the architecture's native representation."""
     return {
         "schema": 1, "model_id": model_id, "checkpoint_sha256": metadata["checkpoint_sha256"],
         "experiment": metadata["profile"], "stage": metadata.get("stage", "classifier"),
         "seed_identity": metadata.get("seed_run") or metadata["recipe"].get("seed"),
         "training_condition": None if pretrained_reference else metadata["condition"],
-        "reference_condition": metadata["condition"], "normalization": normalization,
+        "reference_condition": reference_condition or metadata["condition"], "normalization": normalization,
         "dataset_sha256": json_digest(metadata["data"]), "recipe_sha256": metadata["config_sha256"],
         "class_to_index": metadata["class_to_index"], "raw_logits_available": logits,
     }

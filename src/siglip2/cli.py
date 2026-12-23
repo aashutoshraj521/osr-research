@@ -241,9 +241,11 @@ def main(argv=None):
                       "training_provenance": checkpoint["provenance"], "feature_dimension": model.num_features,
                       "logit_dimension": model.num_classes}
         representation = getattr(args, "representation", "pooled")
+        ref_cond = cohort.identity["selection_condition"] if pretrained or condition not in {"original", "foreground"} else condition
         provenance["feature_contract"] = feature_contract(
             provenance, model_id=recipe["model"], pretrained_reference=pretrained,
             normalization="unit_l2" if representation == "alignment" else "native_attention_pool",
+            reference_condition=ref_cond,
         )
         if args.action == "features":
             bind_export({**provenance, "feature_representation": representation}, model, args.classifier_parameters)

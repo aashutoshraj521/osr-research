@@ -150,7 +150,93 @@ def inspect_resnet50_completion(run_dir: Path, profile: str, repeat: int, config
         return {"action": "error", "status": f"inspection_failed: {exc}", "profile_dir": str(profile_dir)}
 
 
-def _inspect_registry_stage(stage_dir: Path, expected_stage: str, *, require_best: bool = False) -> dict[str, Any]:
+def _load_architecture_config(entry: dict[str, Any], config_path: Path | None = None) -> tuple[Path, dict[str, Any]]:
+    arch = entry["architecture"]
+    resolved = Path(config_path) if config_path is not None else (ROOT / entry["recipe_path"])
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Resolved recipe/config file missing for {entry['experiment_id']}: {resolved}")
+    if arch == "vit":
+        return resolved, validate_vit_supcon_recipe(resolved)
+    if arch == "hiera":
+        return resolved, validate_hiera_mae_recipe(resolved)
+    if arch == "dinov3":
+        return resolved, load_dinov3_config(resolved)
+    if arch == "convnextv2":
+        return resolved, load_convnextv2_config(resolved)
+    if arch == "siglip2":
+        return resolved, load_siglip2_config(resolved)
+    if arch == "resnet50":
+        return resolved, load_resnet50_config(resolved)
+    raise ValueError(f"Unsupported architecture {arch!r}")
+
+
+def load_registered_recipe(
+    entry: dict[str, Any],
+    run_dir: Path,
+    *,
+    explicit_config: Path | None = None,
+) -> tuple[Path, dict[str, Any], str, dict[str, Any] | None]:
+    """Load the approved recipe recorded in final-model-registry.json (never silently fall back to pilot).
+
+    If ``final-model-registry.json`` exists, its recorded ``recipe_path`` and ``recipe_sha256``
+    are authoritative; passing a mismatched ``explicit_config`` fails closed.
+    """
+    exp_dir = experiment_root_dir(entry, run_dir)
+    reg_path = exp_dir / "final-model-registry.json"
+    if reg_path.is_file():
+        reg = read_json(reg_path)
+        if (
+            reg.get("experiment_id") != entry["experiment_id"]
+            or reg.get("architecture") != entry["architecture"]
+            or reg.get("completed_verified") is not True
+        ):
+            raise ValueError(f"Invalid final-model-registry.json for {entry['experiment_id']}: {reg_path}")
+        rec_path_raw = reg.get("recipe_path") or reg.get("config_path")
+        rec_sha = reg.get("recipe_sha256") or reg.get("config_sha256")
+        if explicit_config is not None:
+            resolved, cfg = _load_architecture_config(entry, explicit_config)
+            if rec_sha and json_digest(cfg) != rec_sha:
+                raise ValueError(
+                    f"Explicit config {resolved} SHA-256 {json_digest(cfg)} disagrees with "
+                    f"registered production recipe SHA-256 {rec_sha} for {entry['experiment_id']}"
+                )
+            return resolved, cfg, json_digest(cfg), reg
+        if not rec_path_raw or not rec_sha:
+            raise ValueError(
+                f"final-model-registry.json for {entry['experiment_id']} lacks recorded recipe_path/recipe_sha256; "
+                "refusing to silently fall back to a historical pilot recipe"
+            )
+        rec_path = Path(rec_path_raw)
+        if not rec_path.is_file():
+            raise FileNotFoundError(
+                f"Registered production recipe for {entry['experiment_id']} is missing: {rec_path}"
+            )
+        resolved, cfg = _load_architecture_config(entry, rec_path)
+        actual_sha = json_digest(cfg)
+        if actual_sha != rec_sha:
+            raise ValueError(
+                f"Registered recipe digest mismatch for {entry['experiment_id']}: "
+                f"expected {rec_sha}, got {actual_sha}"
+            )
+        return resolved, cfg, actual_sha, reg
+
+    if explicit_config is not None:
+        resolved, cfg = _load_architecture_config(entry, explicit_config)
+        return resolved, cfg, json_digest(cfg), None
+    raise FileNotFoundError(
+        f"Missing final-model-registry.json for {entry['experiment_id']} at {reg_path} "
+        "and no explicit --config provided; refusing to silently substitute a pilot recipe"
+    )
+
+
+def _inspect_registry_stage(
+    stage_dir: Path,
+    expected_stage: str,
+    *,
+    require_best: bool = False,
+    expected_recipe_sha256: str | None = None,
+    parent_stage1_sha256: str | None = None,
+) -> dict[str, Any]:
     reg_path = stage_dir / "registry.json"
     prog_path = stage_dir / "progress.json"
     if not prog_path.is_file():
@@ -165,6 +251,15 @@ def _inspect_registry_stage(stage_dir: Path, expected_stage: str, *, require_bes
             reg = read_json(reg_path)
             if reg.get("stage") != expected_stage:
                 return {"action": "error", "status": "stage_mismatch", "stage_dir": str(stage_dir)}
+            run_rec = reg.get("run") or {}
+            if expected_recipe_sha256 and run_rec.get("recipe_sha256") != expected_recipe_sha256:
+                return {
+                    "action": "error",
+                    "status": "recipe_sha256_mismatch",
+                    "stage_dir": str(stage_dir),
+                    "expected": expected_recipe_sha256,
+                    "found": run_rec.get("recipe_sha256"),
+                }
             if reg.get("status") in {"completed", "experimentally_verified"}:
                 if reg.get("progress_sha256") != digest(prog_path):
                     return {"action": "error", "status": "progress_hash_mismatch", "stage_dir": str(stage_dir)}
@@ -174,12 +269,26 @@ def _inspect_registry_stage(stage_dir: Path, expected_stage: str, *, require_bes
                     "stage_dir": str(stage_dir),
                     "epoch": epoch,
                     "latest_sha256": prog["latest_sha256"],
+                    "recipe_sha256": run_rec.get("recipe_sha256"),
                 }
                 if require_best:
                     best_epoch = int(prog["best_epoch"])
                     best_path = stage_dir / f"epoch-{best_epoch:06}.pt"
                     if not best_path.is_file() or digest(best_path) != prog["best_sha256"]:
                         return {"action": "error", "status": "corrupt_best_checkpoint", "stage_dir": str(stage_dir)}
+                    if parent_stage1_sha256:
+                        import torch
+
+                        state = torch.load(best_path, map_location="cpu", weights_only=False)
+                        found_parent = (state.get("parent_stage1") or {}).get("checkpoint_sha256")
+                        if found_parent != parent_stage1_sha256:
+                            return {
+                                "action": "error",
+                                "status": "parent_stage_sha256_mismatch",
+                                "stage_dir": str(stage_dir),
+                                "expected": parent_stage1_sha256,
+                                "found": found_parent,
+                            }
                     out["best_epoch"] = best_epoch
                     out["best_sha256"] = prog["best_sha256"]
                     out["final_checkpoint"] = str(best_path)
@@ -195,7 +304,13 @@ def _inspect_registry_stage(stage_dir: Path, expected_stage: str, *, require_bes
         return {"action": "error", "status": f"inspection_failed: {exc}", "stage_dir": str(stage_dir)}
 
 
-def _inspect_dinov3_stage(stage_dir: Path, stage_id: str, config: dict[str, Any] | None) -> dict[str, Any]:
+def _inspect_dinov3_stage(
+    stage_dir: Path,
+    stage_id: str,
+    config: dict[str, Any] | None,
+    *,
+    expected_parent_sha256: str | None = None,
+) -> dict[str, Any]:
     ckpt_path = stage_dir / "latest.pt"
     if not ckpt_path.is_file():
         return {"action": "train", "status": "not_started", "stage_dir": str(stage_dir)}
@@ -205,6 +320,26 @@ def _inspect_dinov3_stage(stage_dir: Path, stage_id: str, config: dict[str, Any]
         state = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         if state.get("format") != "osr-dinov3-v1":
             return {"action": "error", "status": "incompatible_checkpoint_format", "stage_dir": str(stage_dir)}
+        identity = state.get("identity") or {}
+        if config is not None:
+            expected_cfg_sha = json_digest(config)
+            found_cfg_sha = identity.get("config_sha256") or identity.get("recipe_sha256")
+            if found_cfg_sha is not None and found_cfg_sha != expected_cfg_sha:
+                return {
+                    "action": "error",
+                    "status": "config_sha256_mismatch",
+                    "stage_dir": str(stage_dir),
+                    "expected": expected_cfg_sha,
+                    "found": found_cfg_sha,
+                }
+        if expected_parent_sha256 and identity.get("parent_sha256") != expected_parent_sha256:
+            return {
+                "action": "error",
+                "status": "parent_stage_sha256_mismatch",
+                "stage_dir": str(stage_dir),
+                "expected": expected_parent_sha256,
+                "found": identity.get("parent_sha256"),
+            }
         progress = state["progress"]
         if config is None:
             return {"action": "resume", "status": "in_progress_config_unverified", "stage_dir": str(stage_dir), "progress": progress}
@@ -222,6 +357,7 @@ def _inspect_dinov3_stage(stage_dir: Path, stage_id: str, config: dict[str, Any]
                 "stage_dir": str(stage_dir),
                 "progress": progress,
                 "latest_sha256": sha,
+                "parent_sha256": identity.get("parent_sha256"),
                 "final_checkpoint": str(ckpt_path),
             }
         return {
@@ -235,7 +371,13 @@ def _inspect_dinov3_stage(stage_dir: Path, stage_id: str, config: dict[str, Any]
         return {"action": "error", "status": f"inspection_failed: {exc}", "stage_dir": str(stage_dir)}
 
 
-def _inspect_convnextv2_stage(stage_dir: Path, stage_id: str, config: dict[str, Any] | None) -> dict[str, Any]:
+def _inspect_convnextv2_stage(
+    stage_dir: Path,
+    stage_id: str,
+    config: dict[str, Any] | None,
+    *,
+    expected_parent_sha256: str | None = None,
+) -> dict[str, Any]:
     latest_path = stage_dir / "latest.json"
     if not latest_path.is_file():
         return {"action": "train", "status": "not_started", "stage_dir": str(stage_dir)}
@@ -250,6 +392,26 @@ def _inspect_convnextv2_stage(stage_dir: Path, stage_id: str, config: dict[str, 
         state = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         if state.get("format") != "osr-convnextv2-v2":
             return {"action": "error", "status": "incompatible_checkpoint_format", "stage_dir": str(stage_dir)}
+        identity = state.get("identity") or {}
+        if config is not None:
+            expected_cfg_sha = json_digest(config)
+            found_cfg_sha = identity.get("config_sha256")
+            if found_cfg_sha is not None and found_cfg_sha != expected_cfg_sha:
+                return {
+                    "action": "error",
+                    "status": "config_sha256_mismatch",
+                    "stage_dir": str(stage_dir),
+                    "expected": expected_cfg_sha,
+                    "found": found_cfg_sha,
+                }
+        if expected_parent_sha256 and identity.get("parent_sha256") != expected_parent_sha256:
+            return {
+                "action": "error",
+                "status": "parent_stage_sha256_mismatch",
+                "stage_dir": str(stage_dir),
+                "expected": expected_parent_sha256,
+                "found": identity.get("parent_sha256"),
+            }
         key = "pretrain" if stage_id == "fcmae_pretrain" else "finetune"
         target_steps = None if config is None else config[key]["steps"]
         done_steps = int(state["progress"]["optimizer_steps"])
@@ -260,6 +422,7 @@ def _inspect_convnextv2_stage(stage_dir: Path, stage_id: str, config: dict[str, 
                 "stage_dir": str(stage_dir),
                 "optimizer_steps": done_steps,
                 "latest_sha256": rec["sha256"],
+                "parent_sha256": identity.get("parent_sha256"),
                 "final_checkpoint": str(ckpt_path),
             }
         return {
@@ -279,6 +442,15 @@ def _inspect_siglip2_stage(exp_dir: Path, config: dict[str, Any]) -> dict[str, A
         return {"action": "train", "status": "not_started", "stage_dir": str(exp_dir)}
     try:
         rec = read_json(latest_path)
+        expected_cfg_sha = json_digest(config)
+        if rec.get("config_sha256") not in (None, expected_cfg_sha):
+            return {
+                "action": "error",
+                "status": "config_sha256_mismatch",
+                "stage_dir": str(exp_dir),
+                "expected": expected_cfg_sha,
+                "found": rec.get("config_sha256"),
+            }
         ckpt_path = exp_dir / f"state-{rec['slot']}.pt"
         if not ckpt_path.is_file() or digest(ckpt_path) != rec["sha256"]:
             return {"action": "error", "status": "corrupt_checkpoint", "stage_dir": str(exp_dir)}
@@ -294,6 +466,17 @@ def _inspect_siglip2_stage(exp_dir: Path, config: dict[str, Any]) -> dict[str, A
             if not best_ptr.is_file():
                 return {"action": "error", "status": "missing_best_checkpoint", "stage_dir": str(exp_dir)}
             best_rec = read_json(best_ptr)
+            recorded_best = state.get("best_checkpoint") or {}
+            if recorded_best and recorded_best.get("sha256") != best_rec.get("sha256"):
+                return {
+                    "action": "error",
+                    "status": "best_checkpoint_provenance_mismatch",
+                    "stage_dir": str(exp_dir),
+                    "expected": recorded_best.get("sha256"),
+                    "found": best_rec.get("sha256"),
+                }
+            if best_rec.get("config_sha256") not in (None, expected_cfg_sha):
+                return {"action": "error", "status": "best_config_sha256_mismatch", "stage_dir": str(exp_dir)}
             best_path = exp_dir / "best" / f"state-{best_rec['slot']}.pt"
             if not best_path.is_file() or digest(best_path) != best_rec["sha256"]:
                 return {"action": "error", "status": "corrupt_best_checkpoint", "stage_dir": str(exp_dir)}
@@ -333,8 +516,13 @@ def inspect_experiment_completion(
                 "stages": {"train": st}, "action": st["action"], "completed_verified": st["action"] == "skip",
                 "final_checkpoint": st.get("final_checkpoint"), "best_sha256": st.get("best_sha256")}
     if arch == "vit":
-        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_supcon", require_best=False)
-        s2 = _inspect_registry_stage(exp_dir / "stage2", "stage2_linear_probe", require_best=True)
+        cfg_sha = json_digest(_load_architecture_config(entry, config_path)[1]) if (config_path and config_path.is_file()) else None
+        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_supcon", require_best=False, expected_recipe_sha256=cfg_sha)
+        s2 = _inspect_registry_stage(
+            exp_dir / "stage2", "stage2_linear_probe", require_best=True,
+            expected_recipe_sha256=cfg_sha,
+            parent_stage1_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+        )
         stages = {"supcon_stage1": s1, "linear_probe": s2}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
             "skip" if all(s["action"] == "skip" for s in stages.values()) else (
@@ -345,8 +533,13 @@ def inspect_experiment_completion(
                 "stages": stages, "action": overall, "completed_verified": overall == "skip",
                 "final_checkpoint": s2.get("final_checkpoint"), "best_sha256": s2.get("best_sha256")}
     if arch == "hiera":
-        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_mae", require_best=False)
-        s2 = _inspect_registry_stage(exp_dir / "stage2", "stage2_finetune", require_best=True)
+        cfg_sha = json_digest(_load_architecture_config(entry, config_path)[1]) if (config_path and config_path.is_file()) else None
+        s1 = _inspect_registry_stage(exp_dir / "stage1", "stage1_mae", require_best=False, expected_recipe_sha256=cfg_sha)
+        s2 = _inspect_registry_stage(
+            exp_dir / "stage2", "stage2_finetune", require_best=True,
+            expected_recipe_sha256=cfg_sha,
+            parent_stage1_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+        )
         stages = {"mae_pretrain": s1, "finetune": s2}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
             "skip" if all(s["action"] == "skip" for s in stages.values()) else (
@@ -359,8 +552,14 @@ def inspect_experiment_completion(
     if arch == "dinov3":
         cfg = load_dinov3_config(config_path or (ROOT / entry["config_path"]))
         s1 = _inspect_dinov3_stage(exp_dir / "ssl", "ssl", cfg)
-        s2 = _inspect_dinov3_stage(exp_dir / "gram", "gram", cfg)
-        s3 = _inspect_dinov3_stage(exp_dir / "linear" / "gram", "linear_probe", cfg)
+        s2 = _inspect_dinov3_stage(
+            exp_dir / "gram", "gram", cfg,
+            expected_parent_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+        )
+        s3 = _inspect_dinov3_stage(
+            exp_dir / "linear" / "gram", "linear_probe", cfg,
+            expected_parent_sha256=s2.get("latest_sha256") if s2["action"] == "skip" else None,
+        )
         stages = {"ssl": s1, "gram": s2, "linear_probe": s3}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
             "skip" if all(s["action"] == "skip" for s in stages.values()) else (
@@ -373,7 +572,10 @@ def inspect_experiment_completion(
     if arch == "convnextv2":
         cfg = load_convnextv2_config(config_path) if (config_path and config_path.is_file()) else None
         s1 = _inspect_convnextv2_stage(exp_dir / "pretrain", "fcmae_pretrain", cfg)
-        s2 = _inspect_convnextv2_stage(exp_dir / "finetune", "finetune", cfg)
+        s2 = _inspect_convnextv2_stage(
+            exp_dir / "finetune", "finetune", cfg,
+            expected_parent_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+        )
         stages = {"fcmae_pretrain": s1, "finetune": s2}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
             "skip" if all(s["action"] == "skip" for s in stages.values()) else (
@@ -686,46 +888,296 @@ def validate_all_pipelines() -> dict[str, Any]:
     }
 
 
-def preflight_selection(args, entries: list[dict[str, Any]]) -> dict[str, Any]:
+def _stage_approval_stage_name(entry: dict[str, Any], stage_id: str) -> str:
+    arch = entry["architecture"]
+    exp_id = entry["experiment_id"]
+    if arch == "resnet50":
+        return f"train:{exp_id}"
+    if arch == "dinov3" and stage_id == "linear_probe":
+        return "linear:gram"
+    if arch == "convnextv2":
+        return "pretrain" if stage_id == "fcmae_pretrain" else "finetune"
+    if arch == "siglip2":
+        return "train"
+    return stage_id
+
+
+def _expected_stage_approval(
+    entry: dict[str, Any],
+    stage_id: str,
+    *,
+    cfg: dict[str, Any],
+    commit: str,
+    cohort_identity: dict[str, Any],
+    receipt_sha: str,
+    resource_report_path: Path | None,
+    annotation_policy_path: Path | None,
+) -> dict[str, Any]:
+    arch = entry["architecture"]
+    recipe_sha = json_digest(cfg)
+    if arch in {"vit", "hiera"}:
+        from standard_vit.config import HIERA_MODEL, VIT_MODEL
+
+        expected: dict[str, Any] = {
+            "schema": 1,
+            "model": VIT_MODEL if arch == "vit" else HIERA_MODEL,
+            "training_strategy": entry["training_pipeline"],
+            "dataset": cohort_identity,
+            "dataset_receipt_sha256": receipt_sha,
+            "recipe_sha256": recipe_sha,
+            "initialization": "scratch",
+            "repository_commit": commit,
+            "resource_evidence_sha256": digest(resource_report_path) if resource_report_path else None,
+            "annotation_policy_sha256": digest(annotation_policy_path) if annotation_policy_path else None,
+            "sampling": cfg["sampler"]["mode"] if arch == "vit" else "matched_instance_exposures",
+            "input_policy": {
+                "layout": "letterbox",
+                "size": 224,
+                "resampling": cfg["resampling"],
+                "mean": cfg["mean"],
+                "std": cfg["std"],
+                **({"augmentation_policy": cfg["augmentation_policy"]} if arch == "vit" else {}),
+            },
+            "calibration_policy": {
+                "cohort": "known_validation",
+                "transfer": "training_matched",
+                "known_acceptance": cfg["known_acceptance"],
+            },
+        }
+        return expected
+
+    if arch == "dinov3":
+        initialization: Any = "scratch" if stage_id == "ssl" else (
+            "completed_ssl" if stage_id == "gram" else "frozen_ema_teacher:gram"
+        )
+    elif arch == "convnextv2":
+        initialization = "scratch" if stage_id == "fcmae_pretrain" else "completed_fcmae"
+    elif arch == "siglip2":
+        initialization = {
+            "checkpoint": entry["initialization"]["checkpoint"],
+            "revision": entry["initialization"]["revision"],
+            "weights_sha256": entry["initialization"]["weights_sha256"],
+        }
+    else:
+        initialization = "scratch"
+
+    return {
+        "schema": 1,
+        "model": entry["model_id"],
+        "stage": _stage_approval_stage_name(entry, stage_id),
+        "initialization": initialization,
+        "repository_commit": commit,
+        "recipe_sha256": recipe_sha,
+        "dataset": cohort_identity,
+        "dataset_receipt_sha256": receipt_sha,
+        "sampling": cohort_identity.get("sampling"),
+    }
+
+
+def _verify_resource_report(path: Path | None, cfg: dict[str, Any], arch: str, exp_id: str) -> str | None:
+    if path is None or not path.is_file():
+        raise ValueError(f"{exp_id}: missing --resource-report JSON")
+    data = read_json(path)
+    if not isinstance(data, dict) or data.get("approved") is not True:
+        raise ValueError(f"{exp_id}: resource report lacks approved=true")
+    if data.get("recipe_sha256") != json_digest(cfg):
+        raise ValueError(f"{exp_id}: resource report recipe_sha256 disagrees with resolved recipe")
+    if arch == "resnet50":
+        from check_resnet50_readiness import _check_hardware_budget
+
+        chk = _check_hardware_budget(path, cfg, require_adaptive_transitions=("batch_schedule" in cfg))
+        if chk["status"] != "PASS":
+            raise ValueError(f"{exp_id}: {chk['detail']}")
+    return digest(path)
+
+
+def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo: bool = False) -> dict[str, Any]:
     """Fail-closed full preflight across ALL selected experiments before launching ANY training."""
+    from experiments.adapters import load_atlas_for_bank, load_bucket_bank_dict
+    from experiments.partition import validate_partition_manifest
+    from resnet50.buckets import load_bank as load_resnet_bank, validate_bank_training_budget
+    from standard_vit.evidence import git_commit, validate_approval
+    from standard_vit.study import check_receipt, load_cohort
+
     blockers: list[str] = []
+    verified: dict[str, Any] = {"experiments": {}}
     if not args.run_dir:
         blockers.append("Missing --run-dir")
     if not (args.data and args.data.is_file()):
         blockers.append("Missing verified --data study JSON")
     if not (args.receipt and args.receipt.is_file()):
         blockers.append("Missing --receipt dataset receipt JSON")
+
+    commit: str | None = None
+    try:
+        commit = git_commit(require_clean=not allow_dirty_repo)
+        verified["repository_commit"] = commit
+    except Exception as exc:
+        blockers.append(f"Repository check failed: {exc}")
+
+    cohort = None
+    receipt_sha: str | None = None
+    split_sha: str | None = None
+    if args.data and args.data.is_file():
+        spec = read_json(args.data)
+        split_path = (
+            (args.data.parent / spec["class_split"]).resolve()
+            if isinstance(spec, dict) and isinstance(spec.get("class_split"), str)
+            else None
+        )
+        if split_path is None or not split_path.is_file():
+            blockers.append("Missing approved class partition manifest referenced by --data")
+        else:
+            try:
+                split_info = validate_partition_manifest(split_path, require_approved=True)
+                split_sha = digest(split_path)
+                verified["class_split_sha256"] = split_sha
+                verified["class_split"] = split_info
+            except Exception as exc:
+                blockers.append(f"Class partition check failed: {exc}")
+        try:
+            cohort = load_cohort(args.data, paired_options=True)
+            verified["dataset_identity_sha256"] = json_digest(cohort.identity)
+            if "relocated_dataset_root" in cohort.identity:
+                verified["relocated_dataset_root"] = cohort.identity["relocated_dataset_root"]
+                verified["relocation_evidence_sha256"] = cohort.identity["relocation_evidence_sha256"]
+        except Exception as exc:
+            blockers.append(f"Dataset/relocation gate failed: {exc}")
+        if cohort is not None and args.receipt and args.receipt.is_file():
+            try:
+                check_receipt(cohort, args.receipt)
+                receipt_sha = digest(args.receipt)
+                verified["dataset_receipt_sha256"] = receipt_sha
+            except Exception as exc:
+                blockers.append(f"Dataset receipt check failed: {exc}")
+
     approval_map: dict[str, Any] = {}
     if not (args.approval_map and args.approval_map.is_file()):
         blockers.append("Missing --approval-map JSON")
     else:
-        approval_map = read_json(args.approval_map)
+        raw_map = read_json(args.approval_map)
+        if not isinstance(raw_map, dict):
+            blockers.append("--approval-map must be a JSON object")
+        else:
+            approval_map = raw_map
 
+    bank_cache: dict[str, dict[str, Any]] = {}
     for entry in entries:
         exp_id = entry["experiment_id"]
         arch = entry["architecture"]
         cond = entry["condition"]
+        exp_info: dict[str, Any] = {"approvals": {}}
         if entry["preprocessing_status"] == "pending_adapter_implementation":
             blockers.append(f"{exp_id}: preprocessing adapter pending ({entry['preprocessing_dependency']})")
-        if cond in {"E2", "E3", "E4", "E5"} and not (args.bucket_bank and args.bucket_bank.is_file()):
-            blockers.append(f"{exp_id}: missing --bucket-bank")
-        if cond == "E5" and not (args.noise_atlas and args.noise_atlas.is_file()):
-            blockers.append(f"{exp_id}: missing --noise-atlas")
+            continue
+
+        cfg_path = getattr(args, "config", None) or (ROOT / entry["recipe_path"])
+        cfg: dict[str, Any] | None = None
+        try:
+            cfg_path, cfg = _load_architecture_config(entry, cfg_path)
+            exp_info["recipe_path"] = str(cfg_path.resolve())
+            exp_info["recipe_sha256"] = json_digest(cfg)
+            if arch == "convnextv2":
+                from convnextv2.config import require_budget
+
+                require_budget(cfg, "pretrain")
+                require_budget(cfg, "finetune")
+        except Exception as exc:
+            blockers.append(f"{exp_id}: invalid resolved recipe/config: {exc}")
+
+        if cond in {"E2", "E3", "E4", "E5"} or arch == "resnet50":
+            if not (args.bucket_bank and args.bucket_bank.is_file()):
+                blockers.append(f"{exp_id}: missing --bucket-bank")
+            else:
+                try:
+                    if arch == "resnet50" and cfg is not None and cohort is not None:
+                        bank = load_resnet_bank(args.bucket_bank, cfg["dynamic"]["bucket_bank_sha256"], cohort.identity)
+                        validate_bank_training_budget(bank, cfg)
+                    else:
+                        bank = load_bucket_bank_dict(args.bucket_bank, None, arch)
+                    bank_cache[arch] = bank
+                    exp_info["bucket_bank_sha256"] = digest(args.bucket_bank)
+                except Exception as exc:
+                    blockers.append(f"{exp_id}: bucket bank validation failed: {exc}")
+
+        if cond == "E5":
+            if not (args.noise_atlas and args.noise_atlas.is_file()):
+                blockers.append(f"{exp_id}: missing --noise-atlas")
+            elif cohort is not None and arch in bank_cache:
+                try:
+                    if arch == "resnet50" and cfg is not None:
+                        if digest(args.noise_atlas) != cfg["dynamic"]["noise_atlas_sha256"]:
+                            raise ValueError("Noise atlas SHA-256 differs from recipe dynamic.noise_atlas_sha256")
+                    load_atlas_for_bank(
+                        args.noise_atlas,
+                        args.bucket_bank,
+                        bank_cache[arch],
+                        cohort.classes.classes,
+                        cohort.manifest.parent / "class_mapping.json",
+                    )
+                    exp_info["noise_atlas_sha256"] = digest(args.noise_atlas)
+                except Exception as exc:
+                    blockers.append(f"{exp_id}: noise atlas verification failed: {exc}")
+
+        if cfg is not None and arch in {"vit", "hiera", "resnet50"}:
+            try:
+                exp_info["resource_report_sha256"] = _verify_resource_report(args.resource_report, cfg, arch, exp_id)
+            except Exception as exc:
+                blockers.append(str(exc))
+        elif cfg is not None and args.resource_report is not None:
+            try:
+                exp_info["resource_report_sha256"] = _verify_resource_report(args.resource_report, cfg, arch, exp_id)
+            except Exception as exc:
+                blockers.append(str(exc))
+
         if arch in {"vit", "hiera"}:
-            if not (args.resource_report and args.resource_report.is_file()):
-                blockers.append(f"{exp_id}: missing --resource-report")
-            if not (args.annotation_policy and args.annotation_policy.is_file()):
-                blockers.append(f"{exp_id}: missing --annotation-policy")
-        if arch == "siglip2" and not args.cache_dir:
-            pass  # defaults to .cache/siglip2
+            if not (args.annotation_policy and args.annotation_policy.is_file() and args.annotation_policy.read_text(encoding="utf-8-sig").strip()):
+                blockers.append(f"{exp_id}: missing or empty --annotation-policy")
+
+        if args.run_dir and arch in {"vit", "hiera"}:
+            trial = int(entry["repeat"]) - 1
+            pair_dir = Path(args.run_dir) / ("vit_supcon" if arch == "vit" else "hiera_mae") / "scratch" / f"trial-{trial:03}"
+            pair_json = pair_dir / "pair.json"
+            if pair_json.is_file() and cohort is not None and cfg is not None:
+                pair_data = read_json(pair_json)
+                if pair_data.get("dataset") != cohort.identity or pair_data.get("recipe_sha256") != json_digest(cfg):
+                    blockers.append(f"{exp_id}: existing paired initialization pair.json disagrees with cohort or recipe")
+                exp_info["initial_stage1_sha256"] = pair_data.get("stage1_initial_sha256")
+
         for stage_spec in entry["stages"]:
             sid = stage_spec["stage_id"]
             if sid == "cache_text":
                 continue
-            resolved, _ = _resolve_approval_entry(approval_map, args.approval_map, _approval_lookup_keys(entry, sid))
+            resolved, key = _resolve_approval_entry(approval_map, args.approval_map, _approval_lookup_keys(entry, sid))
             if resolved is None:
                 blockers.append(f"{exp_id}:{sid}: missing approval entry in --approval-map")
-    return {"passed": not blockers, "blockers": blockers, "checked_experiments": [e["experiment_id"] for e in entries]}
+                continue
+            appr_file = Path(resolved["path"])
+            if not appr_file.is_file():
+                blockers.append(f"{exp_id}:{sid}: approval file does not exist: {appr_file}")
+                continue
+            if commit is None or cohort is None or receipt_sha is None or cfg is None:
+                blockers.append(f"{exp_id}:{sid}: cannot verify approval payload without clean commit, cohort, receipt, and recipe")
+                continue
+            try:
+                expected = _expected_stage_approval(
+                    entry, sid, cfg=cfg, commit=commit, cohort_identity=cohort.identity,
+                    receipt_sha=receipt_sha, resource_report_path=args.resource_report,
+                    annotation_policy_path=args.annotation_policy,
+                )
+                validate_approval(appr_file, resolved["sha256"], expected)
+                exp_info["approvals"][sid] = {"key": key, "path": str(appr_file), "sha256": resolved["sha256"]}
+            except Exception as exc:
+                blockers.append(f"{exp_id}:{sid}: approval verification failed: {exc}")
+
+        verified["experiments"][exp_id] = exp_info
+
+    return {
+        "passed": not blockers,
+        "blockers": blockers,
+        "checked_experiments": [e["experiment_id"] for e in entries],
+        "verified": verified,
+    }
 
 
 def _run_subprocess(cmd: list[str], label: str) -> float:
@@ -737,21 +1189,53 @@ def _run_subprocess(cmd: list[str], label: str) -> float:
     return elapsed
 
 
-def _register_final_model(entry: dict[str, Any], run_dir: Path, post_check: dict[str, Any], stage_logs: list[dict[str, Any]]) -> Path:
+def _register_final_model(
+    entry: dict[str, Any],
+    run_dir: Path,
+    post_check: dict[str, Any],
+    stage_logs: list[dict[str, Any]],
+    *,
+    recipe_path: Path | None = None,
+    recipe_sha256: str | None = None,
+    preflight_info: dict[str, Any] | None = None,
+) -> Path:
     if not post_check["completed_verified"] or not post_check.get("final_checkpoint"):
         raise RuntimeError(
             f"Refusing to mark {entry['experiment_id']} complete: final checkpoint failed verification: {post_check}"
         )
     exp_dir = experiment_root_dir(entry, run_dir)
     reg_path = exp_dir / "final-model-registry.json"
+    exp_pf = (preflight_info or {}).get("verified", {}).get("experiments", {}).get(entry["experiment_id"], {})
+    global_pf = (preflight_info or {}).get("verified", {})
+    resolved_recipe = str(Path(recipe_path).resolve()) if recipe_path is not None else exp_pf.get("recipe_path")
+    resolved_sha = recipe_sha256 or exp_pf.get("recipe_sha256")
+    stage_digests = {
+        sid: s.get("best_sha256") or s.get("latest_sha256")
+        for sid, s in (post_check.get("stages") or {}).items()
+        if isinstance(s, dict) and (s.get("best_sha256") or s.get("latest_sha256"))
+    }
     write_json(reg_path, {
-        "schema": 1,
+        "schema": 2,
         "experiment_id": entry["experiment_id"],
         "architecture": entry["architecture"],
         "condition": entry["condition"],
         "repeat": entry["repeat"],
         "shared_initialization_group": entry["shared_initialization_group"],
         "derived_global_seed": entry["seed_policy"]["derived_global_seed"],
+        "recipe_path": resolved_recipe,
+        "recipe_sha256": resolved_sha,
+        "config_path": resolved_recipe,
+        "config_sha256": resolved_sha,
+        "repository_commit": global_pf.get("repository_commit"),
+        "dataset_identity_sha256": global_pf.get("dataset_identity_sha256"),
+        "dataset_receipt_sha256": global_pf.get("dataset_receipt_sha256"),
+        "class_split_sha256": global_pf.get("class_split_sha256"),
+        "relocation_evidence_sha256": global_pf.get("relocation_evidence_sha256"),
+        "bucket_bank_sha256": exp_pf.get("bucket_bank_sha256"),
+        "noise_atlas_sha256": exp_pf.get("noise_atlas_sha256"),
+        "resource_report_sha256": exp_pf.get("resource_report_sha256"),
+        "approval_sha256_by_stage": {k: v["sha256"] for k, v in exp_pf.get("approvals", {}).items()},
+        "stage_checkpoints": stage_digests,
         "final_checkpoint": post_check["final_checkpoint"],
         "final_checkpoint_sha256": post_check.get("best_sha256") or post_check.get("latest_sha256"),
         "stage_logs": stage_logs,
@@ -760,19 +1244,25 @@ def _register_final_model(entry: dict[str, Any], run_dir: Path, post_check: dict
     return reg_path
 
 
-def _execute_experiment(args, entry: dict[str, Any]) -> dict[str, Any]:
+def _execute_experiment(args, entry: dict[str, Any], *, preflight_info: dict[str, Any] | None = None) -> dict[str, Any]:
     """Unified real execution handler covering ALL 6 finalized architectures."""
     arch = entry["architecture"]
     exp_id = entry["experiment_id"]
     if arch == "resnet50":
-        return _execute_resnet50_experiment(args, entry)
+        return _execute_resnet50_experiment(args, entry, preflight_info=preflight_info)
 
-    cfg_path = args.config or (ROOT / entry["recipe_path"])
+    cfg_path, cfg = _load_architecture_config(entry, args.config or (ROOT / entry["recipe_path"]))
+    cfg_sha = json_digest(cfg)
     pre = inspect_experiment_completion(entry, args.run_dir, config_path=cfg_path)
     if pre["action"] == "error":
         raise RuntimeError(f"Integrity check failed for {exp_id}: {pre}")
     if pre["completed_verified"]:
-        return {"experiment_id": exp_id, "architecture": arch, "action": "skipped_completed_verified", "stages": []}
+        reg_path = _register_final_model(
+            entry, args.run_dir, pre, [{"stage_id": "resume_check", "action": "skipped_completed_verified"}],
+            recipe_path=cfg_path, recipe_sha256=cfg_sha, preflight_info=preflight_info,
+        )
+        return {"experiment_id": exp_id, "architecture": arch, "action": "skipped_completed_verified",
+                "final_model_registry": str(reg_path), "stages": []}
 
     stage_plan = build_experiment_stage_plan(
         entry,
@@ -819,7 +1309,10 @@ def _execute_experiment(args, entry: dict[str, Any]) -> dict[str, Any]:
         stage_logs.append({"stage_id": sid, "action": step.get("action", "run"), "elapsed_seconds": elapsed})
 
     post = inspect_experiment_completion(entry, args.run_dir, config_path=cfg_path)
-    reg_path = _register_final_model(entry, args.run_dir, post, stage_logs)
+    reg_path = _register_final_model(
+        entry, args.run_dir, post, stage_logs,
+        recipe_path=cfg_path, recipe_sha256=cfg_sha, preflight_info=preflight_info,
+    )
     return {
         "experiment_id": exp_id,
         "architecture": arch,
@@ -829,7 +1322,7 @@ def _execute_experiment(args, entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _execute_resnet50_experiment(args, entry: dict[str, Any]) -> dict[str, Any]:
+def _execute_resnet50_experiment(args, entry: dict[str, Any], *, preflight_info: dict[str, Any] | None = None) -> dict[str, Any]:
     from check_resnet50_readiness import evaluate_readiness
 
     cfg_path = args.config or ADAPTIVE_DEFAULT
@@ -847,11 +1340,19 @@ def _execute_resnet50_experiment(args, entry: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError(f"ResNet-50 readiness gate blocked {entry['experiment_id']}: {readiness['blockers']}")
     resnet_run_dir = args.run_dir / "resnet50"
     cfg = load_resnet50_config(cfg_path)
+    cfg_sha = json_digest(cfg)
     completion = inspect_resnet50_completion(resnet_run_dir, entry["experiment_id"], args.repeat, cfg)
     if completion["action"] == "error":
         raise RuntimeError(f"Run integrity check failed for {entry['experiment_id']}: {completion}")
     if completion["action"] == "skip":
-        return {"experiment_id": entry["experiment_id"], "architecture": "resnet50", "action": "skipped_completed_verified", "epoch": completion["epoch"]}
+        post = inspect_experiment_completion(entry, args.run_dir, config_path=cfg_path)
+        reg_path = _register_final_model(
+            entry, args.run_dir, post, [{"stage_id": "resume_check", "action": "skipped_completed_verified"}],
+            recipe_path=cfg_path, recipe_sha256=cfg_sha, preflight_info=preflight_info,
+        )
+        return {"experiment_id": entry["experiment_id"], "architecture": "resnet50",
+                "action": "skipped_completed_verified", "epoch": completion["epoch"],
+                "final_model_registry": str(reg_path)}
     approval_map = read_json(args.approval_map)
     appr_entry, _ = _resolve_approval_entry(approval_map, args.approval_map, _approval_lookup_keys(entry, "train"))
     if appr_entry is None:
@@ -871,7 +1372,10 @@ def _execute_resnet50_experiment(args, entry: dict[str, Any]) -> dict[str, Any]:
         cmd.append("--resume")
     elapsed = _run_subprocess(cmd, entry["experiment_id"])
     post = inspect_experiment_completion(entry, args.run_dir, config_path=cfg_path)
-    reg_path = _register_final_model(entry, args.run_dir, post, [{"stage_id": "train", "elapsed_seconds": elapsed}])
+    reg_path = _register_final_model(
+        entry, args.run_dir, post, [{"stage_id": "train", "elapsed_seconds": elapsed}],
+        recipe_path=cfg_path, recipe_sha256=cfg_sha, preflight_info=preflight_info,
+    )
     return {
         "experiment_id": entry["experiment_id"], "architecture": "resnet50",
         "action": completion["action"], "elapsed_seconds": elapsed,
@@ -966,7 +1470,7 @@ def main(argv=None) -> None:
     results = []
     with exclusive_writer(lock_path):
         for entry in plan["runs"]:
-            results.append(_execute_experiment(args, entry))
+            results.append(_execute_experiment(args, entry, preflight_info=preflight))
     report = {"plan": plan, "preflight": preflight, "execution_log": results, "completed_all": True}
     if args.output_log:
         write_json(args.output_log, report)

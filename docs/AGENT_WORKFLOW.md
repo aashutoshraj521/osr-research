@@ -36,6 +36,7 @@ Every session and task must begin by executing the **11-step mandatory startup p
 ## 3. Safe Git Synchronization
 
 - Always inspect `git status -uall`, `git branch -vv`, and `git remote -v` before creating commits or pushing.
+- **Main-only development policy (2026-12-23)**: Perform all active development directly on `main` and push verified commits directly to `origin/main`; do not create additional feature branches or extra worktrees unless explicitly authorized by the researcher.
 - Verify clean formatting with `git diff --check` (and `git diff --cached --check`) before committing.
 - Create descriptive commits scoped to verified, eligible files only.
 - **Never** force-push (`git push --force` / `--force-with-lease` over remote history) or overwrite unrelated work.

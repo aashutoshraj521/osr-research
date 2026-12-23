@@ -185,3 +185,5 @@ Future authorized additional repeats (`--repeat 2` / reserved label seed `43`, `
 ```
 
 **Explicit reference-view policy**: For all five primary profiles (including `RESNET-E5`), `known_train` feature fitting and `known_validation` threshold calibration use the study's shared label-independent `selection_condition` (`original` or `foreground`) — **never** class-conditioned `E5` training noise or true test WNIDs.
+
+For the full 6-architecture, 30-checkpoint, 60-cell automatic OSR lifecycle (unconditional common `--bucket-bank`, `.provenance.json` verified artifact reuse, `final-model-registry.json` recipe binding, and main-only development policy), use [`scripts/evaluate_study.py`](../scripts/evaluate_study.py) (`--plan` / `--execute-all`). See [`docs/models/OSR_SCORING.md`](models/OSR_SCORING.md) and [`docs/storage/SSD_MIGRATION_AUDIT.md`](storage/SSD_MIGRATION_AUDIT.md) (`scripts/verify_relocation.py`, `BUG-018`).

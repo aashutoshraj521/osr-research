@@ -80,7 +80,13 @@ def load_cohort(path, *, paired_options=False):
     spec = read_json(path)
     keys = {"bbox_root", "foreground_root", "class_split", "cohort", "production_config"}
     options = {"sampling", "selection_condition"} if paired_options else set()
-    if (not isinstance(spec, dict) or spec.keys() != keys | options
+    relocation_keys = {"relocation_evidence", "relocation_evidence_sha256"}
+    if not isinstance(spec, dict):
+        raise ValueError("Supply canonical roots, class split, cohort and effective production configuration")
+    present_reloc = set(spec) & relocation_keys
+    if present_reloc and present_reloc != relocation_keys:
+        raise ValueError("Relocation requires both relocation_evidence and relocation_evidence_sha256")
+    if (spec.keys() != keys | options | present_reloc
             or any(not isinstance(value, str) or not value for value in spec.values())):
         raise ValueError("Supply canonical roots, class split, cohort and effective production configuration")
     if paired_options and (spec["sampling"] != "matched_instance_exposures"
@@ -147,8 +153,30 @@ def load_cohort(path, *, paired_options=False):
     }
     config_hash = digest(paths["production_config"])
     root = Path(production["destination"]).resolve()
-    if (Path(verified["root"]).resolve() != root
-            or paths["bbox_root"] != root / "ImageNet-BBox" or fg != root / "ImageNet-Instance-Foreground"
+    relocation_meta = None
+    if present_reloc:
+        from experiments.relocation import validate_relocation_evidence
+
+        reloc_path = (path.parent / spec["relocation_evidence"]).resolve()
+        relocation_meta = validate_relocation_evidence(
+            reloc_path,
+            trusted_sha256=spec["relocation_evidence_sha256"],
+            production_config_path=paths["production_config"],
+            production=production,
+            bbox_root=paths["bbox_root"],
+            foreground_root=fg,
+            repro_manifest=verified,
+            integrity_report_path=report,
+            deep=False,
+        )
+        root_ok = (Path(verified["root"]).resolve() == root
+                   and paths["bbox_root"] == Path(relocation_meta["destination_root"]).resolve() / "ImageNet-BBox"
+                   and fg == Path(relocation_meta["destination_root"]).resolve() / "ImageNet-Instance-Foreground")
+    else:
+        root_ok = (Path(verified["root"]).resolve() == root
+                   and paths["bbox_root"] == root / "ImageNet-BBox"
+                   and fg == root / "ImageNet-Instance-Foreground")
+    if (not root_ok
             or verified.get("config_sha256") != config_hash
             or verified.get("schema_sha256") != expected_schema_sha256
             or not str(verified.get("run_id", "")).startswith("run_prod_")
@@ -176,6 +204,11 @@ def load_cohort(path, *, paired_options=False):
         **{key: hashes[key] for key in archives},
         **{key: spec[key] for key in options},
     }
+    if relocation_meta is not None:
+        identity["relocation_evidence_sha256"] = relocation_meta["relocation_evidence_sha256"]
+        identity["original_production_root"] = relocation_meta["original_root"]
+        identity["relocated_dataset_root"] = relocation_meta["destination_root"]
+        identity["relocation_snapshot_sha256"] = relocation_meta["snapshot_sha256"]
     classes = ClassSplit.from_json(paths["class_split"])
     class_mapping = read_json(paths["bbox_root"] / "metadata/class_mapping.json")
     foreground_mapping = read_json(fg / "annotations/class_mapping.json")

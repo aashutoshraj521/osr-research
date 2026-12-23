@@ -80,11 +80,18 @@ class Features:
                 raise ValueError("SigLIP 2 requires frozen text cache provenance")
             if contract["model_id"] == "dinov3_vitb16" and not is_sha(contract.get("teacher_sha256")):
                 raise ValueError("DINOv3 requires the checkpointed EMA teacher identity")
-            dynamic = (contract.get("model_id") == "resnet50"
-                       and re.fullmatch(r"RESNET-E[1-5]-v2", str(contract.get("training_condition")))
-                       and contract.get("experiment") == contract["training_condition"]
-                       and contract.get("reference_condition") == cohort.identity.get("selection_condition")
-                       and contract["reference_condition"] in VIEWS)
+            tc = str(contract.get("training_condition"))
+            dynamic = (
+                contract.get("reference_condition") in VIEWS
+                and contract.get("reference_condition") == cohort.identity.get("selection_condition")
+                and (
+                    (contract.get("model_id") == "resnet50"
+                     and re.fullmatch(r"RESNET-E[1-5](?:-v2)?", tc) is not None
+                     and contract.get("experiment") == tc)
+                    or (contract.get("model_id") in MODEL_FEATURES
+                        and tc in {"E1", "E2", "E3", "E4", "E5"})
+                )
+            )
             if not dynamic and contract.get("training_condition") not in VIEWS and not (
                     contract.get("model_id") == "siglip2_base_patch16_224"
                     and contract.get("training_condition") is None

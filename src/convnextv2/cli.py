@@ -207,10 +207,12 @@ def main(argv=None):
         chosen = args.condition or condition
         provenance = {**base, "checkpoint_sha256": checkpoint["sha256"],
                       "stage": stage, "evaluation_condition": chosen}
+        ref_cond = condition if condition in {"original", "foreground"} else data.get("selection_condition", chosen)
         provenance["feature_contract"] = feature_contract(
             {**provenance, "seed_run": f"convnextv2:{provenance['stage']}"}, model_id=config["model"], logits=stage == "finetune",
             normalization=("spatial_mean_then_affine_layer_norm" if stage == "finetune"
                            else "spatial_mean_then_nonaffine_layer_norm_eps_1e-6"),
+            reference_condition=ref_cond,
         )
         use_dynamic = args.bucket_bank is not None or cond_code in {"E2", "E3", "E5"}
         cal_condition = data["selection_condition"] if condition == "E5" else condition

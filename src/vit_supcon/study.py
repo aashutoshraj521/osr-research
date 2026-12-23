@@ -429,7 +429,8 @@ def _load_stage2_inference_model(args, profile: dict, cohort: Cohort):
         or state.get("encoder_tensor_sha256") != s1_state["encoder_tensor_sha256"]
     ):
         raise ValueError("Stage 2 best checkpoint disagrees with its parent Stage 1 encoder")
-    encoder = build_vit_backbone(dynamic_img_size=bool(profile["preprocessing_condition"] != "E1"))
+    allow_rect = bool(profile["preprocessing_condition"] != "E1" or getattr(args, "bucket_bank", None) is not None)
+    encoder = build_vit_backbone(dynamic_img_size=allow_rect)
     encoder.load_state_dict(s1_state["encoder"], strict=True)
     probe = build_stage2_probe(encoder, len(s2_run["class_mapping"]))
     probe.head.load_state_dict(state["head"], strict=True)
@@ -521,10 +522,12 @@ def export_osr_features(args, profile: dict, cohort: Cohort) -> dict:
         "config_sha256": run["recipe_sha256"],
         "seed_run": run["paired_run"],
     }
+    ref_cond = run["condition"] if run["condition"] in {"original", "foreground"} else cohort.identity.get("selection_condition", args.condition)
     metadata["feature_contract"] = feature_contract(
         metadata,
         model_id=VIT_MODEL,
         normalization="cls_final_layer_norm",
+        reference_condition=ref_cond,
     )
     bind_export(metadata, probe, args.classifier_parameters)
     geometry, bank, _atlas = _load_dynamic_context(args, cohort, profile["preprocessing_condition"], training=False)
@@ -567,7 +570,7 @@ def export_projection_features(args, profile: dict, cohort: Cohort) -> dict:
     model = build_stage1_model(
         projection_hidden_dim=settings["projection_hidden_dim"],
         projection_dim=settings["projection_dim"],
-        dynamic_img_size=bool(profile["preprocessing_condition"] != "E1"),
+        dynamic_img_size=bool(profile["preprocessing_condition"] != "E1" or getattr(args, "bucket_bank", None) is not None),
     )
     model.encoder.load_state_dict(s1_state["encoder"], strict=True)
     model.projection_head.load_state_dict(s1_state["projection_head"], strict=True)

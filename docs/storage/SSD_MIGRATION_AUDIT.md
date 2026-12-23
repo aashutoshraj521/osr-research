@@ -75,3 +75,39 @@ At the clean-window rate, 558,254 remaining instances require about 40.25 hours,
 Final audit check at approximately 06:58 UTC: the read-only SQLite count was 114,647 processed instances across 82,522 sources, zero error rows, signature `c992530a1e9cc29bb93f2bc8fd8bdaea115dacdfad97a54d7509837250dfad9a`. Builder stderr length was zero. Supervisor PID 60712 and writer PID 48832 remained alive and the writer lock was held. The supervisor's preceding 600-second rate was 3.3383 instances/s (approximately 46.4 hours of remaining extraction, reflecting the earlier census slowdown as well as normal variation). D: free space was 749,704,544,256 B.
 
 Transfer planning assumptions, not measurements: 136 GB at an effective 30–100 MB/s requires 0.38–1.26 h for one pass. An independent content hash read on each volume adds two passes, with per-file creation/open and metadata overhead across roughly 1.8 million files. Allocate approximately 2–6 hours for final copy and verification and update from actual elapsed bytes/files. An approximately 82 GB unfinished tree would need about 0.23–0.76 h per pass under the same assumptions; allow 1–4 h for copying and hashing, plus unmeasured safe stop/restart and relocation-support validation. Immediate migration lacks evidence of a net time benefit and exposes the checkpoint to relocation-signature mismatch and unfinished-publication risks. Finish on D:, complete normal verification, then stage the verified dataset on C:. No interruption is recommended.
+
+## Implemented relocation-evidence software contract (2026-12-23, `BUG-018`)
+
+The software gate is now implemented and CPU-verified (`src/experiments/relocation.py`, `scripts/verify_relocation.py`, `src/standard_vit/study.py::load_cohort()`, `tests/test_pretraining_integration.py`) — **no files have been moved and none of the commands below have been executed**.
+
+After production extraction completes, strengthened verification passes, and the `robocopy` copy above completes cleanly with `writer.lock` released:
+
+~~~powershell
+$py = '..\test research\.venv\Scripts\python.exe'
+$orig = 'D:/OSR-Datasets-v1.3-c0'
+$dest = 'C:/OSR-Training/v1.3-c0'
+$prodCfg = 'D:/osr_c0_v13.yaml'
+$relocReceipt = 'C:/OSR-Training/v1.3-c0/relocation_receipt.json'
+$migLog = 'C:/OSR-Training/migration.log'
+
+# 1. Read-only deep verification of original + destination copies & receipt publication
+#    (preserves original REPRODUCIBILITY_MANIFEST.json root=D:/... untouched!)
+& $py -B scripts/verify_relocation.py publish `
+    --original-root $orig --destination-root $dest `
+    --production-config $prodCfg --output $relocReceipt `
+    --migration-log $migLog --deep
+
+# 2. Record the trusted SHA-256 and pass both fields together in dataset.json:
+$relocSha = (Get-FileHash $relocReceipt -Algorithm SHA256).Hash.ToLower()
+Write-Output "relocation_evidence=$relocReceipt"
+Write-Output "relocation_evidence_sha256=$relocSha"
+
+# 3. Standalone deep verification against the relocated roots before activating dataset.json
+& $py -B scripts/verify_relocation.py verify `
+    --receipt $relocReceipt --expected-sha256 $relocSha `
+    --production-config $prodCfg `
+    --bbox-root "$dest/ImageNet-BBox" `
+    --foreground-root "$dest/ImageNet-Instance-Foreground" --deep
+~~~
+
+In `C:/OSR-Training/study/dataset.json`, keep `production_config` pointing to the unchanged original YAML (`D:/osr_c0_v13.yaml`), point `bbox_root`/`foreground_root` to `C:/OSR-Training/v1.3-c0/{ImageNet-BBox,ImageNet-Instance-Foreground}`, and add the paired fields `"relocation_evidence"` and `"relocation_evidence_sha256"`. Missing, unpaired, mismatched, altered-root, or tampered evidence fails closed.

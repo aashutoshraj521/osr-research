@@ -201,8 +201,10 @@ def export_features(samples, class_to_index, directory, base, source_stage, devi
                 "evaluation_condition": condition, "export_condition": condition, "partition": partition,
                 "feature_dimension": model.num_features, "stage": f"linear:{source_stage}",
                 "checkpoint_sha256": provenance["linear_checkpoint_sha256"]}
+    ref_cond = base["condition"] if base["condition"] in {"original", "foreground"} else base["data"].get("selection_condition", condition)
     metadata["feature_contract"] = feature_contract(metadata, model_id=settings["model"]["model_id"],
-                                                    normalization="cls_final_layer_norm")
+                                                    normalization="cls_final_layer_norm",
+                                                    reference_condition=ref_cond)
     bind_export(metadata, model, classifier_parameters)
 
     def write(stream):
