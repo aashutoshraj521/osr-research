@@ -1,5 +1,21 @@
 # Project status
 
+## Production foreground extraction passed halfway (2026-12-24)
+
+- **Last updated** 2026-12-24 02:07 UTC.
+- **Current research phase** Live `foreground_extraction` for `run_prod_c992530a1e9c`.
+- **Approved tasks** Continue supervised C0 + D_adapt production on D: through construction, strengthened full verification and descriptive geometry, then publish measured aggregate results.
+- **Completed implementation** Independently checked the halfway milestone and continuing durable instance generation under the recovered production writer.
+- **Files created or modified** `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`.
+- **Commands executed** Ordered Git/startup checks, supervisor progress and logs, scheduled task/process/lock/disk inspection, read-only SQLite signature and aggregate source/instance/error counts, documentation diff and Git synchronization checks.
+- **Actual measured results** At 02:07:05 UTC, read-only SQLite confirmed signature `c992530a1e9cc29bb93f2bc8fd8bdaea115dacdfad97a54d7509837250dfad9a`, 1,331,167 source records, 345,983 committed instance records (51.44% of 672,578 eligible boxes) across 290,174 source IDs, and zero error rows. The preceding rolling extraction rate was 3.276 instances/s (approximately 27.7 hours remaining at that rate). D: free 725,034,340,352 B, writer lock held, empty builder stderr and no additional watchdog stalls or retries.
+- **Software verification status** Intermediate committed counts independently confirmed; full production verification and descriptive geometry remain pending. Prior launch readiness evidence is retained.
+- **Known errors and limitations** Refer to [BUG_TRACKER.md](BUG_TRACKER.md) for existing supervisor telemetry and host-suspension defects. Processed-instance counts precede final acceptance and duplicate disposition. Remaining time is provisional and excludes post-build work.
+- **Pending implementation tasks** Preserve the active writer through extraction completion, final verification and descriptive geometry. Publish aggregate measurements once matching completion receipts are verified.
+- **Research decisions requiring approval** None for the authorized production continuation. Downstream experimental approval gates remain pending.
+- **Paths to supporting files** `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `logs/build_supervisor_20261223-101635.out.log`, `logs/build_supervisor_20261223-101635.err.log`, scheduler `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Prior verified recovery checkpoint `cc2a61db2aa2460dfdf43806fd1e9a1385a85e49`; production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This documentation checkpoint is identified by its history entry.
+
 ## Foreground extraction resumed after host suspension (2026-12-23)
 
 - **Last updated** 2026-12-23 15:53 UTC.
