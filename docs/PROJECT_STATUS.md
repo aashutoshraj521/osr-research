@@ -1,5 +1,21 @@
 # Project status
 
+## Production foreground extraction passed three quarters (2026-12-24)
+
+- **Last updated** 2026-12-24 14:26 UTC.
+- **Current research phase** Foreground extraction for `run_prod_c992530a1e9c`.
+- **Approved tasks** Continue supervised C0 + D_adapt construction, full dataset verification and descriptive geometry analysis. Publish the verified aggregate results.
+- **Completed implementation** Confirmed the three-quarter milestone from the production database and checked the scheduled supervisor, writer and logs.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git startup and synchronization checks, supervisor state and log reads, Windows scheduled task and process queries, disk and lock inspection, read-only SQLite aggregate queries and documentation diff checks.
+- **Actual measured results** At 14:25:58 UTC, SQLite recorded 514,927 committed instances across 439,943 source IDs, reaching 76.56% of the 672,578 expected eligible boxes. The source table held 1,331,167 records under signature `c992530a1e9cc29bb93f2bc8fd8bdaea115dacdfad97a54d7509837250dfad9a`. There were zero error rows, empty builder stderr and no further restarts. The writer held its lock and D: had 704,556,253,184 B free. The preceding ten-minute rate was 3.7621 instances/s, giving an estimated 11.6 hours of extraction remaining.
+- **Software verification status** The independent read-only snapshot confirmed the run identity and counts. Full production verification and geometry analysis are pending.
+- **Known errors and limitations** The [bug register](BUG_TRACKER.md) tracks the earlier supervisor telemetry and host suspension issues. The extraction estimate excludes finalization and post-build checks. Final dispositions await verification.
+- **Pending implementation tasks** Monitor the active writer through construction and check the matching completion, full verification and geometry receipts before publishing aggregate measurements.
+- **Research decisions requiring approval** Ongoing production is authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `supervisor_state.json`, `logs/build_supervisor_20261223-101635.out.log` and `logs/build_supervisor_20261223-101635.err.log`. Scheduled task `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Halfway checkpoint `a621f747ac0eec7d0b0db67c00ee0e3a98571e61` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Production foreground extraction passed halfway (2026-12-24)
 
 - **Last updated** 2026-12-24 02:07 UTC.

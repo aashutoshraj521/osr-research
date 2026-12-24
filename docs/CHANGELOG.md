@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-24 — Confirmed the three-quarter C0 + D_adapt extraction milestone with 514,927 committed instance records (76.56%) and zero recorded errors. Full verification and geometry analysis remain pending.
+
 - 2026-12-24 — Verified that C0 + D_adapt production extraction passed halfway (345,983 committed instance records, 51.44%, zero errors). The recovered writer remains healthy, with final verification and geometry pending.
 
 - 2026-12-23 — Verified completion of the host-suspension recovery. All 187,946 prior instance records were reused, duplicate-pair totals matched the original index, and fresh extraction advanced to 202,235 committed records (30.07%) with zero errors. BUG-019 remains open for a future watchdog repair.
