@@ -1,5 +1,21 @@
 # Project status
 
+## Production manifests written and Parquet validation active (2026-12-25)
+
+- **Last updated** 2026-12-25 19:53 UTC.
+- **Current research phase** Construction audit for `run_prod_c992530a1e9c`. The builder has written the source, box and foreground manifests and is checking the saved records against SQLite.
+- **Approved tasks** Continue supervised C0 + D_adapt construction, full verification and descriptive geometry analysis, then publish verified aggregate results.
+- **Completed implementation** Confirmed that the three Parquet files have replaced their temporary files and that their row totals agree with the eligible inventory and the earlier SQLite checkpoint.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git and workflow checks, scheduled task and process queries, supervisor and builder log reads, disk and lock checks, read-only PyArrow footer and schema inspection, documentation diff and synchronization checks.
+- **Actual measured results** At 19:53 UTC, the source manifest held 573,036 rows in 280 row groups (67,416,948 B). The bounding-box manifest held 672,578 rows in 329 groups (14,198,180 B). Foreground metadata held 672,578 rows in 329 groups (816,602,320 B) with 85 top-level Arrow fields. The supervisor reported zero SQLite errors and no new restarts. Builder stderr was empty, the writer held its lock and D: had 682,736,885,760 B free.
+- **Software verification status** Independent footer checks confirmed the expected row counts. The builder's Parquet round-trip checks, construction receipt and subsequent full verification and geometry analysis remain pending.
+- **Known errors and limitations** The progress file continues to display the extraction phase during construction auditing. Row counts describe processed records before final disposition reporting.
+- **Pending implementation tasks** Monitor the builder through Parquet validation, final reporting and construction completion. Confirm the matching verification and geometry receipts before publishing final aggregate results.
+- **Research decisions requiring approval** Current production work is authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** Under `D:/OSR-Datasets-v1.3-c0`, see `ImageNet-BBox/metadata/{source_manifest,bounding_box_manifest}.parquet`, `ImageNet-Instance-Foreground/annotations/metadata.parquet`, `build_progress.json`, `supervisor_state.json` and `logs/build_supervisor_20261223-101635.out.log`. Scheduled task `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Inference checkpoint `71a0c1f7f1f75fc9a6e39ccea0bb7ed851b78379` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Production foreground inference complete and construction audit active (2026-12-25)
 
 - **Last updated** 2026-12-25 03:32 UTC.
