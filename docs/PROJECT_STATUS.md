@@ -1,5 +1,21 @@
 # Project status
 
+## Production foreground inference complete and construction audit active (2026-12-25)
+
+- **Last updated** 2026-12-25 03:32 UTC.
+- **Current research phase** The builder completed foreground inference and duplicate review for `run_prod_c992530a1e9c` and is running its construction audit.
+- **Approved tasks** Continue C0 + D_adapt dataset construction, strengthened full verification and descriptive geometry analysis. Publish verified aggregate results.
+- **Completed implementation** Confirmed the builder's inference totals against a read-only SQLite snapshot and the eligible source and box inventory. Checked that the scheduled supervisor and writer remain active.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git startup and synchronization checks, scheduled task and process queries, supervisor state and log reads, disk and manifest inspection, read-only SQLite aggregate queries and documentation diff checks.
+- **Actual measured results** Builder stdout recorded `Inferred 484632 reused 187946` at 02:34 UTC. At 03:31:56 UTC, SQLite confirmed 672,578 committed instance records across 573,036 eligible source IDs, matching both inventory targets, and 1,331,167 total source records. The run signature was `c992530a1e9cc29bb93f2bc8fd8bdaea115dacdfad97a54d7509837250dfad9a`. SQLite contained zero error rows and builder stderr was empty. D: had 685,042,302,976 B free. The writer held its lock and the supervisor recorded no additional restarts.
+- **Software verification status** The builder reached its internal audit after committing the review transaction. Temporary manifest and metadata files are present. Construction completion, full post-build verification and geometry analysis await their receipts.
+- **Known errors and limitations** The temporary zero-count display during review cleared when SQLite became readable again (BUG-005). The processed count includes records awaiting final disposition reporting. The dashboard's extraction ETA excludes the audit and subsequent checks.
+- **Pending implementation tasks** Monitor the active audit, verify the construction receipt and the matching post-build verification and geometry receipts, then publish sanitized aggregate counts, dispositions, resource measurements and geometry.
+- **Research decisions requiring approval** Current production work is authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `supervisor_state.json`, `logs/build_supervisor_20261223-101635.out.log` and `logs/build_supervisor_20261223-101635.err.log`. Scheduled task `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Prior extraction checkpoint `6aaf996881910c9fcffc830d252e873120a40561` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Production foreground extraction passed three quarters (2026-12-24)
 
 - **Last updated** 2026-12-24 14:26 UTC.

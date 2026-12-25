@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-25 — Confirmed foreground inference and duplicate review for all 672,578 eligible boxes across 573,036 sources, with zero recorded errors. The construction audit is active. Full post-build verification and descriptive geometry remain pending.
+
 - 2026-12-24 — Confirmed the three-quarter C0 + D_adapt extraction milestone with 514,927 committed instance records (76.56%) and zero recorded errors. Full verification and geometry analysis remain pending.
 
 - 2026-12-24 — Verified that C0 + D_adapt production extraction passed halfway (345,983 committed instance records, 51.44%, zero errors). The recovered writer remains healthy, with final verification and geometry pending.
