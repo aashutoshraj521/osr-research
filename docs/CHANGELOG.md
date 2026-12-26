@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-26 — Confirmed the C0 + D_adapt construction receipt and matching provenance for `run_prod_c992530a1e9c`. The supervisor is checking file hashes before independent verification.
+
 - 2026-12-26 — Confirmed SQLite compaction with all 672,578 instance rows retained. The builder is preparing the construction receipt before independent verification.
 
 - 2026-12-26 — The C0 + D_adapt builder passed its internal construction audit and began SQLite checkpoint compaction. Independent full verification and descriptive geometry remain pending.

@@ -1,5 +1,21 @@
 # Project status
 
+## Production construction receipt issued (2026-12-26)
+
+- **Last updated** 2026-12-26 08:16 UTC.
+- **Current research phase** The builder issued the construction receipt for `run_prod_c992530a1e9c`. The supervisor is checking the saved files against the receipt before launching independent full-pixel verification.
+- **Approved tasks** Monitor C0 + D_adapt production, full verification and descriptive geometry. Publish final aggregates once the three receipts agree.
+- **Completed implementation** Validated the receipt's run identity, provenance signature, required files and reproducibility manifest digest. Confirmed the builder exited and the scheduled supervisor continued reading dataset files.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git synchronization and diff checks, `Get-ScheduledTask`, `Get-CimInstance Win32_Process`, `Get-PSDrive D`, supervisor state and log inspection, `Get-FileHash -Algorithm SHA256` and the read-only `src/completion.py` check `read_construction(root, signature, deep=False)`.
+- **Actual measured results** The builder wrote `construction_complete.json` at 08:15:17 UTC. Its snapshot counts agree with the production manifest. The supervisor continued reading files after the builder exited. D: had 689,320,054,784 B free.
+- **Software verification status** Construction provenance and the required-file checks passed. The supervisor's full verification and geometry receipts remain pending.
+- **Known errors and limitations** The progress file still showed the last extraction status during the supervisor's checksum pass. The extraction ETA excludes the remaining checks. The logs showed no new errors or restarts.
+- **Pending implementation tasks** Monitor the supervisor's checksum pass and full verifier, then check the geometry summary and both post-build receipts against the same run and hashes. Publish sanitized measured aggregates and verify synchronization with GitHub.
+- **Research decisions requiring approval** Production construction and verification are authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** See `D:/OSR-Datasets-v1.3-c0/construction_complete.json`, `ImageNet-Instance-Foreground/reports/REPRODUCIBILITY_MANIFEST.json`, `supervisor_state.json` and `logs/supervisor.log` under the same root. The task is `OSR-ImageNet-Build-v13-C0-Supervisor`. Post-build receipts belong in `D:/OSR-Datasets-v1.3-c0-analysis`.
+- **Relevant Git commit identifiers** Compaction checkpoint `7c56dc4aad37af335fe8cdc334ec995cf1b6e35b` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Production checkpoint compaction complete (2026-12-26)
 
 - **Last updated** 2026-12-26 02:01 UTC.
