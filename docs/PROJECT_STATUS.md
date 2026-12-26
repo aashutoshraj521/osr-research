@@ -1,5 +1,21 @@
 # Project status
 
+## Production checkpoint compaction complete (2026-12-26)
+
+- **Last updated** 2026-12-26 02:01 UTC.
+- **Current research phase** The C0 + D_adapt builder is preparing the construction receipt for `run_prod_c992530a1e9c` after SQLite compaction.
+- **Approved tasks** Monitor supervised construction, independent full verification and descriptive geometry. Publish final aggregates after all receipts agree.
+- **Completed implementation** Confirmed compaction using the checkpoint size, a read-only SQLite query and the production signature. The supervisor again reports the full extraction counts.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git synchronization and diff checks, `Get-ScheduledTask`, `Get-CimInstance Win32_Process`, `Get-PSDrive D`, supervisor log and receipt inspection, and a read-only SQLite query using `SELECT COUNT(*), COUNT(mask_packed) FROM instances`, `PRAGMA page_count` and `PRAGMA freelist_count`.
+- **Actual measured results** At 01:22 UTC the checkpoint reached 5,893,738,496 B, down from 12,553,605,120 B. The compacted database contained 672,578 instance rows, zero transient packed-mask blobs and zero free pages. The signature matched the expected run. The supervisor reported 573,036 extracted sources and 672,578 instance records with zero SQLite errors. The writer retained its lock and continued reading files. D: had 689,322,123,264 B free.
+- **Software verification status** The builder's internal audit passed. The construction receipt, independent full-pixel verification and descriptive geometry results remain pending.
+- **Known errors and limitations** The dashboard's temporary zero counts during compaction cleared. BUG-005 still affects progress reporting during locked writes. The extraction ETA excludes receipt preparation and post-build checks.
+- **Pending implementation tasks** Check `construction_complete.json` and the supervisor's verification and geometry receipts against the run ID and file hashes. Publish sanitized final aggregates and verify GitHub synchronization.
+- **Research decisions requiring approval** Production construction and verification are authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** See `D:/OSR-Datasets-v1.3-c0/state.sqlite`, `build_progress.json`, `supervisor_state.json` and `logs/supervisor.log` under the same root. The scheduled task is `OSR-ImageNet-Build-v13-C0-Supervisor`. Receipt generation is defined in `src/completion.py`.
+- **Relevant Git commit identifiers** Internal audit checkpoint `4c998964da7800a46cd25bd1c7f641e742ccf47b` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Production construction audit passed and checkpoint compaction active (2026-12-26)
 
 - **Last updated** 2026-12-26 00:52 UTC.

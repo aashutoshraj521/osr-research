@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-26 — Confirmed SQLite compaction with all 672,578 instance rows retained. The builder is preparing the construction receipt before independent verification.
+
 - 2026-12-26 — The C0 + D_adapt builder passed its internal construction audit and began SQLite checkpoint compaction. Independent full verification and descriptive geometry remain pending.
 
 - 2026-12-25 — Confirmed the production Parquet row counts for 573,036 sources, 672,578 boxes and 672,578 foreground records. The builder is checking saved records against SQLite before issuing the construction receipt.
