@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-26 — The C0 + D_adapt builder passed its internal construction audit and began SQLite checkpoint compaction. Independent full verification and descriptive geometry remain pending.
+
 - 2026-12-25 — Confirmed the production Parquet row counts for 573,036 sources, 672,578 boxes and 672,578 foreground records. The builder is checking saved records against SQLite before issuing the construction receipt.
 
 - 2026-12-25 — Confirmed foreground inference and duplicate review for all 672,578 eligible boxes across 573,036 sources, with zero recorded errors. The construction audit is active. Full post-build verification and descriptive geometry remain pending.

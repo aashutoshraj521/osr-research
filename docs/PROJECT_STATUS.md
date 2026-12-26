@@ -1,5 +1,21 @@
 # Project status
 
+## Production construction audit passed and checkpoint compaction active (2026-12-26)
+
+- **Last updated** 2026-12-26 00:52 UTC.
+- **Current research phase** The builder is compacting the production SQLite checkpoint for `run_prod_c992530a1e9c` after the internal construction audit.
+- **Approved tasks** Complete supervised C0 + D_adapt construction, independent full verification and descriptive geometry analysis. Publish final aggregate results after the matching receipts pass.
+- **Completed implementation** Confirmed the builder's audit result, run identity and continued checkpoint writes. The saved Parquet records passed the builder's round-trip checks against SQLite.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git startup and synchronization checks, scheduled task and process inspection, supervisor and builder log reads, disk and checkpoint inspection, integrity report and reproducibility manifest reads, and documentation diff checks.
+- **Actual measured results** The builder issued the production integrity report at 00:22 UTC. It accounted for 573,036 eligible sources and 672,578 valid boxes. The reproducibility manifest confirmed the production run ID, preprocessing 1.3, C0 and D_adapt. At 00:52 UTC the SQLite journal was growing, reaching 4,980,648,800 B. The writer held its lock, stderr was empty and the supervisor recorded no new restarts. D: had 677,745,266,688 B free during this check.
+- **Software verification status** The internal integrity report reads `Production — checks passed`. Construction completion, independent full-pixel verification and descriptive geometry await their receipts.
+- **Known errors and limitations** The dashboard briefly reported zero instances during the active SQLite write transaction, consistent with BUG-005. The committed Parquet counts and builder report still agree. Final disposition, resource and geometry results await independent verification.
+- **Pending implementation tasks** Monitor checkpoint compaction and the construction receipt, then confirm the supervisor's full verification and geometry receipts for the same run. Publish sanitized aggregates and verify GitHub synchronization.
+- **Research decisions requiring approval** Current production work is authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** Under `D:/OSR-Datasets-v1.3-c0`, see `ImageNet-Instance-Foreground/reports/DATASET_INTEGRITY_REPORT.md`, `REPRODUCIBILITY_MANIFEST.json` in the same directory, `state.sqlite`, `build_progress.json` and `logs/build_supervisor_20261223-101635.out.log`. Scheduled task `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Parquet checkpoint `b12f5dea654e8b49ba3330daf4a1d2962aabe128` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Production manifests written and Parquet validation active (2026-12-25)
 
 - **Last updated** 2026-12-25 19:53 UTC.
