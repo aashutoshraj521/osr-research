@@ -1,5 +1,21 @@
 # Project status
 
+## Independent full verification started (2026-12-26)
+
+- **Last updated** 2026-12-26 15:17 UTC.
+- **Current research phase** The supervisor finished checking the construction snapshot for `run_prod_c992530a1e9c` and launched independent full-pixel verification.
+- **Approved tasks** Monitor the C0 + D_adapt verifier and descriptive geometry analysis. Publish final aggregates after all three receipts agree.
+- **Completed implementation** Confirmed the transition from construction to verification using the supervisor log, the live verifier command, progress files and construction receipt.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git synchronization and diff checks, `Get-ScheduledTask`, `Get-CimInstance Win32_Process`, `Get-PSDrive D`, `Get-FileHash -Algorithm SHA256` and inspection of the supervisor state, progress report and logs.
+- **Actual measured results** The supervisor started `verify_constructed_datasets.py --full-pixel-check` at 14:57:23 UTC. The worker's cumulative reads increased from 6,875,298,202 B to 6,943,453,525 B during this check. The supervisor reported zero SQLite errors and the construction writer had released its lock. D: had 689,320,026,112 B free.
+- **Software verification status** The supervisor accepted the construction snapshot and reported `VERIFYING` with `verify_status=running`. The full verification result and geometry analysis remain pending.
+- **Known errors and limitations** Process read totals measure I/O across verification steps. The final report will supply the number of pixel checks. The supervisor reported no blocker or new restart.
+- **Pending implementation tasks** Confirm the full verification receipt, the descriptive geometry summary and the final receipt against the construction run and file hashes. Publish sanitized aggregate measurements and verify synchronization with GitHub.
+- **Research decisions requiring approval** The current verification and descriptive analysis are authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** See `D:/OSR-Datasets-v1.3-c0/construction_complete.json`, `build_progress.json`, `supervisor_state.json`, `logs/supervisor.log` and `logs/post_build_verify.log` under the same root. The task is `OSR-ImageNet-Build-v13-C0-Supervisor`. Post-build receipts belong in `D:/OSR-Datasets-v1.3-c0-analysis`.
+- **Relevant Git commit identifiers** Construction receipt checkpoint `d6b288bd654ea1008306ef4e62ecf2472a4205fa` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Production construction receipt issued (2026-12-26)
 
 - **Last updated** 2026-12-26 08:16 UTC.
