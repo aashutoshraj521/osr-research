@@ -2,7 +2,9 @@
 
 **Audit date** 2026-12-17 IST
 
-**Verdict** **INPUTS VERIFIED — READY FOR PRE-CONSTRUCTION REVIEW**. All five official ILSVRC2012 CLS-LOC inputs, the full `1,000`-class / `1,281,167`-image training archive audit, the `50,000`-image validation archive audit, XML/image reconciliation, canonical configuration (`D:/osr.yaml`), finalized inventory (`D:/OSR-Datasets/inventory/verified.json`), and `readiness.preflight` **PASS**. Production dataset construction (`ImageNet-BBox`, `ImageNet-Instance-Foreground`) and downstream training remain gated on pinned HQ-SAM 2 / DINOv2 asset verification, canonical smoke/regression proof, and explicit researcher approval (no production approval receipt generated).
+**Verdict at the time of the input audit** **INPUTS VERIFIED — READY FOR PRE-CONSTRUCTION REVIEW**. All five official ILSVRC2012 CLS-LOC inputs, the full `1,000`-class / `1,281,167`-image training archive audit, the `50,000`-image validation archive audit, XML/image reconciliation, canonical configuration (`D:/osr.yaml`), finalized inventory (`D:/OSR-Datasets/inventory/verified.json`), and `readiness.preflight` **PASS**.
+
+**Production follow-up (27 December 2026)** The approved v1.3 build completed with `C0 + D_adapt` and passed independent full verification. The pre-construction gates and recommendations below describe the December 17 input audit. See the [production results](PROJECT_STATUS.md#c0--d_adapt-production-complete-and-verified-2026-12-27) and [dataset card](DATASET_CARD.md).
 
 **Scope** ILSVRC2012 classification and single-object localization training and validation inputs. The official test split is outside the finalized dataset construction and paired study.
 
@@ -135,7 +137,7 @@ With both full image archives (`154.64 GB` total), XML/devkit archives, and audi
 
 Preprocessing embeddings, raw masks and RGBA images are transient. Downstream OSR exports are separate. A full reference-sized export of 673,650 rows at 2,048 features plus 1,000 logits in FP32 would use about 8.21 GB of uncompressed numeric data per view, before metadata and any additional classifier-input vector. A ViT-B/16 with roughly 86 million FP32 parameters needs about 0.34 GB for model weights or roughly 1.03 GB for weights and two FP32 AdamW moment buffers per retained checkpoint. As a planning example, 100,000 scored rows at an assumed 256 bytes per row for each of eight detectors would use about 0.20 GB per checkpoint and evaluation view. Logs grow with retained runs, epochs and logged fields. A 100-epoch run at 1 MB of retained logs per epoch is 0.10 GB. Exact export, checkpoint, evaluation and log budgets require the reviewed run count, cohort, scores and retention policy. [OSR feature contract](models/OSR_SCORING.md#artifact-and-split-contract) · [Recognition checkpoint protocol](STANDARD_VIT_TRAINING_PROTOCOL.md)
 
-## Research readiness
+## Research readiness at the December 17 input audit
 
 Canonical input acquisition, full-archive verification, full dataset audit, and `inventory_inputs.py --config D:/osr.yaml --finalize` are complete and `readiness.preflight` passes. Production dataset construction still requires verifying the pinned HQ-SAM 2 / DINOv2 weights and upstream commit, running smoke/regression against `D:/osr.yaml`, and researcher review and approval before crossing into production construction. The audit outputs and finalized inventory do not confer production approval. [Production preflight](../src/readiness.py) · [Acquisition and inventory gates](DOWNLOADS.md#offline-inventory-and-subsequent-gates)
 
@@ -153,7 +155,7 @@ Canonical input acquisition, full-archive verification, full dataset audit, and 
 | Foreground/model runtime and final production data gate | **NOT VERIFIED** | Pinned asset/runtime verification, `D:/osr.yaml` smoke/regression, and researcher approval pending |
 | Paired comparison on actual production data | **NOT VERIFIED** | Code supports the controls. Final cohort, exposure policy, balances and leakage counts await review and real manifests |
 
-### Next research task
+### Next research task as recorded on December 17
 
 Verify the pinned HQ-SAM 2 (`SysCV/sam-hq` `sam-hq2` at `e696978d60352dc9a26b12631cd91781502c6546`, `sam2.1_hq_hiera_large.pt`) and DINOv2 (`vit_giant_patch14_dinov2.safetensors`) weights/runtime, run `src/build.py --config D:/osr.yaml --smoke` and `scripts/regression.py --config D:/osr.yaml` when ready, review the retained XML exclusions and `class-coverage.csv`, and obtain explicit researcher approval for known/unknown WNID split, matched cohort, repeated-source policy, and production budget before constructing `ImageNet-BBox` and `ImageNet-Instance-Foreground`.
 

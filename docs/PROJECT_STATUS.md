@@ -1,5 +1,46 @@
 # Project status
 
+## C0 + D_adapt production complete and verified (2026-12-27)
+
+- **Last updated** 2026-12-27 17:57 UTC. The supervisor recorded completion at 17:53:25 UTC (23:23:25 IST).
+- **Current research phase** Production construction, independent full verification and descriptive geometry are complete for `run_prod_c992530a1e9c`. The Windows task `OSR-ImageNet-Build-v13-C0-Supervisor` disabled itself on success. The writer released its lock and the supervisor exited.
+- **Approved tasks** Build the two ImageNet datasets under preprocessing 1.3, schema 1.3.0 and `C0 + D_adapt`, verify the saved data, measure foreground geometry and publish aggregate results. The researcher approved the 84-instance visual review and launch after the BUG-010–015 repairs and readiness checks passed.
+- **Completed implementation** Confirmed the three receipts and checked their run IDs, provenance, file hashes and measured totals. The supervisor completed the final checksum pass and wrote `post_build_complete.json` at 17:53:19 UTC. The geometry summary reports `final_buckets_fitted=false` and `class_noise_atlases_published=false`.
+- **Files created or modified** Updated `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`, `docs/DATASET_CARD.md`, `docs/DATASET_VERIFICATION_REPORT.md`, `docs/RESEARCH_DECISIONS.md`, `docs/BUILD_SUPERVISOR.md`, `docs/BUG_TRACKER.md`, `docs/BATCH_SIZE_CALIBRATION.md` and `README.md`. The supervisor saved the production data, receipts, reports and figures outside Git.
+- **Commands executed** The supervisor ran `verify_constructed_datasets.py --full-pixel-check` and `analyze_geometry.py --reuse-cached-parquet`. Read-only checks used `Get-ScheduledTask`, `Get-ScheduledTaskInfo`, `Get-CimInstance Win32_Process`, `Get-PSDrive D`, `Get-Content` and `py -3.12 -I -B -c` with `read_construction(..., deep=False)`, SHA-256 comparisons and aggregate reconciliation. Git checks covered the working tree, staged paths, diffs and remote branch.
+- **Actual measured results** The builder inventoried 1,331,167 originals, excluded 758,131 and stored 573,036 eligible image/XML pairs. Of these sources, 512,476 had one valid box and 60,560 had multiple boxes. All 1,000 classes appear in both active splits.
+
+  | Official split | Eligible sources | Valid boxes | Active foreground instances |
+  | --- | ---: | ---: | ---: |
+  | Train | 523,115 | 592,214 | 591,766 |
+  | Validation | 49,921 | 80,364 | 79,856 |
+  | Total | 573,036 | 672,578 | 671,622 |
+
+  The master table holds 672,578 rows. The builder saved 672,574 nonempty PNGs with aligned packed masks. Four empty masks produced four rejected rows, each from a source with no nonempty output. The verifier reported zero failed instances. The active lists contain 256,762 `PASS` and 414,860 `FLAGGED_FOR_REVIEW` rows. The other nonempty rows comprise 23 redundant instances and 929 quarantined instances. Across the master table, per-class counts ranged from 147 to 1,465 with a median of 650.5.
+
+  The source index recorded 1,808 exact and 37,728 near-match pairs. Within images, 9,077 candidate box pairs comprised 23 confirmed duplicates and 9,054 unresolved pairs. In the master table, 415,812 rows had QC status `FLAGGED_FOR_REVIEW`, including the 952 nonempty rows excluded from active lists. QC flags overlap. The `DUPLICATE_BOX` and `QUARANTINE` flags covered 15,403 and 931 rows respectively. Adaptive dilation used radii of 0, 1 and 2 pixels on 89,334, 287,857 and 295,383 nonempty masks respectively.
+
+  **Storage and runtime.** The verifier measured 136,470,609,114 B (127.10 GiB) across ImageNet-BBox (66,000,096,215 B), ImageNet-Instance-Foreground (64,576,774,403 B) and compacted SQLite (5,893,738,496 B). The foreground dataset includes 62,249,266,020 B of PNGs and 816,602,320 B of Parquet metadata. The builder recorded 143,057,449,729 B at its earlier audit before compaction. D: had 689,267,294,208 B free at completion.
+
+  The final builder invocation recorded 242,555.47 s (67.38 hours) through its internal audit at 2.773 boxes/s on an NVIDIA RTX 4000 Ada Generation with CUDA 12.8. This elapsed time includes recovery work. The independent verification took approximately 20 h 35 min from launch to report. Geometry analysis took 462.037 s. The interval from the geometry summary to the final receipt was 6 h 13 min. From the first launch on 21 December to supervisor completion, the run spanned 6 days, 8 h 57 min.
+
+  **Foreground geometry.** The analysis used active rows from both official splits. Width and height are separate medians in native pixels. Occupancy is the mean fraction of each tight rectangle covered by its mask. Square padding estimates the mean extra fraction of a square canvas with side equal to the longer crop dimension.
+
+  | Active split | Instances | Median width | Median height | Median width/height | Median foreground pixels | Mean occupancy | Mean square padding | Masks under 1,024 pixels |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Train | 591,766 | 251 | 230 | 1.109 | 28,999 | 59.17% | 32.05% | 18,531 |
+  | Validation | 79,856 | 196 | 195 | 1.036 | 19,476 | 59.64% | 32.91% | 6,617 |
+  | Combined | 671,622 | 246 | 226 | 1.100 | 27,934 | 59.23% | 32.15% | 25,148 |
+
+  Across active crops, width/height ranged from 0.0171 to 119.2, with the 5th and 95th percentiles at 0.405 and 2.788. Median tight rectangle area was 55,440 pixels. Mean mask occupancy was 25.09% of the original image and 40.51% of the corresponding square canvas.
+
+- **Software verification status** The independent report recorded `PRODUCTION_COMPLETE_AND_VERIFIED`, `passed=true`, `smoke=false` and `mode=full`. All 672,574 nonempty instances passed pixel checks. Every integrity error counter was zero, including source and annotation identity, class and box mapping, C0 retention, dilation metadata, PNG and mask integrity, tight bounds, RGB reconstruction and black background. The audited eligible sets had zero missing or extra sources and boxes. The 671,622 active rows reconciled exactly with the split lists. The supervisor reported both stages complete and the task returned 0. The read-only receipt and aggregate checks passed.
+- **Known errors and limitations** The verifier logged an EXIF warning of a type documented in the [input audit](DATASET_VERIFICATION_REPORT.md). The supervisor recorded two retries and two stall restarts, with zero outstanding failures and zero SQLite errors. [BUG-005, BUG-016, BUG-017 and BUG-019](BUG_TRACKER.md) cover monitoring and recovery. Predicted masks and unresolved overlaps retain the limitations described in the [dataset card](DATASET_CARD.md). The OSR hypothesis awaits paired training and evaluation.
+- **Pending implementation tasks** The production milestone ends with this publication. The downstream study requires an approved class manifest, verified storage placement and matched cohort preparation before bucket fitting, atlas preparation and training calibration. See the [experiment plan](EXPERIMENT_PLAN.md) and [relocation procedure](storage/SSD_MIGRATION_AUDIT.md).
+- **Research decisions requiring approval** Production has no outstanding approval. The exact 700/100/200 class manifest requires researcher sign-off under RD-016. Final bucket selection, stage budgets, recipes and training authorization remain subject to the [research decisions](RESEARCH_DECISIONS.md).
+- **Paths to supporting files** Under the production root, see `construction_complete.json`, `supervisor_state.json`, `build_progress.json`, `ImageNet-Instance-Foreground/reports/REPRODUCIBILITY_MANIFEST.json` and `logs/{supervisor,post_build_verify,post_build_geometry}.log`. The analysis directory contains `post_build_verification.json`, `geometry_analysis_summary.json` and `post_build_complete.json`. The [supervisor runbook](BUILD_SUPERVISOR.md) identifies the two roots.
+- **Relevant Git commit identifiers** Verified repairs `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`, builder manifest revision `b4378d9c0237c327808f06f52d28524f0255f61c` and full-verification checkpoint `90bcfed07f20df2eda9958a88c1231afb3d2b6de`. This publication is identified by its commit in the history of this file.
+
 ## Full verification passed and final checksum check underway (2026-12-27)
 
 - **Last updated** 2026-12-27 11:46 UTC.

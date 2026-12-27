@@ -39,7 +39,7 @@ Smoke uses five validation images, an audited CSV and local XML (`D:/OSR-Dataset
 python -B src/build.py --config D:/osr_c0_v13.yaml --smoke --diagnose-instance ID --diagnose-out D:/OSR-Diagnostics
 ~~~
 
-Acquisition of required CLS-LOC inputs is complete and verified across all canonical archives. Production `v1.3` (`C0 + D_adapt`) readiness, integrity, benchmark, QC, and supervisor verification use external `D:/osr_c0_v13.yaml` (`D:/OSR-Datasets-v1.3-c0`), with the explicitly approved production run launched via the persistent [build supervisor](docs/BUILD_SUPERVISOR.md). See [project status](docs/PROJECT_STATUS.md) for measured progress and final verification.
+The approved v1.3 production run completed on 27 December 2026. The [build supervisor](docs/BUILD_SUPERVISOR.md) confirmed the construction checksums, independent full-pixel verification and descriptive geometry. The [dataset card](docs/DATASET_CARD.md) describes the saved data. See the [production results](docs/PROJECT_STATUS.md#c0--d_adapt-production-complete-and-verified-2026-12-27) for counts, dispositions, resources and geometry. The commands below document the pre-launch checks for the external configuration `D:/osr_c0_v13.yaml`.
 
 ~~~powershell
 python -B scripts/verify_constructed_datasets.py --config D:/osr_c0_v13.yaml --smoke --full-pixel-check
@@ -52,4 +52,4 @@ Use one writer. Repeat the same build command to resume. SQLite tracks sources a
 
 ## Post-training OSR scoring
 
-Use the [OSR scoring runbook](docs/models/OSR_SCORING.md) for eight frozen-classifier methods across all six recognition architectures. The reference configuration keeps production disabled while the project acquires and verifies canonical ImageNet data. The [implementation audit](docs/OSR_IMPLEMENTATION_AUDIT.md) records static checks and the deferred real-feature verification.
+Use the [OSR scoring runbook](docs/models/OSR_SCORING.md) for eight frozen-classifier methods across all six recognition architectures. Recognition training and scoring require the remaining approvals in the [experiment plan](docs/EXPERIMENT_PLAN.md). The [implementation audit](docs/OSR_IMPLEMENTATION_AUDIT.md) records static checks and the deferred real-feature verification.

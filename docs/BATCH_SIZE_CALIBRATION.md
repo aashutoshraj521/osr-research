@@ -1,6 +1,6 @@
 # Physical training batch-size calibration
 
-2026-12-23, [RD-021](RESEARCH_DECISIONS.md). **Deferred for all eleven stages.** See [actual hardware profile](HARDWARE_PROFILE.md). Production build is active, verified construction and relocation are outstanding, and the approved training cohort and fitted bucket bank are unavailable for calibration. No GPU training steps or synthetic workloads ran. Throughput, peak reservation, remaining VRAM during training and throughput improvement are all unmeasured.
+2026-12-23, [RD-021](RESEARCH_DECISIONS.md). **Deferred for all eleven stages.** See [actual hardware profile](HARDWARE_PROFILE.md). [Production verification](PROJECT_STATUS.md#c0--d_adapt-production-complete-and-verified-2026-12-27) passed on 27 December 2026. Calibration still requires verified relocation, an approved training cohort and a fitted bucket bank. No GPU training steps or synthetic workloads ran. Throughput, peak reservation, remaining VRAM during training and throughput improvement are all unmeasured.
 
 ## Current recipe audit and recommendation status
 
