@@ -1,5 +1,21 @@
 # Project status
 
+## Full verification passed and final checksum check underway (2026-12-27)
+
+- **Last updated** 2026-12-27 11:46 UTC.
+- **Current research phase** The independent verifier passed for `run_prod_c992530a1e9c`. The geometry analysis produced its summary. The supervisor is rechecking the construction snapshot before issuing the final receipt.
+- **Approved tasks** Confirm C0 + D_adapt construction, full verification and descriptive geometry for the same run. Publish final aggregates when all three receipts agree.
+- **Completed implementation** Checked the construction signature, run ID, receipt and verifier hashes, full verification result, instance accounting and geometry input path. Confirmed both geometry scope flags are false.
+- **Files created or modified** `docs/PROJECT_STATUS.md` and `docs/CHANGELOG.md`.
+- **Commands executed** Git synchronization and diff checks, `Get-ScheduledTask`, `Get-CimInstance Win32_Process`, `Get-PSDrive D`, `Get-FileHash -Algorithm SHA256`, supervisor log and state reads, and a read-only Python check of `read_construction(root, signature, deep=False)` and the verification and geometry JSON files.
+- **Actual measured results** The verifier wrote its report at 11:32:25 UTC after approximately 20 hours 35 minutes. It checked all 672,574 nonempty foreground instances. The geometry script reported 462.037 seconds and wrote its summary at 11:40:34 UTC. The supervisor continued reading files after the geometry worker exited. D: had 689,267,843,072 B free.
+- **Software verification status** The full report recorded `passed=true`, `smoke=false`, `mode=full` and zero integrity errors. The construction receipt digest and verifier script digest matched. The geometry summary recorded `final_buckets_fitted=false` and `class_noise_atlases_published=false`.
+- **Known errors and limitations** The verifier logged an EXIF warning of a type already documented in the [source audit](DATASET_VERIFICATION_REPORT.md). The supervisor's state still showed geometry running during its final checksum pass. The final receipt remains pending.
+- **Pending implementation tasks** Check `post_build_complete.json` against the run ID, construction and verification receipts, geometry summary and script hashes. Publish sanitized final counts, dispositions, resources and geometry, then verify GitHub synchronization.
+- **Research decisions requiring approval** Current production verification and descriptive analysis are authorized. Downstream experimental approvals remain pending.
+- **Paths to supporting files** See `D:/OSR-Datasets-v1.3-c0/construction_complete.json`, `supervisor_state.json`, `logs/supervisor.log`, `logs/post_build_verify.log` and `logs/post_build_geometry.log` under the same root. The analysis directory `D:/OSR-Datasets-v1.3-c0-analysis` contains `post_build_verification.json` and `geometry_analysis_summary.json`. The scheduled task is `OSR-ImageNet-Build-v13-C0-Supervisor`.
+- **Relevant Git commit identifiers** Verification start checkpoint `3b490e28a98ae2b599cd919453ca920c25939939` and production repair source `e1e8dcce760f31cca53e5f13dd0fe08c4fceb5c3`. This checkpoint is identified by its commit in the history of this file.
+
 ## Independent full verification started (2026-12-26)
 
 - **Last updated** 2026-12-26 15:17 UTC.
