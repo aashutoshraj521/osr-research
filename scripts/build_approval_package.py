@@ -20,8 +20,6 @@ Writes under C:/OSR-Training/study/approval_package/ (never sets approved=true):
 from __future__ import annotations
 
 import argparse
-import copy
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -36,9 +34,12 @@ for _p in (str(_SCRIPT_ROOT), str(SRC)):
         sys.path.remove(_p)
 sys.path.insert(0, str(SRC))
 
+from experiments.budgets import STAGE_PILOT_SPECS, calibrate_loss_min_delta
 from experiments.checkpointing import load_stage_policy
 from experiments.study_registry import CONDITIONS, load_registry
 from standard_vit.repro import digest, json_digest, write_json
+from run_bounded_pilots import DEFAULT_PILOT_SPECS
+from run_study import _verify_siglip2_assets
 
 KNOWN_TRAIN_COUNT = 412_580
 APPROVED_ORDER = ("resnet50", "vit", "hiera", "convnextv2", "siglip2", "dinov3")
@@ -58,20 +59,20 @@ RECOMMENDED_BATCH: dict[str, tuple[int, int]] = {
     "dinov3:linear_probe": (16, 1),       # B=16
 }
 
-# Right-sized maximum budgets grounded in pilot curves, patience=15/20, and RTX 4000 Ada compute feasibility.
+# Candidate caps and assumed stopping fractions for planning only.
 # ResNet-50 preserves its already-approved 90-epoch adaptive progressive SGD schedule.
 RIGHT_SIZED_BUDGETS: dict[str, dict[str, Any]] = {
-    "resnet50:train": {"kind": "epochs", "max": 90, "expected_stop_frac": 0.72, "warmup_frac": 5 / 90, "rationale": "Preserves researcher-approved 90-epoch adaptive progressive SGD schedule (256->512->1024)."},
-    "vit:supcon_stage1": {"kind": "epochs", "max": 40, "expected_stop_frac": 0.75, "warmup_frac": 0.10, "rationale": "Right-sized from 80->40 ep (~42h/cond -> ~31h expected w/ patience=15); pilot-calibrated loss min_delta."},
-    "vit:linear_probe": {"kind": "epochs", "max": 30, "expected_stop_frac": 0.65, "warmup_frac": 0.05, "rationale": "Frozen-backbone linear probe converges rapidly; 30 ep max (~4h/cond) with patience=15."},
-    "hiera:mae_pretrain": {"kind": "epochs", "max": 50, "expected_stop_frac": 0.75, "warmup_frac": 0.05, "rationale": "Right-sized from 80->50 ep (~21h/cond) with patience=20 and pilot-calibrated loss min_delta."},
-    "hiera:finetune": {"kind": "epochs", "max": 35, "expected_stop_frac": 0.70, "warmup_frac": 0.05, "rationale": "End-to-end MAE-initialized FT right-sized from 50->35 ep (~25h/cond) with patience=15."},
-    "convnextv2:fcmae_pretrain": {"kind": "equivalent_epochs", "max": 25, "expected_stop_frac": 0.75, "warmup_frac": 0.08, "rationale": "Right-sized from 80->25 eq-ep (~58h/cond vs 178h/cond) based on BF16 NVMe 51.5 ips and patience=20."},
-    "convnextv2:finetune": {"kind": "equivalent_epochs", "max": 25, "expected_stop_frac": 0.70, "warmup_frac": 0.08, "rationale": "Right-sized from 50->25 eq-ep (~41h/cond vs 88h/cond) based on BF16 NVMe 73.3 ips and patience=15."},
-    "siglip2:finetune": {"kind": "epochs", "max": 20, "expected_stop_frac": 0.65, "warmup_frac": 0.10, "rationale": "Pinned pretrained SigLIP 2 adapts quickly; right-sized from 30->20 ep (~13h/cond) with patience=15."},
-    "dinov3:ssl": {"kind": "equivalent_epochs", "max": 12, "expected_stop_frac": 0.75, "warmup_frac": 0.10, "rationale": "Right-sized from 60->12 eq-ep in FP32 (~61h/cond vs 325h/cond) w/ k-NN patience=15; full 60 eq-ep infeasible on single RTX 4000 Ada without BF16."},
-    "dinov3:gram": {"kind": "equivalent_epochs", "max": 6, "expected_stop_frac": 0.75, "warmup_frac": 0.10, "rationale": "Right-sized from 30->6 eq-ep in FP32 (~63h/cond vs 324h/cond) w/ k-NN patience=15 & anchor-refresh grace."},
-    "dinov3:linear_probe": {"kind": "epochs", "max": 30, "expected_stop_frac": 0.65, "warmup_frac": 0.0, "rationale": "Frozen Gram EMA teacher linear head; right-sized from 40->30 ep (~15h/cond) with patience=15."},
+    "resnet50:train": {"kind": "epochs", "max": 90, "expected_stop_frac": 0.72, "warmup_frac": 5 / 90},
+    "vit:supcon_stage1": {"kind": "epochs", "max": 40, "expected_stop_frac": 0.75, "warmup_frac": 0.10},
+    "vit:linear_probe": {"kind": "epochs", "max": 30, "expected_stop_frac": 0.65, "warmup_frac": 0.05},
+    "hiera:mae_pretrain": {"kind": "epochs", "max": 50, "expected_stop_frac": 0.75, "warmup_frac": 0.05},
+    "hiera:finetune": {"kind": "epochs", "max": 35, "expected_stop_frac": 0.70, "warmup_frac": 0.05},
+    "convnextv2:fcmae_pretrain": {"kind": "equivalent_epochs", "max": 25, "expected_stop_frac": 0.75, "warmup_frac": 0.08},
+    "convnextv2:finetune": {"kind": "equivalent_epochs", "max": 25, "expected_stop_frac": 0.70, "warmup_frac": 0.08},
+    "siglip2:finetune": {"kind": "epochs", "max": 20, "expected_stop_frac": 0.65, "warmup_frac": 0.10},
+    "dinov3:ssl": {"kind": "equivalent_epochs", "max": 12, "expected_stop_frac": 0.75, "warmup_frac": 0.10},
+    "dinov3:gram": {"kind": "equivalent_epochs", "max": 6, "expected_stop_frac": 0.75, "warmup_frac": 0.10},
+    "dinov3:linear_probe": {"kind": "epochs", "max": 30, "expected_stop_frac": 0.65, "warmup_frac": 0.0},
 }
 
 
@@ -116,6 +117,127 @@ def _updates_for_stage(sk: str, max_ep: int, eff_b: int, n_train: int = KNOWN_TR
     return max_ep * max(1, n_train // eff_b)
 
 
+def _pilot_evidence(pilot_dir: Path, identity: dict, specs: dict):
+    """Read a snapshot without touching live checkpoints or inferring completion from elapsed time."""
+    summary_path = pilot_dir / "pilot_summary.json"
+    ledger_path = pilot_dir / "budget_ledger.json"
+    summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.is_file() else {}
+    entries = ledger.get("entries", [])
+    seconds = ledger.get("consumed_gpu_seconds")
+    if seconds is not None and (
+        not math.isfinite(seconds) or seconds < 0
+        or any(not math.isfinite(e["seconds"]) or e["seconds"] < 0 for e in entries)
+        or not math.isclose(seconds, sum(e["seconds"] for e in entries), abs_tol=0.001)
+    ):
+        raise ValueError("Pilot ledger total disagrees with recorded segments")
+    matched = (summary.get("dataset_identity_sha256") == json_digest(identity)
+               and summary.get("unknown_test_used") is False
+               and summary.get("production_runs_modified") is False)
+    evidence, measured = {}, {}
+    for key, spec in specs.items():
+        stage_dir = pilot_dir / key.replace(":", "_")
+        path = stage_dir / "pilot_results.json"
+        stage = summary.get("stages", {}).get(key)
+        segments = [e for e in entries if e["label"].startswith(key + ":")]
+        result = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        status = "partial" if stage is not None or segments or stage_dir.is_dir() else "missing"
+        reason = "Incomplete stage report or summary" if status == "partial" else "No pilot evidence"
+        if any(e.get("diverged") for e in segments):
+            reason = "Divergence recorded in the pilot ledger"
+        elif stage and result:
+            if not matched or result.get("stage_key") != key or result.get("spec") != spec:
+                reason = "Cohort, scope or pilot settings mismatch"
+            elif result.get("summary") != stage:
+                reason = "Stage report disagrees with summary"
+            else:
+                reason = _check_curves(result, spec)
+                if not reason:
+                    status = "complete"
+                    measured[key] = stage
+        evidence[key] = {
+            "status": status, "gap": reason or None,
+            "stage_report_json_sha256": json_digest(result) if result else None,
+            "recorded_segments": len(segments),
+            "pilot_settings": spec,
+            "measured_selection": measured.get(key),
+            "recorded_gpu_hours": round(sum(e["seconds"] for e in segments) / 3600, 4) if segments else None,
+        }
+    return measured, evidence, {
+        "ledger_status": "measured" if seconds is not None else "missing",
+        "recorded_gpu_hours": round(seconds / 3600, 4) if seconds is not None else None,
+        "ledger_updated_at": ledger.get("updated_at"),
+        "summary_updated_at": summary.get("updated_at"),
+        "summary_identity_matches": matched,
+        "summary_digest": json_digest(summary) if summary else None,
+        "ledger_digest": json_digest(ledger) if ledger else None,
+    }
+
+
+def _check_curves(result: dict, spec: dict) -> str:
+    """Require the paired LR screen, its continuations and the selected foreground curve."""
+    summary = result["summary"]
+    runs = result.get("runs", {})
+    selected = summary.get("selected_lr_multiplier")
+    if selected not in spec["lr_mults"] or summary.get("selected_lr") != selected * spec["ref_lr"]:
+        return "Missing or inconsistent selected LR"
+    is_dino = spec.get("koleo_ab", False)
+    loss = spec["kind"] in {"reconstruction", "contrastive"}
+    metric = {"reconstruction": "val_loss", "contrastive": "val_loss",
+              "classification": "val_balanced_acc"}.get(spec["kind"], "val_knn_bal_acc")
+    scores = {}
+    for mult in spec["lr_mults"]:
+        values = []
+        for condition in ("original", "foreground"):
+            run = runs.get(f"{condition}:lr_{mult}x", {})
+            history = run.get("history", [])
+            if (run.get("condition") != condition or run.get("lr") != mult * spec["ref_lr"]
+                    or run.get("diverged") is not False or len(history) not in (spec["screen_epoch"], spec["epochs"])
+                    or any(not math.isfinite(row.get(metric, math.nan)) for row in history)):
+                return "Incomplete, divergent or inconsistent paired LR screen"
+            if any(row.get("eq_epoch" if is_dino else "epoch") != i for i, row in enumerate(history, 1)):
+                return "Noncontiguous pilot history"
+            if spec["kind"] == "classification":
+                for i, row in enumerate(history):
+                    expected = spec["B"] * (2 ** (i // 2) if spec.get("adaptive_check") else 1)
+                    if row.get("effective_batch_size") != expected:
+                        return "Pilot effective batch mismatch"
+            values.append(history[-1][metric])
+        scores[mult] = sum(values) / 2
+    for condition in ("original", "foreground"):
+        lengths = [len(runs[f"{condition}:lr_{m}x"]["history"]) for m in spec["lr_mults"]]
+        if lengths.count(spec["epochs"]) != (3 if is_dino else 2):
+            return "Missing pilot continuation"
+    if selected != (min if loss else max)(scores, key=scores.get):
+        return "Selected LR disagrees with paired curves"
+    if is_dino:
+        for b in (4, 16):
+            for condition in ("original", "foreground"):
+                probe = result.get("koleo_ab", {}).get(f"b{b}_{condition}", {})
+                if (probe.get("physical_batch_size") != b or probe.get("accumulation") != 32 // b
+                        or probe.get("diverged") is not False or len(probe.get("history", [])) != 1):
+                    return "Incomplete KoLeo comparison"
+    if loss:
+        curve = runs[f"foreground:lr_{selected}x"]["history"]
+        if len(curve) < 3:
+            return "Insufficient foreground loss observations"
+        delta = calibrate_loss_min_delta([row[metric] for row in curve])["calibrated_min_delta"]
+        if summary.get("min_delta_calibration", {}).get("calibrated_min_delta") != delta:
+            return "Loss threshold disagrees with foreground curve"
+    return ""
+
+
+def _approval_flags(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in {"approved", "launch_authorized", "q8_production_budget_finalized"}:
+                yield key, child
+            yield from _approval_flags(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _approval_flags(child)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--study-dir", type=Path, default=Path("C:/OSR-Training/study"))
@@ -125,6 +247,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out_dir = args.output_dir.resolve()
+    for existing in out_dir.rglob("*.json"):
+        if any(value is True for _, value in _approval_flags(json.loads(existing.read_text(encoding="utf-8")))):
+            raise ValueError(f"Refusing to overwrite approved artifact: {existing}")
     rec_dir = out_dir / "recipes"
     rep_dir = out_dir / "resource_reports"
     rec_dir.mkdir(parents=True, exist_ok=True)
@@ -141,16 +266,24 @@ def main(argv: list[str] | None = None) -> int:
     cal = json.loads(cal_path.read_text(encoding="utf-8"))
     bb = json.loads(bank_path.read_text(encoding="utf-8"))
     pilot_summary_path = args.pilot_dir / "pilot_summary.json"
-    ledger_path = args.pilot_dir / "budget_ledger.json"
-    pilot_summary = json.loads(pilot_summary_path.read_text(encoding="utf-8")) if pilot_summary_path.is_file() else {"stages": {}}
-    ledger = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.is_file() else {"consumed_gpu_seconds": 0.0}
+    receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+    if receipt.get("verified") is not True:
+        raise ValueError("A verified dataset receipt is required")
+    if not cal.get("calibration_complete") or cal.get("provisional") or cal.get("mode") != "final":
+        raise ValueError("Expected final NVMe calibration evidence")
+    for name, path in {"dataset_json": data_path, "class_manifest": split_path,
+                       "bucket_bank": bank_path, "noise_atlas": atlas_path}.items():
+        if cal["gate_digests"][name] != digest(path):
+            raise ValueError(f"Calibration binding mismatch: {name}")
+    if receipt["dataset"]["class_split"] != cal["gate_digests"]["class_manifest"]:
+        raise ValueError("Receipt class split differs from calibration")
+    pstages, evidence, pilot = _pilot_evidence(args.pilot_dir, receipt["dataset"], DEFAULT_PILOT_SPECS)
 
     wt = _weighted_throughputs(cal, bb)
-    pstages = pilot_summary.get("stages") or {}
 
     def _p_lr(sk: str, fallback: float) -> float:
         s = pstages.get(sk) or {}
-        val = s.get("selected_lr")
+        val = s.get("selected_lr") if sk not in {"dinov3:ssl", "dinov3:gram"} else None
         return float(val) if val else float(fallback)
 
     def _p_md(sk: str) -> float | None:
@@ -166,11 +299,16 @@ def main(argv: list[str] | None = None) -> int:
             return float(fv)
         return train_s_ep * fallback_frac
 
-    # 1. Build resolved production recipes (all 6 architectures) matching exact loaders!
+    # 1. Draft recipes with reference rates wherever pilot evidence is unavailable.
     resolved_cfgs: dict[str, dict[str, Any]] = {}
 
     # ResNet-50 (preserves approved 90-ep adaptive progressive SGD schedule!)
     r_cfg = json.loads((ROOT / "configs" / "resnet50_adaptive.json").read_text(encoding="utf-8"))
+    r_cfg["dynamic"] = {
+        "version": 2,
+        "bucket_bank_sha256": digest(bank_path),
+        "noise_atlas_sha256": digest(atlas_path),
+    }
     r_cfg["runtime"]["micro_batch_size"] = 32
     r_cfg["runtime"]["accumulation"] = 8
     r_cfg["runtime"]["workers"] = 4
@@ -234,6 +372,16 @@ def main(argv: list[str] | None = None) -> int:
     s_cfg["training"].update({"epochs": s_ep, "warmup_epochs": max(1, round(s_ep * 0.10)), "lr": s_lr, "min_lr": s_lr * 0.10})
     resolved_cfgs["siglip2"] = s_cfg
 
+    cache_dir = study / "siglip2_text_cache"
+    siglip_assets = {}
+    if cache_dir.is_dir():
+        siglip_assets = _verify_siglip2_assets(
+            s_cfg, cache_dir=cache_dir, class_split_path=split_path,
+            class_mapping_path=(study / json.loads(data_path.read_text(encoding="utf-8"))["bbox_root"]
+                                / "metadata" / "class_mapping.json").resolve(),
+            cohort_split_sha256=receipt["dataset"]["class_split"],
+        )
+
     # DINOv3
     d_cfg = json.loads((ROOT / "configs" / "dinov3.json").read_text(encoding="utf-8"))
     d_ssl_steps = _updates_for_stage("dinov3:ssl", RIGHT_SIZED_BUDGETS["dinov3:ssl"]["max"], 32)
@@ -293,14 +441,17 @@ def main(argv: list[str] | None = None) -> int:
             "recipe_path": str(rp),
             "recipe_sha256": recipes_sha[arch],
             "calibration_report_sha256": digest(cal_path),
-            "measurement_source": "final_nvme_bucketed_calibration + bounded_q8_pilot",
-            "gpu_peak_allocated_bytes": int(ps.get("peak_allocated_bytes") or w_info["peak_reserved_bytes"]),
-            "host_peak_rss_bytes": int(ps.get("host_peak_rss_bytes") or 0),
+            "measurement_source": "final_nvme_bucketed_calibration",
+            "pilot_evidence": {k: v for k, v in evidence.items() if k.startswith(arch + ":")},
+            "throughput_source": "estimated weighted blend of NVMe measurements",
+            "peak_reserved_bytes_nvme": w_info["peak_reserved_bytes"],
+            "gpu_peak_allocated_bytes": ps.get("peak_allocated_bytes"),
+            "host_peak_rss_bytes": ps.get("host_peak_rss_bytes"),
             "images_per_second": round(w_info["avg5c_ips"], 3),
             "physical_micro_batch_size": phys_b,
             "accumulation": accum,
-            "max_effective_batch_size_tested": int(ps.get("max_effective_batch_size_tested") or (1024 if arch == "resnet50" else phys_b * accum)),
-            "covers_accumulation_transitions": bool(ps.get("covers_accumulation_transitions", False)) if arch == "resnet50" else True,
+            "max_effective_batch_size_tested": ps.get("max_effective_batch_size_tested"),
+            "covers_accumulation_transitions": ps.get("covers_accumulation_transitions"),
             "dataloader": {"num_workers": 4, "persistent_workers": True, "pin_memory": True, "non_blocking": True, "prefetch_factor": 2},
         }
         res_p = rep_dir / f"{arch}.resource_report.json"
@@ -315,7 +466,16 @@ def main(argv: list[str] | None = None) -> int:
     ann_policy = out_dir / "annotation_policy.md"
     ann_policy.write_bytes((ROOT / "docs" / "IMPLEMENTATION_RECORD.md").read_bytes())
 
-    # 2. Compute full 11-stage right-sized budget table (max vs expected durations).
+    proposed_rates = {
+        "resnet50:train": r_cfg["training"]["reference_lr"],
+        "vit:supcon_stage1": v_s1_lr, "vit:linear_probe": v_s2_lr,
+        "hiera:mae_pretrain": h_s1_lr, "hiera:finetune": h_s2_lr,
+        "convnextv2:fcmae_pretrain": c_s1_lr, "convnextv2:finetune": c_s2_lr,
+        "siglip2:finetune": s_lr,
+        "dinov3:ssl": d_ssl_ref_lr, "dinov3:gram": d_ssl_ref_lr,
+        "dinov3:linear_probe": d_cfg["linear"]["lr"],
+    }
+    # 2. Project time at the draft caps and under illustrative stopping assumptions.
     stage_table: dict[str, Any] = {}
     total_max_30 = 0.0
     total_exp_30 = 0.0
@@ -327,7 +487,10 @@ def main(argv: list[str] | None = None) -> int:
         max_ep = spec["max"]
         steps = _updates_for_stage(sk, max_ep, eff_b)
         train_s_ep = KNOWN_TRAIN_COUNT / tps
-        val_s_ep = _p_val_sec(sk, 0.06, train_s_ep)
+        overhead = STAGE_PILOT_SPECS[sk]["validation_overhead_fraction"]
+        val_s_ep = _p_val_sec(sk, overhead, train_s_ep)
+        measured_val = bool(pstages.get(sk, {}).get("full_known_validation_seconds"))
+        measured_lr = sk in pstages and sk not in {"dinov3:ssl", "dinov3:gram"}
         ckpt_s_ep = 2.5
         ep_s = train_s_ep + val_s_ep + ckpt_s_ep
         max_1c_h = (ep_s * max_ep) / 3600.0
@@ -335,26 +498,43 @@ def main(argv: list[str] | None = None) -> int:
         total_max_30 += max_1c_h * 5.0
         total_exp_30 += exp_1c_h * 5.0
         stage_table[sk] = {
+            "pilot_evidence": evidence[sk],
+            "budget_source": "draft_cap_estimate",
+            "throughput_source": "NVMe calibration, estimated weighted blend of four measured shapes",
+            "screening_scope": "E1/E4, known-only, foreground validation",
+            "calibrated_square_ips": round(wt[sk]["E1_ips"], 2),
+            "validation_time_source": "pilot_full_known_validation" if measured_val else "fallback_fraction_of_train",
+            "validation_fraction_assumption": None if measured_val else overhead,
+            "duration_source": "estimate_including_2.5s_checkpoint_overhead",
+            "expected_stop_fraction_assumption": spec["expected_stop_frac"],
             "budget_kind": spec["kind"],
             "proposed_max_budget": max_ep,
             "proposed_max_optimizer_steps": steps,
             "physical_batch_size": phys_b,
             "accumulation": accum,
             "effective_batch_size": eff_b,
+            "accumulation_schedule": [8, 16, 32] if sk == "resnet50:train" else [accum],
             "bucket_weighted_5c_ips": round(tps, 2),
             "patience": int(pol["patience"]),
             "primary_metric": pol["primary_metric"],
             "min_delta": _p_md(sk) if pol["primary_metric"] == "validation_loss" else float(pol["min_delta"]),
-            "min_delta_source": "pilot_calibrated" if (pol["primary_metric"] == "validation_loss" and _p_md(sk) is not None) else ("policy_fixed_0.001" if pol["primary_metric"] != "validation_loss" else "pending_pilot_curve"),
+            "min_delta_source": (
+                "policy_fixed_0.001" if pol["primary_metric"] != "validation_loss"
+                else "pilot_calibrated" if _p_md(sk) is not None else "pending_pilot_curve"
+            ),
             "pilot_selected_lr_multiplier": (pstages.get(sk) or {}).get("selected_lr_multiplier"),
-            "proposed_lr": (pstages.get(sk) or {}).get("selected_lr"),
+            "proposed_lr": proposed_rates[sk],
+            "lr_comparison_scope": "paired E1/E4 pilot endpoints with unequal screening lengths"
+                                   if measured_lr else None,
+            "lr_source": "measured_pilot_selection" if measured_lr else "reference_recipe_fallback",
+            "lr_gap": "DINOv3 pilot schedule scales nominal LR twice; shared optimizer needs review"
+                      if sk in {"dinov3:ssl", "dinov3:gram"} else None,
             "train_seconds_per_epoch": round(train_s_ep, 1),
             "val_seconds_per_epoch": round(val_s_ep, 1),
             "max_single_condition_hours": round(max_1c_h, 2),
             "max_five_conditions_hours": round(max_1c_h * 5.0, 2),
             "expected_single_condition_hours": round(exp_1c_h, 2),
             "expected_five_conditions_hours": round(exp_1c_h * 5.0, 2),
-            "rationale": spec["rationale"],
         }
 
     # 3. Stage approval map template (all awaiting researcher approval).
@@ -385,7 +565,11 @@ def main(argv: list[str] | None = None) -> int:
     stage_map_path = out_dir / "stage_approval_map_template.json"
     write_json(stage_map_path, stage_map_template)
 
-    # 4. Q8 production budget approval document (researcher-controlled flags strictly false!).
+    sig_cache_dir = study / "siglip2_text_cache"
+    sig_cache_files = sorted(sig_cache_dir.glob("*.safetensors")) if sig_cache_dir.is_dir() else []
+    sig_cache_fp = sig_cache_files[0].stem if len(sig_cache_files) == 1 else "678c6bffc065ec1e0f35c7bb32b69e5ec761f1073c77f0c4591ebc8707bec9ad"
+
+    # 4. Q8 draft with researcher-controlled approval flags disabled.
     budget_doc = {
         "schema": 2,
         "decision": "Q8",
@@ -396,7 +580,11 @@ def main(argv: list[str] | None = None) -> int:
         "previous_proposal_max_hours": 5684.65,
         "right_sized_max_30_runs_hours": round(total_max_30, 2),
         "right_sized_expected_30_runs_hours": round(total_exp_30, 2),
-        "pilot_compute_consumed_gpu_hours": round(float(ledger.get("consumed_gpu_seconds", 0.0)) / 3600.0, 4),
+        "pilot_compute_consumed_gpu_hours": pilot["recorded_gpu_hours"],
+        "pilot_snapshot": pilot,
+        "koleo_batch_choice": "pending_researcher_review",
+        "siglip2_assets": siglip_assets or None,
+        "koleo_nvme_comparisons": cal.get("dinov3_koleo_comparisons"),
         "selection_condition": "foreground",
         "dataloader": {"num_workers": 4, "persistent_workers": True, "pin_memory": True, "non_blocking": True, "prefetch_factor": 2},
         "bindings": {
@@ -411,8 +599,8 @@ def main(argv: list[str] | None = None) -> int:
             "annotation_policy_sha256": digest(ann_policy),
             "resolved_recipes": recipes_sha,
             "resource_reports": resource_reports_sha,
-            "siglip2_weights_sha256": "612923381c76ec5a9bed335d1c48827e3f2e506ac31b044b63b2031fadee6a0b",
-            "siglip2_text_cache_fingerprint": "678c6bffc065ec1e0f35c7bb32b69e5ec761f1073c77f0c4591ebc8707bec9ad",
+            "siglip2_weights_sha256": siglip_assets.get("weights_sha256"),
+            "siglip2_text_cache_fingerprint": sig_cache_fp,
         },
         "stages": stage_table,
     }
@@ -433,7 +621,11 @@ def main(argv: list[str] | None = None) -> int:
         "annotation_policy": str(ann_policy),
         "stage_approval_map_template": str(stage_map_path),
         "q8_budget_approval_document": str(budget_doc_path),
-        "pilot_summary": str(pilot_summary_path),
+        "pilot_summary": str(pilot_summary_path) if pilot_summary_path.is_file() else None,
+        "pilot_snapshot": pilot,
+        "stage_evidence": {key: state["status"] for key, state in evidence.items()},
+        "q8_production_budget_finalized": False,
+        "launch_authorized": False,
         "pilot_compute_consumed_gpu_hours": budget_doc["pilot_compute_consumed_gpu_hours"],
         "right_sized_max_30_runs_hours": budget_doc["right_sized_max_30_runs_hours"],
         "right_sized_expected_30_runs_hours": budget_doc["right_sized_expected_30_runs_hours"],

@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-28 — Updated the Q8 draft builder to distinguish pilot evidence, NVMe measurements and fallback estimates. Verified the study cache, six recipes and all approval flags. Three regression tests passed.
+
 - 2026-12-28 — Consolidated the Windows runtime on `main`, updated both disabled supervisor actions, verified the existing NVMe receipt and restored the synthetic parity fixture. Added explicit pilot and queue authorization checks. The 112 focused tests and registry validation passed.
 
 - 2026-12-28 — Integrated finalized `Q1`–`Q13`/`Q8` stack onto `main` after Codex `5424b79`, resolved `BUG-018`/`BUG-024`/`BUG-025`/`BUG-026`, built & verified NVMe `relocation_receipt.json` (`c254bb48...`), `cohort.csv` (`88db0e3f...`), `dataset.json` (`5f27b884...`), `K=8` `known_train` bucket bank (`51d03205...`), pixel-verified `E5` noise atlas (`415571e1...`), final NVMe 11-stage × 4-bucket + `0..16`-worker calibration (`1d60223f...`, `0` OOMs/overflows/WDDM paging, `nw=4` `4,431.3 img/s` steady, DINOv3 KoLeo `b=16 vs 4` `+56.9%` SSL / `+87.0%` Gram), Q8 NVMe budget proposal (`3349880c...`, `153.19 h` naive pilots, `5,684.65 h` max upper bound), and launch-gated `sequential_30run_queue.json` (`7d562cda...`). Verified `46/46` focused tests, `run_study.py --validate`, `optimization_policy.py validate-recipes`, and fail-closed `--launch`. The receipt and final Q8, recipe and launch approvals were pending at that checkpoint.

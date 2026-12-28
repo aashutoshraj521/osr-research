@@ -1,5 +1,22 @@
 # Project status
 
+## Q8 draft evidence review (2026-12-28)
+
+- **Last updated** 2026-12-28 IST.
+- **Phase** Pre-training evidence review.
+- **Scope** Inspect existing pilot outputs and prepare the unapproved Q8 package.
+- **Implementation** The builder checks the receipt identity, paired histories, pilot settings, selected rates and loss thresholds. It distinguishes completed, partial and missing stages. The verified SigLIP 2 study cache supersedes the calibration cache.
+- **Files** `scripts/build_approval_package.py`, `tests/test_approval_package.py`, the status, decision, changelog and defect records.
+- **Commands** Project interpreter with `-B -m unittest discover -s tests -p test_approval_package.py -v` and `scripts/build_approval_package.py`. Checked process state, ledger sums, calibration bindings, draft approval flags, recipe loaders and hashes.
+- **Measured results** Ledger through 21:56:13 IST records 16,496.282 seconds (4.5823 GPU hours) in completed segments. Six completed stage reports matched the cohort and intended screen. ConvNeXt V2 fine-tuning was partial. SigLIP 2 and three DINOv3 stages lacked completed evidence.
+- **Verification** Three regression tests passed. All six recipe hashes, six report hashes, 55 stage templates and 11 budget entries verified. All approval and launch flags are false.
+- **Limits** The active continuation uses the earlier interpreter. No redirected console logs were available. The first process exited at the ConvNeXt V2 transfer boundary. The concurrent pilot runner edit is separate from this checkpoint. See BUG-032 and BUG-034.
+- **Pending work** Review completed continuation evidence before revising the draft. Check DINOv3 scaling and the physical batch comparison.
+- **Approvals** Exact caps, LR, accumulation, loss thresholds, KoLeo batch, resource evidence, recipes, stage approvals and launch remain pending.
+- **Evidence** `C:/OSR-Training/study/approval_package/APPROVAL_PACKAGE.json`, `q8_production_budget_approval.json`, and the existing pilot ledger and stage reports under `C:/OSR-Training/pilots/q8-bounded-v1`.
+- **Git** Baseline `3453c5f`, integrated calibration `5d50b02`.
+
+
 ## Windows runtime consolidation and receipt verification (2026-12-28)
 
 - **Last updated** 2026-12-28 IST.
