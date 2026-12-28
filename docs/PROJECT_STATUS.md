@@ -1,5 +1,13 @@
 # Project status
 
+## NVMe copy started for run_prod_c992530a1e9c (2026-12-28)
+
+- **Last updated** 2026-12-28 07:36:23 IST. **Phase** Storage migration. **Approved scope** Copy production, analysis, stable acquisition files, the original YAML and verified validation XML.
+- **Progress and files** Robocopy started the production tree under the NVMe training root. This checkpoint updates project status and the changelog. External logs are under `migration-logs/`.
+- **Commands and results** Checked running processes, locks, free space and SHA-256 of the construction receipt, YAML and validation XML. All three hashes matched. The empty destination had 769,471,008,768 B free. Robocopy uses `/Z /COPY:DAT /DCOPY:DAT /R:3 /W:5 /XJ`.
+- **Verification and limitations** The completed production audit remains the source evidence. Destination checks are pending. The download supervisor continues updating its state and log.
+- **Next steps and approvals** Verify file sets, sizes, timestamps, hashes and the construction snapshot. Hold the live files, activation and source cleanup. No methodological decision is involved. See the [migration audit](storage/SSD_MIGRATION_AUDIT.md) and [BUG-018](BUG_TRACKER.md). Source milestone `87b3fb9`.
+
 ## C0 + D_adapt production complete and verified (2026-12-27)
 
 - **Last updated** 2026-12-27 17:57 UTC. The supervisor recorded completion at 17:53:25 UTC (23:23:25 IST).

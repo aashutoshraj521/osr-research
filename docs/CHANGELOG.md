@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-28 — Started the restartable NVMe copy for `run_prod_c992530a1e9c` at 07:36:23 IST. The two live download supervisor files are deferred.
+
 - 2026-12-27 — Completed C0 + D_adapt production for `run_prod_c992530a1e9c`. The three receipts agree. Full verification passed for 672,574 nonempty foreground images with zero integrity errors. Published [aggregate results](PROJECT_STATUS.md#c0--d_adapt-production-complete-and-verified-2026-12-27) for 671,622 active instances, including split counts, duplicate dispositions, storage, runtime and geometry.
 
 - 2026-12-27 — Independent full-pixel verification passed for `run_prod_c992530a1e9c`. The geometry summary is available and the supervisor is checking the construction snapshot before issuing the final receipt.
