@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-28 — Completed all 11/11 bounded Q8 optimization pilots (`7.7603 / 24.00 GPU h`, fixing 1-line `convnextv2` `transfer_encoder` call in `scripts/run_bounded_pilots.py`), built the consolidated unapproved approval package (`C:/OSR-Training/study/approval_package/`, right-sized `1,883.82 h` max / `1,376.20 h` expected vs `5,684.65 h` naive, SigLIP 2 NVMe cache `308db300...`), and verified the genuine 30-run no-training preflight (`0` non-approval blockers; all `94` blockers are solely researcher-controlled approvals). Documented `BUG-032` DINOv3 double-scaling caveat and stopped cleanly at the final approval gate.
+
 - 2026-12-28 — Updated the Q8 draft builder to distinguish pilot evidence, NVMe measurements and fallback estimates. Verified the study cache, six recipes and all approval flags. Three regression tests passed.
 
 - 2026-12-28 — Consolidated the Windows runtime on `main`, updated both disabled supervisor actions, verified the existing NVMe receipt and restored the synthetic parity fixture. Added explicit pilot and queue authorization checks. The 112 focused tests and registry validation passed.

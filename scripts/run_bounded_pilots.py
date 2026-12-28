@@ -1421,7 +1421,7 @@ def main(argv: list[str] | None = None) -> int:
                 clf = build_convnextv2_model(cfg_cnx, num_classes, "finetune")
                 if p_ckpt.is_file():
                     st = torch.load(p_ckpt, map_location="cpu", weights_only=True)["model"]
-                    transfer_encoder(clf, {k.removeprefix("encoder."): v for k, v in st.items() if k.startswith("encoder.")})
+                    transfer_encoder(clf, st)
                 return clf
             res = _run_classification_stage(sk, sp, tr, va, num_classes, out_dir, ledger, device, build_fn=_build_cnx_ft, weight_decay=0.05, precision_mode="bf16")
         elif sk == "siglip2:finetune":
