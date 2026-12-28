@@ -1,8 +1,12 @@
 """Fixed-grid SigLIP 2 image tower and known-class image-text classifier."""
 
+import math
+
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from models.pos_embed import deterministic_bicubic_interpolate_2d
 
 SIGLIP2_MODEL_ID = "siglip2_base_patch16_224"
 
@@ -42,7 +46,26 @@ class Siglip2Classifier(nn.Module):
                 f"SigLIP 2 rectangular inputs must be positive multiples of {self.patch_size}, got {hw}"
             )
         interpolate = hw != (self.input_size, self.input_size)
-        return self.vision(pixel_values=images, interpolate_pos_encoding=interpolate).pooler_output
+        if not interpolate:
+            return self.vision(pixel_values=images, interpolate_pos_encoding=False).pooler_output
+        # Differentiable deterministic bicubic pos_embed interpolation (BUG-025 Option A).
+        emb = self.vision.embeddings
+        target_dtype = emb.patch_embedding.weight.dtype
+        patch_embeds = emb.patch_embedding(images.to(dtype=target_dtype))
+        hidden_states = patch_embeds.flatten(2).transpose(1, 2)
+        num_positions = emb.position_embedding.weight.shape[0]
+        src_side = int(math.isqrt(num_positions))
+        dim = hidden_states.shape[-1]
+        new_h, new_w = h // self.patch_size, w // self.patch_size
+        pos_grid = emb.position_embedding.weight.unsqueeze(0).reshape(1, src_side, src_side, dim).permute(0, 3, 1, 2)
+        patch_pos_embed = deterministic_bicubic_interpolate_2d(
+            pos_grid, (new_h, new_w), antialias=False, align_corners=False,
+        )
+        patch_pos_embed = patch_pos_embed.permute(0, 2, 3, 1).view(1, -1, dim).to(hidden_states.dtype)
+        hidden_states = hidden_states + patch_pos_embed
+        encoder_outputs = self.vision.encoder(inputs_embeds=hidden_states)
+        last_hidden_state = self.vision.post_layernorm(encoder_outputs.last_hidden_state)
+        return self.vision.head(last_hidden_state) if self.vision.use_head else last_hidden_state
 
     def matching(self, pooled):
         with torch.autocast(pooled.device.type, enabled=False):

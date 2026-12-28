@@ -17,6 +17,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
+from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
 from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
 from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
 
@@ -593,7 +594,7 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
     progress_path = stage1_dir / "progress.json"
     history: list[dict] = []
     status: dict = {}
-    monitor = CheckpointManager(classification=False, contrastive=True, warmup=math.ceil(s1["warmup_updates"] / updates_per_epoch))
+    monitor = CheckpointManager(stage_key="vit:supcon_stage1", warmup=math.ceil(s1["warmup_updates"] / updates_per_epoch))
     if any(r.partition != "known_train" for r in training_dataset.rows):
         raise ValueError("Stage 1 requires known training")
     if validation_dataset is None or any(r.partition != "known_validation" for r in validation_dataset.rows):
@@ -627,6 +628,10 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
             torch.cuda.reset_peak_memory_stats(device)
         training_dataset.epoch = epoch
         sampler_telemetry = None
+        s1_opts = worker_loader_kwargs(
+            s1["workers"], pin_memory=s1["pin_memory"], device_type=device.type,
+            prefetch_factor=resolve_prefetch_factor(s1), persistent_workers=s1.get("persistent_workers"),
+        )
         if batch_sampler is not None:
             if hasattr(batch_sampler, "plan_epoch"):
                 sampler_telemetry = batch_sampler.plan_epoch(epoch)
@@ -636,9 +641,8 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
             loader = DataLoader(
                 training_dataset,
                 batch_sampler=batch_sampler,
-                num_workers=s1["workers"],
-                pin_memory=s1["pin_memory"],
                 worker_init_fn=make_worker_init_fn(run_id, epoch),
+                **s1_opts,
             )
         else:
             bsz = sampler_cfg["classes_per_batch"] * sampler_cfg["samples_per_class"]
@@ -647,10 +651,9 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
                 batch_size=bsz,
                 shuffle=True,
                 generator=torch_gen,
-                num_workers=s1["workers"],
-                pin_memory=s1["pin_memory"],
                 worker_init_fn=make_worker_init_fn(run_id, epoch),
                 drop_last=sampler_cfg["drop_last"],
+                **s1_opts,
             )
         row = train_stage1_epoch(model, loader, optimizer, scheduler, recipe, device, dtype, scaler)
         if row["updates"] != updates_per_epoch:
@@ -728,23 +731,26 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
     run_id = run["paired_run"]
     torch_gen = torch.Generator().manual_seed(seed("supcon_stage2_sampler", run=run_id, stream="train"))
     val_gen = torch.Generator().manual_seed(seed("supcon_stage2_sampler", run=run_id, stream="known_validation"))
+    s2_opts = worker_loader_kwargs(
+        s2["workers"], pin_memory=s2["pin_memory"], device_type=device.type,
+        prefetch_factor=resolve_prefetch_factor(s2), persistent_workers=s2.get("persistent_workers"),
+    )
     options = {
         "batch_size": s2["micro_batch_size"],
-        "num_workers": s2["workers"],
-        "pin_memory": s2["pin_memory"],
         "drop_last": False,
+        **s2_opts,
     }
     use_bucketed_s2 = hasattr(training_dataset, "shapes") and getattr(training_dataset, "operation", "E1") != "E1"
     if use_bucketed_s2:
         train_bs = training_dataset.batch_sampler(s2["micro_batch_size"])
         val_bs = validation_dataset.batch_sampler(s2["micro_batch_size"]) if hasattr(validation_dataset, "batch_sampler") else None
         train_loader = DataLoader(
-            training_dataset, batch_sampler=train_bs, num_workers=s2["workers"],
-            pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run_id),
+            training_dataset, batch_sampler=train_bs,
+            worker_init_fn=make_worker_init_fn(run_id), **s2_opts,
         )
         val_loader = (
-            DataLoader(validation_dataset, batch_sampler=val_bs, num_workers=s2["workers"],
-                       pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run_id))
+            DataLoader(validation_dataset, batch_sampler=val_bs,
+                       worker_init_fn=make_worker_init_fn(run_id), **s2_opts)
             if val_bs is not None else DataLoader(validation_dataset, shuffle=False, generator=val_gen,
                                                   worker_init_fn=make_worker_init_fn(run_id), **options)
         )
@@ -766,7 +772,7 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
     progress_path = stage2_dir / "progress.json"
     history: list[dict] = []
     status: dict = {}
-    monitor = CheckpointManager(warmup=math.ceil(s2["warmup_updates"] / updates_per_epoch))
+    monitor = CheckpointManager(stage_key="vit:linear_probe", warmup=math.ceil(s2["warmup_updates"] / updates_per_epoch))
     if resume:
         status = json.loads(progress_path.read_text(encoding="utf-8"))
         state = read_checkpoint(stage_epoch_path(stage2_dir, status["epoch"]), status["latest_sha256"])

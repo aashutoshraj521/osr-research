@@ -38,9 +38,12 @@ def build_pilot_matrix(
     compare_progressive: bool | None = None,
     paired_seed: int = 42,
     sample_exposure_budget: int | None = None,
+    selection_condition: str = "foreground",
 ) -> dict:
     """Construct a bounded, paired pilot comparison matrix without executing training."""
     spec = get_policy_recipe(stage_key)
+    if selection_condition not in {"original", "foreground"}:
+        raise ValueError(f"selection_condition must be 'original' or 'foreground', got {selection_condition!r}")
     if set(conditions) != {"original", "foreground"}:
         raise ValueError("Pilot comparison requires paired ('original', 'foreground') conditions")
     if compare_progressive is None:
@@ -87,6 +90,7 @@ def build_pilot_matrix(
                     "paired_seed": int(paired_seed),
                     "sample_exposure_budget": sample_exposure_budget,
                     "selection_partition": "known_validation",
+                    "selection_condition": selection_condition,
                 })
     return {
         "stage_key": stage_key,
@@ -95,6 +99,7 @@ def build_pilot_matrix(
         "requires_shared_winning_recipe_across_conditions": True,
         "separate_from_full_production_osr_eval": True,
         "unknown_test_samples_allowed_for_selection": False,
+        "selection_condition": selection_condition,
         "loss_only_selection_warning": (
             "Do not treat lower MAE, FCMAE, SSL, or SupCon loss alone as proof of superior semantic learning."
             if stage_key in REPRESENTATION_ONLY_LOSS_STAGES

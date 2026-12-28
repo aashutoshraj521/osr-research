@@ -56,6 +56,7 @@ def small_config():
     cfg["optimizer"].update(steps=2, warmup_steps=0, temperature_warmup_steps=0, freeze_last_steps=0)
     cfg["runtime"].update(micro_batch_size=2, accumulation=2, checkpoint_every=1)
     cfg["gram"].update(steps=1, crop_size=48, refresh_from_step=1, refresh_every=1)
+    cfg["validation"].update(knn_k=2, reference_per_class=2, interval_steps=1, batch_size=2)
     cfg["linear"].update(epochs=1, batch_size=2)
     return cfg
 
@@ -262,16 +263,25 @@ class DinoTests(unittest.TestCase):
             batches = loader(train, workers, device, batch_size=2)
             example = next(iter(batches))
             torch.testing.assert_close(example["global"][0], train[0]["global"])
+            from dinov3.knn import DINOv3KNNEvaluator
+            from dinov3.linear import make_dataset as _mk_ds
+            knn_ev = DINOv3KNNEvaluator(
+                _mk_ds(samples, {"known_train"}, "foreground", base, train=False),
+                _mk_ds(samples, {"known_validation"}, "foreground", base, train=False),
+                num_classes=len(classes.classes), runtime=cfg["runtime"],
+                knn_config=cfg["validation"], selection_condition="foreground",
+                device=device, seed_run=str(cfg["seed"]),
+            )
             clean, restart = root / "clean", root / "restart"
-            fit_ssl(train, clean, base, device, report=lambda _: None)
+            fit_ssl(train, clean, base, device, report=lambda _: None, knn_evaluator=knn_ev)
 
             def interrupt(row):
                 if row.get("step") == 2:
                     raise InterruptedError
 
             with self.assertRaises(InterruptedError):
-                fit_ssl(train, restart, base, device, report=interrupt)
-            fit_ssl(train, restart, base, device, resume=True, report=lambda _: None)
+                fit_ssl(train, restart, base, device, report=interrupt, knn_evaluator=knn_ev)
+            fit_ssl(train, restart, base, device, resume=True, report=lambda _: None, knn_evaluator=knn_ev)
             _, expected = completed_ssl(clean, base, "ssl")
             _, resumed = completed_ssl(restart, base, "ssl")
             for role in ("student", "teacher"):
@@ -279,19 +289,19 @@ class DinoTests(unittest.TestCase):
                     torch.testing.assert_close(resumed[role][key], param, rtol=0, atol=0)
             with patch("dinov3.trainer.git_commit", return_value="0" * 40):
                 with self.assertRaisesRegex(ValueError, "original code revision"):
-                    fit_ssl(train, restart, base, device, resume=True, report=lambda _: None)
+                    fit_ssl(train, restart, base, device, resume=True, report=lambda _: None, knn_evaluator=knn_ev)
             corrupted = root / "corrupt.pt"
             corrupted.write_bytes(b"corrupt checkpoint")
             with self.assertRaisesRegex(ValueError, "integrity check"):
                 read_checkpoint(corrupted, base)
             second = base_identity(cfg, identity, "DINOV3-E4", "foreground")
             with self.assertRaisesRegex(ValueError, "different condition"):
-                fit_ssl(foreground, clean, second, device, resume=True)
-            fit_ssl(foreground, root / "foreground", second, device, report=lambda _: None)
+                fit_ssl(foreground, clean, second, device, resume=True, knn_evaluator=knn_ev)
+            fit_ssl(foreground, root / "foreground", second, device, report=lambda _: None, knn_evaluator=knn_ev)
             _, paired = completed_ssl(root / "foreground", second, "ssl")
             self.assertEqual(expected["initial_weights_sha256"], paired["initial_weights_sha256"])
             gram_train = SSLDataset(samples, "original", MultiCrop(cfg["crops"], anchor_size=48), run_seed=42)
-            fit_ssl(gram_train, clean, base, device, gram=True, report=lambda _: None)
+            fit_ssl(gram_train, clean, base, device, gram=True, report=lambda _: None, knn_evaluator=knn_ev)
             _, gram = completed_ssl(clean, base, "gram")
             self.assertEqual(gram["progress"]["anchor_refreshes"], 1)
             continued = schedules(cfg, 1, 2)

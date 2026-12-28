@@ -490,20 +490,23 @@ def _eval_loader(
             training=False,
             seed_run=seed_run,
         )
-        if ds.operation != "E1":
-            return DataLoader(
-                ds,
-                batch_sampler=ds.batch_sampler(batch_size),
-                num_workers=settings["stage2"]["workers"],
-                pin_memory=settings["stage2"]["pin_memory"],
-            )
-        return DataLoader(
-            ds,
-            batch_size=batch_size,
-            shuffle=False,
-            num_workers=settings["stage2"]["workers"],
-            pin_memory=settings["stage2"]["pin_memory"],
+        from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
+
+        s2_opts = worker_loader_kwargs(
+            settings["stage2"]["workers"], pin_memory=settings["stage2"]["pin_memory"], device_type="cuda",
+            prefetch_factor=resolve_prefetch_factor(settings["stage2"]),
+            persistent_workers=settings["stage2"].get("persistent_workers"),
         )
+        if ds.operation != "E1":
+            return DataLoader(ds, batch_sampler=ds.batch_sampler(batch_size), **s2_opts)
+        return DataLoader(ds, batch_size=batch_size, shuffle=False, **s2_opts)
+    from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
+
+    s2_opts = worker_loader_kwargs(
+        settings["stage2"]["workers"], pin_memory=settings["stage2"]["pin_memory"], device_type="cuda",
+        prefetch_factor=resolve_prefetch_factor(settings["stage2"]),
+        persistent_workers=settings["stage2"].get("persistent_workers"),
+    )
     img_recipe = {
         "mean": settings["mean"],
         "std": settings["std"],
@@ -511,13 +514,7 @@ def _eval_loader(
         "flip_probability": 0.0,
     }
     ds = PairedDataset(cohort.samples, partitions, condition, img_recipe)
-    return DataLoader(
-        ds,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=settings["stage2"]["workers"],
-        pin_memory=settings["stage2"]["pin_memory"],
-    )
+    return DataLoader(ds, batch_size=batch_size, shuffle=False, **s2_opts)
 
 
 @torch.inference_mode()

@@ -100,3 +100,41 @@ Approved strictly as **provisional calibration candidates** (not final productio
 - Updated `calibration.py` (`NVME_WORKER_SWEEP = (0, 2, 4, 8, 12, 16)`, `APPROVED_PROVISIONAL_CANDIDATES`, `dinov3` KoLeo `b=4 vs 16` review flag, `POST_EXCLUSION_PROVISIONAL_KNOWN_TRAIN_COUNT = 412,580`) passes `test_batch_calibration.py` `10/10` (`0.055s`).
 
 **What remains blocked** before `--mode final` and recipe approval: (1) Codex verification + `relocation_receipt.json` (`BUG-018`) + `C:/OSR-Training/study/dataset.json`; (2) `BUG-024` patch integration + researcher-approved `RD-016` class manifest + `prepare_cohort.py` (with full XML check); (3) `known_train`-only frozen bucket bank + `E5` noise atlas; (4) `BUG-025` fix; (5) post-NVMe full `1..128` sweep across representative frequent + max-area rectangular buckets from the frozen bank, full `0, 2, 4, 8, 12, 16` worker sweep, and `approved: true` researcher sign-off (`scripts/run_study.py::_verify_resource_report` remains untouched).
+
+
+## Final NVMe 11-stage × 4-bucket & `0..16`-worker calibration results (`2026-12-28`, `approved: false`)
+
+Executed on verified NVMe storage (`C:/OSR-Training/study/dataset.json`, `relocation_receipt.json` `c254bb48...` tied to Codex `5424b79` `deep=True` snapshot `58539998...`, approved `RD-016` manifest `fc6b0160...`, `K=8` frozen bank `51d03205...`, `E5` noise atlas `415571e1...`, `128` real `known_train` images `32×4`, `K=700`, `2` warmup + `3` timed full accumulated updates). Machine-readable report: `C:/OSR-Training/study/final_nvme_batch_calibration_report.json` (`SHA-256: 1d60223f13e289b2b47233f83a52486266fbb4d8b662c4920a0d0a270de64ca2`, `provisional: false, approved: false`, `dataset-receipt.json` from `validate_training_data.py` remains pending before `run_study.py --execute`).
+
+**Zero OOMs, zero AMP overflows, zero WDDM paging, and zero `BUG-025` failures across all 11 stages × 4 buckets (`224×224` baseline, `192×256` #1 frequent `111,099` samples, `160×320` max-area `51,200` px, `96×512` extreme `5.33:1`).**
+
+| Stage | `224×224` (img/s, MiB, hr) | `192×256` (#1 freq.) | `160×320` (max area) | `96×512` (extreme AR) | Recommended `b×a=B` (pending approval) |
+| --- | --- | --- | --- | --- | --- |
+| `resnet50:train` | `b32`: `455.92`, `1,950`, `83.7%` | `b32`: `458.06`, `1,884`, `84.0%` | `b32`: `441.54`, `1,984`, `83.5%` | `b16`: `416.43` (`b32`: `395.54`) | **`32×8=256`** (`512/1024`) |
+| `vit:supcon_stage1` | `b32`: `117.69`, `2,380`, `81.5%` | `b32`: `119.47` (`b16`: `115.61`) | `b32`: `114.78` (`b16`: `113.95`) | `b32`: `120.98` (`b16`: `117.20`) | **`32×4=128`** (`8×4` preserved) |
+| `vit:linear_probe` | `b64`: `852.27` (`b128`: `887.74`) | `b64`: `876.70` (`b128`: `894.43`) | `b64`: `850.31` (`b128`: `884.48`) | `b64`: `891.91` (`b128`: `909.57`) | **`64×2=128`** (5%-tie rule) |
+| `hiera:mae_pretrain` | `b64`: `291.85` (`b128`: `289.53`) | `b64`: `301.28` (`b128`: `288.79`) | `b128`: `283.45` (`b64`: `260.63`) | `b64`: `301.07` (`b128`: `292.90`) | **`64×2=128`** (`65.8–67.0%` hr vs `47.5%`) |
+| `hiera:finetune` | `b64`: `171.23`, `8,422`, `51.9%` | `b64`: `174.73`, `8,162`, `53.2%` | `b64`: `165.87`, `8,266`, `52.7%` | `b64`: `179.87`, `8,162`, `53.2%` | **`64×2=128`** (`b128` drops to `15.3–18.8%` hr) |
+| `dinov3:ssl` | `b16`: `23.67` (`b4`: `15.08`, `+56.9%`) | `b16`: `23.99` (`b4`: `15.66`) | `b16`: `22.99` (`b4`: `15.14`) | `b32`: `22.06` (`b16`: `20.41`) | **`16×2=32`\* (`b4 vs 16` KoLeo)** |
+| `dinov3:gram` | `b16`: `11.22` (`b4`: `6.00`, `+87.0%`; `b32`: `11.89`) | `b16`: `11.24` (`b32`: `12.06`) | `b16`: `11.99` (`b32`: `11.80`) | `b16`: `12.39` (`b32`: `12.21`) | **`16×2=32`\* (`b4 vs 16` KoLeo)** |
+| `dinov3:linear_probe` | `b16`: `237.61`, `646`, `89.9%` | `b16`: `251.52`, `646`, `89.9%` | `b16`: `237.23`, `648`, `89.9%` | `b16`: `248.56`, `646`, `89.9%` | **`16×1=16`** (locked) |
+| `convnextv2:fcmae_pretrain` | `b16`: `54.79` (`b8`: `54.10`, `b32`: `48.44`) | `b32`: `51.59` (`b16`: `48.17`, `b8`: `29.56`) | `b16`: `54.10` (`b32`: `49.78`) | `b16`: `57.50` (`b32`: `52.69`) | **`16×8=128`** (shared w/ FT, `>62%` hr) |
+| `convnextv2:finetune` | `b16`: `68.70` (`b32`: `69.59`) | `b16`: `77.53` (`b32`: `70.34`) | `b16`: `72.68` (`b32`: `67.22`) | `b16`: `76.83` (`b32`: `70.23`) | **`16×8=128`** (`66.6–67.8%` hr) |
+| `siglip2:finetune` | `b16`: `173.80` (`b32`: `178.28`) | `b16`: `189.23` (`b32`: `196.82`) | `b32`: `186.78` (`b16`: `169.32`) | `b16`: `186.00` (`b32`: `179.56`) | **`16×2=32` or `32×1=32`** (`>73%` hr) |
+
+### NVMe DataLoader sweep (`batch_size=32`, Windows `spawn`, `14` compact configs)
+
+| `num_workers` | `pin_memory` | `persistent_workers` | `prefetch_factor` | Steady wait (ms) | Median H2D (ms) | Steady img/s (`32/(wait+H2D)`) | Total img/s (incl. one-time spawn) |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `0` | `False` | `False` | `None` | `120.90` | `2.18` | `260.0` | `215.37` |
+| `0` | `True` | `False` | `None` | `132.68` | `1.15` | `239.1` | `212.28` |
+| `2` | `True` | `True` | `2` | `0.13` | `7.85` | `4,008.3` | `11.46` |
+| **`4`** | **`True`** | **`True`** | **`2`** | **`0.12`** | **`7.10`** | **`4,431.3`** | `3.73` |
+| `4` | `True` | `True` | `4` | `0.16` | `7.69` | `4,072.5` | `3.73` |
+| `4` | `False` | `True` | `4` | `0.34` | `19.99` | `1,574.5` | `3.19` |
+| `4` | `True` | `False` | `2` | `0.08` | `8.64` | `3,667.3` | `3.33` |
+| `8` | `True` | `True` | `4` | `0.12` | `7.21` | `4,362.9` | `1.88` |
+| `12` | `True` | `True` | `4` | `0.13` | `7.62` | `4,130.7` | `1.38` |
+| `16` | `True` | `True` | `2` | `0.14` | `7.24` | `4,337.8` | `0.94` |
+
+*(Note: `total_tps` includes the one-time Windows `spawn` startup inside `iter(loader)` across only 4 batches; with `persistent_workers=True`, workers spawn once per run, so steady-state throughput governs epochs. `nw=4, pin=True, persistent_workers=True, prefetch_factor=2, non_blocking=True` delivers peak `4,431.3 img/s` steady with minimal RAM/spawn overhead — `2.8×` faster H2D than `pin_memory=False` and `5×` faster than `vit:linear_probe`'s `894 img/s` peak.)*

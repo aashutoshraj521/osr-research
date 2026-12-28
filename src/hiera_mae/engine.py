@@ -18,6 +18,7 @@ from torch.utils.data import DataLoader
 
 from models.hiera import HieraBase224Classifier
 from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
+from experiments.dataloader import SharedEpoch, resolve_prefetch_factor, worker_loader_kwargs
 from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
 from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
 
@@ -511,13 +512,19 @@ def fit_stage1(
         sampler_rng = torch.Generator().manual_seed(seed("hiera_mae_stage1_sampler", run=run["paired_run"], stream="train"))
         use_bucketed = hasattr(training_dataset, "shapes") and getattr(training_dataset, "operation", "E1") != "E1"
         batch_sampler = training_dataset.batch_sampler(s1["micro_batch_size"]) if use_bucketed else None
+        s1_loader_opts = worker_loader_kwargs(
+            s1["workers"],
+            pin_memory=s1["pin_memory"],
+            device_type=device.type,
+            prefetch_factor=resolve_prefetch_factor(s1),
+            persistent_workers=s1.get("persistent_workers"),
+        )
         if batch_sampler is not None:
             loader = DataLoader(
                 training_dataset,
                 batch_sampler=batch_sampler,
-                num_workers=s1["workers"],
-                pin_memory=s1["pin_memory"],
                 worker_init_fn=make_worker_init_fn(run["paired_run"]),
+                **s1_loader_opts,
             )
         else:
             loader = DataLoader(
@@ -525,10 +532,9 @@ def fit_stage1(
                 batch_size=s1["micro_batch_size"],
                 shuffle=True,
                 generator=sampler_rng,
-                num_workers=s1["workers"],
-                pin_memory=s1["pin_memory"],
                 worker_init_fn=make_worker_init_fn(run["paired_run"]),
                 drop_last=False,
+                **s1_loader_opts,
             )
         updates_per_epoch = math.ceil(len(loader) / s1["accumulation"])
         optimizer, scheduler = optimizer_and_scheduler(model, s1, updates_per_epoch * s1["epochs"])
@@ -536,7 +542,7 @@ def fit_stage1(
         progress_path = stage1_dir / "progress.json"
         history: list[dict] = []
         status: dict = {}
-        monitor = CheckpointManager(classification=False, contrastive=False, warmup=math.ceil(s1["warmup_updates"] / updates_per_epoch))
+        monitor = CheckpointManager(stage_key="hiera:mae_pretrain", warmup=math.ceil(s1["warmup_updates"] / updates_per_epoch))
         if any(r.partition != "known_train" for r in training_dataset.rows):
             raise ValueError("Stage 1 requires known training")
         if validation_dataset is None or any(r.partition != "known_validation" for r in validation_dataset.rows):
@@ -630,18 +636,25 @@ def fit_stage2(
         s2 = recipe["stage2"]
         sampler_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="train"))
         val_rng = torch.Generator().manual_seed(seed("hiera_mae_stage2_sampler", run=run["paired_run"], stream="known_validation"))
-        opts = {"batch_size": s2["micro_batch_size"], "num_workers": s2["workers"], "pin_memory": s2["pin_memory"], "drop_last": False}
+        s2_loader_opts = worker_loader_kwargs(
+            s2["workers"],
+            pin_memory=s2["pin_memory"],
+            device_type=device.type,
+            prefetch_factor=resolve_prefetch_factor(s2),
+            persistent_workers=s2.get("persistent_workers"),
+        )
+        opts = {"batch_size": s2["micro_batch_size"], "drop_last": False, **s2_loader_opts}
         use_bucketed_s2 = hasattr(training_dataset, "shapes") and getattr(training_dataset, "operation", "E1") != "E1"
         if use_bucketed_s2:
             train_bs = training_dataset.batch_sampler(s2["micro_batch_size"])
             val_bs = validation_dataset.batch_sampler(s2["micro_batch_size"]) if hasattr(validation_dataset, "batch_sampler") else None
             train_loader = DataLoader(
-                training_dataset, batch_sampler=train_bs, num_workers=s2["workers"],
-                pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run["paired_run"]),
+                training_dataset, batch_sampler=train_bs,
+                worker_init_fn=make_worker_init_fn(run["paired_run"]), **s2_loader_opts,
             )
             val_loader = (
-                DataLoader(validation_dataset, batch_sampler=val_bs, num_workers=s2["workers"],
-                           pin_memory=s2["pin_memory"], worker_init_fn=make_worker_init_fn(run["paired_run"]))
+                DataLoader(validation_dataset, batch_sampler=val_bs,
+                           worker_init_fn=make_worker_init_fn(run["paired_run"]), **s2_loader_opts)
                 if val_bs is not None else DataLoader(validation_dataset, shuffle=False, generator=val_rng,
                                                       worker_init_fn=make_worker_init_fn(run["paired_run"]), **opts)
             )
@@ -656,7 +669,7 @@ def fit_stage2(
         progress_path = stage2_dir / "progress.json"
         history: list[dict] = []
         status: dict = {}
-        monitor = CheckpointManager(warmup=math.ceil(s2["warmup_updates"] / updates_per_epoch))
+        monitor = CheckpointManager(stage_key="hiera:finetune", warmup=math.ceil(s2["warmup_updates"] / updates_per_epoch))
 
         if resume:
             status = json.loads(progress_path.read_text(encoding="utf-8"))

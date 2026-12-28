@@ -38,14 +38,14 @@ def main(argv=None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     rec = sub.add_parser("recommend", help="Compare candidate ImageNet-1K splits using meta.mat taxonomy")
-    rec.add_argument("--meta-mat", type=Path, default=Path("D:/OSR-Datasets/devkit/data/meta.mat"))
-    rec.add_argument("--class-distribution", type=Path, default=Path("D:/OSR-Datasets/inventory/class_distribution.csv"))
+    rec.add_argument("--meta-mat", type=Path, default=Path("C:/OSR-Training/acquisition/devkit/data/meta.mat"))
+    rec.add_argument("--class-distribution", type=Path, default=Path("C:/OSR-Training/acquisition/inventory/class_distribution.csv"))
     rec.add_argument("--strategy", choices=STRATEGIES, default="branch_balanced_random")
     rec.add_argument("--difficulty-tiers", type=int, choices=(2, 3), default=2)
     rec.add_argument("--output", type=Path)
 
     gen = sub.add_parser("generate", help="Write one PROPOSED (unapproved) ClassSplit-compatible manifest")
-    gen.add_argument("--meta-mat", type=Path, default=Path("D:/OSR-Datasets/devkit/data/meta.mat"))
+    gen.add_argument("--meta-mat", type=Path, default=Path("C:/OSR-Training/acquisition/devkit/data/meta.mat"))
     gen.add_argument("--class-distribution", type=Path)
     gen.add_argument("--name", required=True)
     gen.add_argument("--known", type=int, required=True)

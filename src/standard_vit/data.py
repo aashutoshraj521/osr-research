@@ -234,7 +234,23 @@ class PairedDataset(Dataset):
         self.transform = InputTransform(recipe)
         self.flip_probability = recipe["flip_probability"] if training else 0.0
         self.run = run
-        self.epoch = 0
+        self._shared_epoch = None
+        self._epoch_value = 0
+
+    @property
+    def epoch(self) -> int:
+        return self._shared_epoch.value if self._shared_epoch is not None else self._epoch_value
+
+    @epoch.setter
+    def epoch(self, value: int) -> None:
+        v = int(value)
+        if self._shared_epoch is None:
+            from experiments.dataloader import SharedEpoch
+
+            self._shared_epoch = SharedEpoch(v)
+        else:
+            self._shared_epoch.set(v)
+        self._epoch_value = v
 
     def __len__(self):
         return len(self.rows)

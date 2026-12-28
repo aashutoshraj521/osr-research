@@ -1,5 +1,76 @@
 # Project status
 
+## Final pre-training integration, NVMe calibration & Q8 budget proposal (launch-gated, 2026-12-28)
+
+- **Last updated** 2026-12-28 16:45 IST (`2026-12-28T11:15Z`).
+- **Current research phase** **Pre-training complete & launch-gated on `main`** (all `Q1`–`Q13` software integrated onto `main`, verified NVMe cohort / `K=8` bucket bank / `E5` noise atlas / 11-stage × 4-bucket + `0..16`-worker NVMe calibration / `Q8` NVMe budget proposal / restartable 30-run queue all built and verified). **Zero production training runs and zero unapproved pilots launched.**
+- **Approved tasks** Integrate `.cache/pending-patches/q8-final-staged/` once onto `main` after Codex completed (`5424b79`), publish/verify `relocation_receipt.json`, build final matched cohort (`BUG-024` + `14` confirmed near-dups + verified XML check), freeze `known_train`-only bucket bank, generate & pixel-verify `E5` noise atlas, run final NVMe bucketed GPU + `0..16` worker calibration + DINOv3 `b=4 vs 16` KoLeo check, generate Q8 NVMe budget proposal, verify restartable 30-run queue & focused tests on `main`, update authoritative docs, and push safely to `main`.
+- **Completed implementation (integrated on `main`, zero duplicated patch application)**
+  - Integrated `.cache/pending-patches/q8-final-staged/` (`38` modified + `12` added files) plus `tests/test_bug024_cohort_exclusions.py` (directly importing `experiments.cohort`).
+  - Added fail-closed `--verified-xml-exposure` + `--train-xml-archive` support to `src/experiments/cohort.py` and `scripts/prepare_cohort.py` (reusing verified XML exposure archive `395504df...` with exact reconciliation).
+  - Updated `src/experiments/calibration.py` + `scripts/calibrate_batch_sizes.py`: `validate_final_gate()` now validates authentic `osr_verified_dataset_relocation_v1` receipts via `validate_relocation_evidence()` (truthfully recording `receipt_kind: "relocation_receipt_verified_full_validate_training_data_pending"` — zero fake `dataset-receipt.json`); fixed `known_train` key in `load_final_nvme_samples()`, `per_bucket` count parsing in `select_calibration_buckets()`, rectangular `DynamicMultiCrop` probes for DINOv3, `class_mapping.json` path resolution via `dataset.json`'s `foreground_root`, `--dl-mode compact`, `--candidates-mode brackets`, GPU-first incremental checkpointing, and live `[dl]` streaming.
+  - Updated `tests/test_batch_calibration.py` for the explicit `receipt_kind` field returned by `validate_final_gate()`.
+- **Verified immutable NVMe artifacts (`C:/OSR-Training/`, all digests SHA-256)**
+  - `v1.3-c0/relocation_receipt.json`: `c254bb48907282b9b9f25d7dc141a02172a630d15150a4078b7531477fadb6d7` (snapshot `5853999874ad17eb0e9d7a96d35fd77cb7d451ceaa2732c2b94541df97219724`, citing Codex `5424b79` `deep=True` `23,658.48s` pass; `deep_verified: false` truthfully on receipt wrapper).
+  - `study/class_split.json`: `fc6b0160d7b4a65c965ce3c53a6c67dbb234a217b095384023d0257e5a61f2e4` (`class_lists_sha256: 46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`, `approved: true`).
+  - `study/cohort.csv`: `88db0e3f53e963e75866ce1467ee21cd02352617de40e22d1ae761fd63a9cde9` (`cohort_assignments_sha256: 24f52e445aa2f6416e1722364fb579084df3dfe25b488519f17b636e57cbdff0`; `413,868` src / `492,330` inst; `known_train`: `700/700`, `364,372 / 412,580`; `known_validation`: `700/700`, `17,253 / 27,572`; `known_test`: `700/700`, `17,376 / 28,093`; `unknown_validation`: `100/100`, `4,964 / 8,551`; `unknown_test`: `200/200`, `9,903 / 15,534`; `1,421` exact dup groups / `2,855` src / `3,143` inst excluded, `0` remaining; `14` confirmed near-dups / `28` src / `28` inst excluded `71de9edb...`).
+  - `study/cohort_report.json`: `cacbf45fe9da4c934598839377a8e14f52d2c364fb19879859d7e323d26cc7f1`.
+  - `study/dataset.json`: `5f27b8847852125366b2cd3cf5caafb0fef9c0e8d585e26e07d0266702d594cd` (`selection_condition: "foreground"`, `load_cohort(..., paired_options=True)` PASS).
+  - `study/bucket_candidates_measurement.json`: `60065abbbf8a6531f55fe955add84676d67f532469f6e257f596abc88e22e2c6`.
+  - `study/bucket_bank.json`: `51d032053f8d089a54be251b1b1fa527b3eb19027cc36e87b961b0afc6418da5` (`known_train`-only `K=8`: `[[384,128],[320,160],[256,192],[224,224],[192,256],[160,320],[128,384],[96,512]]`; `w_pad=0.07160`, `util=0.99970`).
+  - `study/noise_atlas/manifest.json`: `415571e1d60fe8dd5fabd690a2d27449f0937b5321c5f7707d61c6eac6a04e1b` (`1,000` canonical WNIDs, `700` active known, `384x512` PNGs, pixel-verified).
+  - `study/noise_atlas_verification.json`: `71d9a016c9d8531f95c65eb642674f71c352edbf9f51692310c66cb94a947fea`.
+  - `study/final_nvme_batch_calibration_report.json`: `1d60223f13e289b2b47233f83a52486266fbb4d8b662c4920a0d0a270de64ca2` (`approved: false`, `provisional: false`, `11` stages × `4` buckets `224x224,192x256,160x320,96x512` + `14` NVMe `0..16` DataLoader configs, `0` OOMs / `0` overflows / `0` WDDM paging).
+  - `study/q8_nvme_budget_proposal.json`: `3349880cbb4622d8c282ca5869f896c86df9f60ea5276ed786ac79df21284c5a` (`approved: false`, `is_final_nvme_evidence: true`).
+  - `study/sequential_30run_queue.json`: `7d562cda65592dffa1a47149fc9039e323215aa40949a3d07afa74bc8e3ea99b` (`30` runs, launch strictly blocked).
+- **Commands executed & verification results (directly on `main`)**
+  - `test_q8_readiness` `8/8`, `test_dinov3` `6/6`, `test_checkpoint_policy` `5/5`, `test_approved_decisions_q1_q13` `6/6`, `test_batch_calibration` `10/10`, `test_bug024_cohort_exclusions` `6/6`, `test_revision_readiness` `5/5` — **`46/46` PASS** (`0` failures/errors).
+  - `scripts/run_study.py --validate`: `valid: true` (`6` archs, `5` conds, `30` runs, `pending_e1_e5_adapter_experiments: []`).
+  - `scripts/optimization_policy.py validate-recipes`: `valid: true` (`10` recipes).
+  - `scripts/train_queue.py --launch`: `exit 1` (`PermissionError: missing --budget-approval JSON`).
+  - `validate_for_production_approval(final_nvme_report)`: rejected cleanly (`approved: false`).
+  - `scripts/calibrate_batch_sizes.py --mode final` (`task-1144`, `36m13s`, `exit 0`); `scripts/run_q8_pilots.py propose` (`exit 0`); DINOv3 `96x512` Gram CUDA smoke (`exit 0`).
+- **Six-architecture readiness matrix (queue order, zero training launched)**
+
+| Order | Architecture | Pipeline & init | Software readiness | Dataset & cohort readiness | GPU calibration readiness | Remaining open bugs | Recipe approval | Checkpoint selection view | Training launch readiness |
+| ---: | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | `ResNet-50 V1.5` | Scratch → adaptive progressive SGD (`256→512→1024`) | Ready on `main` (`46/46` focused tests PASS) | NVMe cohort, `K=8` bank, `E5` atlas verified (`dataset-receipt.json` pending) | NVMe 4-bucket done (`b=32×8/16/32`, `455.92 img/s` @ `224²`, `83.5–84.0%` hr) | `BUG-009` (post-train), `BUG-021` (post-launch), `BUG-023` (Low) | Pending `dataset-receipt.json`, `Q8` pilot/budget & hash approval | `foreground` (Option B) | **Gated** (`dataset-receipt.json`, pilot/Q8 budget & launch auth) |
+| 2 | `ViT-B/16` | Scratch → SupCon (`8×4`) → frozen linear probe | Ready on `main` (`BUG-025` resolved) | Same as above | NVMe 4-bucket done (`supcon 32×4` `117.69`, `probe 64×2` `852.27 img/s`, `>81%` hr) | Same as above | Same (+ SupCon loss `min_delta`) | `foreground` (Option B) | **Gated** (same gates) |
+| 3 | `Hiera-Base` | Scratch → sparse MAE → end-to-end fine-tune | Ready on `main` (`BUG-025` resolved) | Same as above | NVMe 4-bucket done (`mae 64×2` `291.85`, `ft 64×2` `171.23 img/s`, `>51%` hr) | Same as above | Same (+ MAE loss `min_delta`) | `foreground` (Option B) | **Gated** (same gates) |
+| 4 | `ConvNeXt V2-Base` | Scratch → FG-FCMAE → end-to-end fine-tune | Ready on `main` | Same as above | NVMe 4-bucket done (`fcmae 16×8` `54.79` / `b=8` `54.10`, `ft 16×8` `68.70–77.53 img/s`, `>62%` hr) | Same as above | Same (+ FCMAE loss `min_delta`) | `foreground` (Option B) | **Gated** (same gates) |
+| 5 | `SigLIP 2 Base/16` | Pinned pretrained `75de2d55...` + frozen text cache → sigmoid FT | Ready on `main` (`BUG-025` resolved) | Same (text cache `678c6bff...`) | NVMe 4-bucket done (`16×2` `173.80–189.23` / `32×1` `178.28–196.82 img/s`, `>73%` hr) | Same as above | Same | `foreground` (Option B) | **Gated** (same gates) |
+| 6 | `DINOv3 ViT-B/16` | Scratch → SSL → Gram → linear probe | Ready on `main` (EMA k-NN + `best.pt` lineage verified) | Same as above | NVMe 4-bucket done (`ssl 16×2` `23.67` vs `b=4` `15.08`, `gram 16×2` `11.22` vs `b=4` `6.00`, `probe 16×1` `237.61 img/s`, `>65%` hr) | Same as above | Same (+ KoLeo `b=4 vs 16` & FP32 budget review) | `foreground` (Option B) | **Gated** (same gates) |
+
+- **Eleven-stage NVMe proposed Q8 budget table (`known_train = 412,580`, `approved: false`, `q8_nvme_budget_proposal.json`)**
+
+| Stage | Kind | Proposed max | Opt steps | Patience | Primary metric (`min_delta`) | Rec. `b×a=B` (NVMe) | Ref LR | NVMe img/s (`224²`) | Max 1c / 5c (h) | Naive pilot 3×LR (h) |
+| --- | --- | ---: | ---: | ---: | --- | --- | ---: | ---: | --- | ---: |
+| `resnet50:train` | epochs | `90` | `99,944` | `15` | `val_balanced_acc` (`0.001`) | `32×8=256` (`512/1024`) | `0.1` | `455.92` | `23.58 / 117.89` | `3.93` (`5 ep`) |
+| `vit:supcon_stage1` | epochs | `80` | `257,840` | `15` | `val_loss` (pilot-cal.) | `32×4=128` (`8×4`) | `2.5e-4` | `117.69` | `82.62 / 413.12` | `15.49` (`5 ep`) |
+| `vit:linear_probe` | epochs | `40` | `128,920` | `15` | `val_balanced_acc` (`0.001`) | `64×2=128` | `1.0e-3` | `852.27` | `5.83 / 29.16` | `2.19` (`5 ep`) |
+| `hiera:mae_pretrain` | epochs | `80` | `257,840` | `20` | `val_loss` (pilot-cal.) | `64×2=128` | `7.5e-5` | `291.85` | `33.03 / 165.15` | `6.19` (`5 ep`) |
+| `hiera:finetune` | epochs | `50` | `161,150` | `15` | `val_balanced_acc` (`0.001`) | `64×2=128` | `2.5e-4` | `171.23` | `35.17 / 175.83` | `10.55` (`5 ep`) |
+| `dinov3:ssl` | eq-ep | `60` | `773,580` | `15` | `val_knn_bal_acc` (`0.001`) | `16×2=32`\* | `1.77e-4` | `23.67` | `325.45 / 1,627.25` | `32.54` (`2 eq-ep`) |
+| `dinov3:gram` | eq-ep | `30` | `386,790` | `15` | `val_knn_bal_acc` (`0.001`) | `16×2=32`\* | `1.77e-4` | `11.89`\*\* | `323.82 / 1,619.10` | `32.38` (`1 eq-ep`) |
+| `dinov3:linear_probe` | epochs | `40` | `1,031,440` | `15` | `val_balanced_acc` (`0.001`) | `16×1=16` | `1.0e-3` | `237.61` | `20.86 / 104.29` | `7.82` (`5 ep`) |
+| `convnextv2:fcmae_pretrain` | eq-ep | `80` | `257,840` | `20` | `val_loss` (pilot-cal.) | `16×8=128`\*\*\* | `7.5e-5` | `54.10`\*\*\* | `177.98 / 889.88` | `20.02` (`3 eq-ep`) |
+| `convnextv2:finetune` | eq-ep | `50` | `161,150` | `15` | `val_balanced_acc` (`0.001`) | `16×8=128` | `2.5e-4` | `68.70` | `87.61 / 438.05` | `15.77` (`3 eq-ep`) |
+| `siglip2:finetune` | epochs | `30` | `386,790` | `15` | `val_balanced_acc` (`0.001`) | `16×2=32` (`32×1` alt.) | `1.0e-5` | `173.80` | `20.99 / 104.93` | `6.30` (`3 ep`) |
+| **Total (30 primary runs)** | — | — | — | — | — | `nw=4, pin, persist, pf=2` | — | — | **`5,684.65 h` upper bound** | **`153.19 h`** |
+
+*(\*KoLeo `b=4 vs 16` requires researcher decision; \*\*proposal used `b=32` peak `11.89` img/s vs `b=16` `11.22` img/s; \*\*\*proposal used `b=8` `54.10` img/s vs `b=16` `54.79` img/s — `b=16×8` recommended uniformly for pretrain+finetune shared `runtime` keys. FP32 DINOv3 `60/30` eq-ep = `3,246.35 h` (`57.1%`) and ConvNeXt V2 `80/50` eq-ep = `1,327.93 h` (`23.4%`) dominate the zero-early-stopping upper bound.)*
+
+- **Known errors, blockers & items requiring researcher approval**
+  1. `C:/OSR-Training/v1.3-c0/dataset-receipt.json` from `scripts/validate_training_data.py` is **not yet generated** (required by `scripts/run_study.py --execute` `check_receipt()`). Never fabricated.
+  2. Bounded pilot compute authorization (`153.19 h` naive full-epoch quote vs subset pilots / right-sizing FP32 DINOv3 & ConvNeXt V2).
+  3. Final Q8 numeric max epochs/steps, loss-scale `min_delta` values (`vit:supcon_stage1`, `hiera:mae_pretrain`, `convnextv2:fcmae_pretrain`), DINOv3 `b=4 vs 16` KoLeo choice, `hiera:mae_pretrain` `b=64×2` & `siglip2:finetune` `b=16×2 vs 32×1` confirmation, and `nvme_report["approved"] = true`.
+  4. Resolved production recipe hashes + signed `--budget-approval` + `--approval-map` + explicit launch authorization.
+  5. Deferred post-training items: `BUG-009` real-data OSR fitting/calibration and `BUG-021` full-dataset trained checkpoint/resume verification; `BUG-023` (`Low`: `study/` `Hidden, System` attr, `OSR-ImageNet-Download-Supervisor` disposition before retiring `D:`).
+- **Final sequential training command (BLOCKED until approvals above exist)**
+  `& 'C:\Users\Aashutosh Raj\Desktop\test research\.venv\Scripts\python.exe' -B scripts/train_queue.py --launch --budget-approval <APPROVED_Q8_BUDGET_JSON> --data C:/OSR-Training/study/dataset.json --receipt C:/OSR-Training/v1.3-c0/dataset-receipt.json --bucket-bank C:/OSR-Training/study/bucket_bank.json --noise-atlas C:/OSR-Training/study/noise_atlas/manifest.json --resource-report C:/OSR-Training/study/final_nvme_batch_calibration_report.json --approval-map <PRODUCTION_APPROVAL_MAP_JSON> --run-dir C:/OSR-Training/runs --device cuda:0`
+- **Paths to supporting files** [`docs/BATCH_SIZE_CALIBRATION.md`](BATCH_SIZE_CALIBRATION.md), [`docs/RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md), [`docs/IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md), [`docs/EXPERIMENT_PLAN.md`](EXPERIMENT_PLAN.md), [`docs/BUG_TRACKER.md`](BUG_TRACKER.md).
+- **Relevant Git commit identifiers** Pre-task baseline `5424b79` (`main` == `origin/main`); this integration checkpoint is identified by its commit in the history of this file.
+
 ## Stable NVMe copy verified for run_prod_c992530a1e9c (2026-12-28)
 
 - **Updated** 2026-12-28 15:11:29 IST. **Phase and scope** Stable storage copy and verification complete. Robocopy ran from 07:36:23 to 08:49:51 IST. Five passes returned code 1 with zero failures, mismatches or extras. External logs are in `migration-logs/`. Updated project status and changelog.

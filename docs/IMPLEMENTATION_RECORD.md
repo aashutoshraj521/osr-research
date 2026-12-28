@@ -510,7 +510,7 @@ Actual production dataset-dependent training, checkpoint recovery, validation di
 
 ## 18 / Approved `Q1`–`Q7` & `Q9`–`Q13` implementation decisions (2026-12-28; `Q8` pending)
 
-Changes below are researcher-approved and **staged** in Git-ignored `.cache/pending-patches/q1-q13-staged/` (`47` checksummed files, `git apply --check` exit `0`) awaiting completion of Codex NVMe verification (`PIDs 58288/28384/42556`) before merging onto `main`:
+Changes below are researcher-approved and **integrated onto `main`** (`2026-12-28`, after Codex completed `5424b79`; `46/46` focused tests PASS, `dataset-receipt.json` and final Q8 budget/recipe approvals still pending prior to launch):
 
 - **Approved `RD-016` class manifest**: [`docs/cand_700k_100uv_200u.json`](cand_700k_100uv_200u.json) is approved directly on `main` (`approved: true`, `class_lists_sha256: 46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`, `700/100/200` [`100` adj + `100` dist], seed `42`, 50/50 source-grouped val/test).
 - **Cohort-layer duplicate exclusions (`RD-022` / `BUG-024`)**: Conflicting-WNID exact SHA-256 exclusion (`exclude_all_conflicting_wnid_exact_sha256_v1`) plus optional `--confirmed-near-duplicates` manifest (`.cache/pending-patches/bug024/confirmed_near_duplicate_exclusions_v1.json`, `14` confirmed `d=0`/`d=1` pairs, `28` src / `28` inst, `payload_sha256: 71de9edb...`). Valid `FLAGGED_FOR_REVIEW` rows (including `131` `dHash` collisions and `n03781244_9319__box_00`) are retained with staged sensitivity reporting (`src/experiments/sensitivity.py`).

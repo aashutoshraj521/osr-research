@@ -16,6 +16,7 @@ from torch.utils.data import Dataset
 from torchvision import transforms
 
 from ablation import letterbox
+from experiments.dataloader import SharedEpoch
 from standard_vit.data import Sample
 from standard_vit.repro import seed
 
@@ -77,7 +78,7 @@ class HieraMAEDataset(Dataset):
         self.condition = condition
         self.recipe = recipe
         self.run = run
-        self.epoch = 1
+        self._shared_epoch = SharedEpoch(1)
         self.size = size
         self.resample = {
             "bilinear": Image.Resampling.BILINEAR,
@@ -90,6 +91,14 @@ class HieraMAEDataset(Dataset):
         self.mask_ratio = float(recipe["mask_ratio"])
         self.num_units = (size[0] // recipe["mask_unit_pixels"]) * (size[1] // recipe["mask_unit_pixels"])
         self.fg_masks_by_instance = fg_masks_by_instance
+
+    @property
+    def epoch(self) -> int:
+        return self._shared_epoch.value
+
+    @epoch.setter
+    def epoch(self, value: int) -> None:
+        self._shared_epoch.set(int(value))
 
     def __len__(self) -> int:
         return len(self.rows)

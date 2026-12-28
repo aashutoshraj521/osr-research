@@ -88,7 +88,7 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=opts["epochs"])
     generator = torch.Generator()
     progress = {"epoch": 0, "best_epoch": 0, "best_top1": -1.0}
-    monitor = CheckpointManager()
+    monitor = CheckpointManager(stage_key="dinov3:linear_probe")
     best = None
     best_sha = None
     global_step = 0

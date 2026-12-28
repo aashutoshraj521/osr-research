@@ -339,7 +339,10 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
                   "scratch_initialization_sha256": initialization}
     progress = {"optimizer_steps": 0, "epoch": 0, "update_in_epoch": 0, "sample_exposures": 0}
     record = best_record = None
-    monitor = CheckpointManager(classification=stage == "finetune", warmup=math.ceil(opts["warmup_steps"] / per_epoch))
+    monitor = CheckpointManager(
+        stage_key="convnextv2:finetune" if stage == "finetune" else "convnextv2:fcmae_pretrain",
+        warmup=math.ceil(opts["warmup_steps"] / per_epoch),
+    )
     if resume:
         state, record = read_checkpoint(directory, identity, checkpoint_format=checkpoint_format)
         saved_environment = state["provenance"]["environment"]

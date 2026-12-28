@@ -105,6 +105,9 @@ def main(argv=None):
                     args.noise_atlas, args.bucket_bank, dyn_bank, classes.classes, manifest.parent / "class_mapping.json"
                 )
         if args.action in ("ssl", "gram"):
+            from .knn import DINOv3KNNEvaluator
+            from .linear import make_dataset as make_eval_dataset
+
             gram = args.action == "gram"
             runtime = config["runtime"]
             train_rows = [row for row in samples if row.partition == "known_train"]
@@ -123,8 +126,22 @@ def main(argv=None):
                 masks = (diagnostic_masks(manifest, train_rows, runtime["diagnostic_samples"])
                          if condition == "foreground" else {})
                 dataset = SSLDataset(train_rows, condition, transform, run_seed=config["seed"], masks=masks)
+            sel_cond = data.get("selection_condition", "foreground")
+            ref_ds = make_eval_dataset(
+                samples, {"known_train"}, sel_cond, base, train=False,
+                manifest=manifest if dynamic else None, geometry=dyn_geom, bank=dyn_bank,
+            )
+            val_ds = make_eval_dataset(
+                samples, {"known_validation"}, sel_cond, base, train=False,
+                manifest=manifest if dynamic else None, geometry=dyn_geom, bank=dyn_bank,
+            )
+            knn_evaluator = DINOv3KNNEvaluator(
+                ref_ds, val_ds, num_classes=len(classes.classes), runtime=runtime,
+                knn_config=config["validation"], selection_condition=sel_cond,
+                device=device, seed_run=str(config["seed"]),
+            )
             fit_ssl(dataset, args.run_dir, base, device, gram=gram, resume=args.resume, report=report,
-                    pair_root=pair_root)
+                    pair_root=pair_root, knn_evaluator=knn_evaluator)
         elif args.action == "linear":
             fit_linear(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
                        resume=args.resume, report=report, manifest=manifest if dynamic else None,

@@ -1,5 +1,133 @@
 {
+  "schema": 2,
+  "selection_condition": "foreground",
   "classification": {"patience": 15, "min_delta": 0.001},
   "reconstruction": {"patience": 20, "min_delta": 0.0},
-  "contrastive": {"patience": 15, "min_delta": 0.0}
+  "contrastive": {"patience": 15, "min_delta": 0.0},
+  "stages": {
+    "resnet50:train": {
+      "architecture": "resnet50",
+      "stage": "train",
+      "mode": "max",
+      "primary_metric": "validation_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "epoch",
+      "grace_policy": "max(warmup_epochs, last_phase_start_epoch)"
+    },
+    "vit:supcon_stage1": {
+      "architecture": "vit",
+      "stage": "supcon_stage1",
+      "mode": "min",
+      "primary_metric": "validation_loss",
+      "patience": 15,
+      "min_delta": 0.0,
+      "min_delta_calibrated": false,
+      "calibration_note": "Calibrate loss-scale min_delta during bounded pilot; do not apply classification 0.001 directly.",
+      "interval_unit": "epoch",
+      "grace_policy": "warmup_epochs"
+    },
+    "vit:linear_probe": {
+      "architecture": "vit",
+      "stage": "linear_probe",
+      "mode": "max",
+      "primary_metric": "validation_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "epoch",
+      "grace_policy": "warmup_epochs"
+    },
+    "hiera:mae_pretrain": {
+      "architecture": "hiera",
+      "stage": "mae_pretrain",
+      "mode": "min",
+      "primary_metric": "validation_loss",
+      "patience": 20,
+      "min_delta": 0.0,
+      "min_delta_calibrated": false,
+      "calibration_note": "Calibrate loss-scale min_delta during bounded pilot; do not apply classification 0.001 directly.",
+      "interval_unit": "epoch",
+      "grace_policy": "warmup_epochs"
+    },
+    "hiera:finetune": {
+      "architecture": "hiera",
+      "stage": "finetune",
+      "mode": "max",
+      "primary_metric": "validation_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "epoch",
+      "grace_policy": "warmup_epochs"
+    },
+    "dinov3:ssl": {
+      "architecture": "dinov3",
+      "stage": "ssl",
+      "mode": "max",
+      "primary_metric": "validation_knn_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "equivalent_epoch_interval",
+      "grace_policy": "max(warmup_intervals, temperature_warmup_intervals, freeze_last_intervals)"
+    },
+    "dinov3:gram": {
+      "architecture": "dinov3",
+      "stage": "gram",
+      "mode": "max",
+      "primary_metric": "validation_knn_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "equivalent_epoch_interval",
+      "grace_policy": "max(warmup_intervals, temperature_warmup_intervals, freeze_last_intervals, last_anchor_refresh_grace_interval)"
+    },
+    "dinov3:linear_probe": {
+      "architecture": "dinov3",
+      "stage": "linear_probe",
+      "mode": "max",
+      "primary_metric": "validation_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "epoch",
+      "grace_policy": "zero"
+    },
+    "convnextv2:fcmae_pretrain": {
+      "architecture": "convnextv2",
+      "stage": "fcmae_pretrain",
+      "mode": "min",
+      "primary_metric": "validation_loss",
+      "patience": 20,
+      "min_delta": 0.0,
+      "min_delta_calibrated": false,
+      "calibration_note": "Calibrate loss-scale min_delta during bounded pilot; do not apply classification 0.001 directly.",
+      "interval_unit": "epoch",
+      "grace_policy": "warmup_epochs"
+    },
+    "convnextv2:finetune": {
+      "architecture": "convnextv2",
+      "stage": "finetune",
+      "mode": "max",
+      "primary_metric": "validation_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "epoch",
+      "grace_policy": "warmup_epochs"
+    },
+    "siglip2:finetune": {
+      "architecture": "siglip2",
+      "stage": "finetune",
+      "mode": "max",
+      "primary_metric": "validation_balanced_accuracy",
+      "patience": 15,
+      "min_delta": 0.001,
+      "min_delta_calibrated": true,
+      "interval_unit": "epoch",
+      "grace_policy": "warmup_epochs"
+    }
+  }
 }

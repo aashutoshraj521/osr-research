@@ -153,8 +153,10 @@ class DinoSSL(nn.Module):
             with torch.autocast(images.device.type, enabled=False):
                 anchor_patches = anchor.patch_embeddings.float()
                 if anchor.grid != student.grid:
+                    from models.pos_embed import deterministic_bicubic_interpolate_2d
+
                     spatial = anchor_patches.transpose(1, 2).unflatten(-1, anchor.grid)
-                    spatial = F.interpolate(spatial, size=student.grid, mode="bicubic", align_corners=False)
+                    spatial = deterministic_bicubic_interpolate_2d(spatial, student.grid, align_corners=False, antialias=False)
                     anchor_patches = spatial.flatten(2).transpose(1, 2)
                 gram = gram_loss(student.patch_embeddings, anchor_patches, masks,
                                  tokens=self.gram["tokens"], image_level=self.gram["image_level"])

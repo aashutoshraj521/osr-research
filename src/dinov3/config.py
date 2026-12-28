@@ -50,7 +50,7 @@ def load_config(path):
     config = read_json(path)
     check_types(config, read_json(DEFAULT), "recipe")
     model, crops, runtime = (config[name] for name in ("model", "crops", "runtime"))
-    loss, opt, gram, linear = (config[name] for name in ("loss", "optimizer", "gram", "linear"))
+    loss, opt, gram, validation, linear = (config[name] for name in ("loss", "optimizer", "gram", "validation", "linear"))
     if not 0 <= config["seed"] <= 2**32 - 1:
         raise ValueError("seed must be an unsigned 32-bit integer")
     if (model["model_id"] not in DINOV3_VARIANTS or model["storage_tokens"] < 0
@@ -100,6 +100,11 @@ def load_config(path):
             or gram["tokens"] not in ("all", "masked", "unmasked")
             or (gram["image_level"] and gram["tokens"] != "all")):
         raise ValueError("Invalid Gram stage")
+    if (min(validation["knn_k"], validation["reference_per_class"], validation["batch_size"]) < 1
+            or validation["interval_steps"] < 0 or validation["refresh_grace_intervals"] < 0
+            or not math.isfinite(validation["knn_temperature"]) or validation["knn_temperature"] <= 0
+            or validation["resampling"] not in ("bicubic", "bilinear")):
+        raise ValueError("Invalid DINOv3 SSL/Gram k-NN validation configuration")
     if (min(linear["epochs"], linear["batch_size"]) < 1 or linear["lr"] <= 0
             or not 0 < linear["known_acceptance"] <= 1
             or linear["resampling"] not in ("bicubic", "bilinear")):

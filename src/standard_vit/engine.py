@@ -193,8 +193,13 @@ def _fit(model, training, validation, recipe, device, run, output, resume, check
     run_id = run["paired_run"]
     sampler = torch.Generator().manual_seed(seed("sampler", run=run_id, stream="train"))
     validation_rng = torch.Generator().manual_seed(seed("sampler", run=run_id, stream="known_validation"))
-    options = {"batch_size": recipe["micro_batch_size"], "num_workers": recipe["workers"],
-               "pin_memory": recipe["pin_memory"], "drop_last": False}
+    from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
+
+    loader_opts = worker_loader_kwargs(
+        recipe["workers"], pin_memory=recipe["pin_memory"], device_type=device.type,
+        prefetch_factor=resolve_prefetch_factor(recipe), persistent_workers=recipe.get("persistent_workers"),
+    )
+    options = {"batch_size": recipe["micro_batch_size"], "drop_last": False, **loader_opts}
     train = DataLoader(training, shuffle=True, generator=sampler,
                        worker_init_fn=make_worker_init_fn(run_id), **options)
     val = DataLoader(validation, shuffle=False, generator=validation_rng,

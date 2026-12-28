@@ -398,9 +398,14 @@ def train(args, profile, settings, cohort):
 
 
 def evaluation_data(cohort, condition, settings, partitions):
+    from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
+
+    opts = worker_loader_kwargs(
+        settings["workers"], pin_memory=settings["pin_memory"], device_type="cuda",
+        prefetch_factor=resolve_prefetch_factor(settings), persistent_workers=settings.get("persistent_workers"),
+    )
     dataset = PairedDataset(cohort.samples, partitions, condition, settings)
-    return DataLoader(dataset, batch_size=settings["micro_batch_size"], shuffle=False,
-                      num_workers=settings["workers"], pin_memory=settings["pin_memory"])
+    return DataLoader(dataset, batch_size=settings["micro_batch_size"], shuffle=False, **opts)
 
 
 def score_evaluation(calibration, test, num_classes, settings, context):

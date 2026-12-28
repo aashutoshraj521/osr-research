@@ -405,10 +405,10 @@ def _extract_split_audit_geometry(
 
 
 def load_audit_geometry(
-    audit_dir: Path | str = "D:/OSR-Datasets/inventory/dataset-audit",
-    devkit_dir: Path | str = "D:/OSR-Datasets/devkit/data",
-    train_xml: Path | str = "D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz",
-    val_xml: Path | str = "C:/Users/Aashutosh Raj/Desktop/test research/data/ILSVRC2012_bbox_val_v3.tgz",
+    audit_dir: Path | str = "C:/OSR-Training/acquisition/inventory/dataset-audit",
+    devkit_dir: Path | str = "C:/OSR-Training/acquisition/devkit/data",
+    train_xml: Path | str = "C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz",
+    val_xml: Path | str = "C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz",
     *,
     split: str = "both",
     verify_expected_counts: bool = True,

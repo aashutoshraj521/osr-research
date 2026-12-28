@@ -683,6 +683,8 @@ def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
     forbidden_parents = [
         REPO_ROOT.resolve(),
         Path(args.audit_dir).resolve(),
+        Path("C:/OSR-Training/v1.3-c0").resolve(),
+        Path("C:/OSR-Training/acquisition").resolve(),
         Path("D:/OSR-Datasets/smoke-v1.2").resolve(),
         Path("D:/OSR-Datasets/inventory").resolve(),
         Path("D:/OSR-Datasets-v1.2").resolve(),
@@ -1184,18 +1186,18 @@ def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, default=Path("D:/OSR-Datasets-v1.2-analysis"))
-    parser.add_argument("--audit-dir", type=Path, default=Path("D:/OSR-Datasets/inventory/dataset-audit"))
-    parser.add_argument("--devkit-dir", type=Path, default=Path("D:/OSR-Datasets/devkit/data"))
+    parser.add_argument("--output-dir", type=Path, default=Path("C:/OSR-Training/analysis"))
+    parser.add_argument("--audit-dir", type=Path, default=Path("C:/OSR-Training/acquisition/inventory/dataset-audit"))
+    parser.add_argument("--devkit-dir", type=Path, default=Path("C:/OSR-Training/acquisition/devkit/data"))
     parser.add_argument(
         "--train-xml",
         type=Path,
-        default=Path("D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz"),
+        default=Path("C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz"),
     )
     parser.add_argument(
         "--val-xml",
         type=Path,
-        default=Path("C:/Users/Aashutosh Raj/Desktop/test research/data/ILSVRC2012_bbox_val_v3.tgz"),
+        default=Path("C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz"),
     )
     parser.add_argument(
         "--smoke-parquet",

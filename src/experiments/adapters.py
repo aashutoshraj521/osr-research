@@ -20,6 +20,7 @@ from torch.utils.data import Dataset
 from convnextv2.data import PackedMaskIndex, unpack_record
 from experiments.bucketing import assign_buckets
 from experiments.conditions import normalize_uint8_to_chw_float32
+from experiments.dataloader import SharedEpoch
 from experiments.dynamic import Augmentation, augmentation, render
 from experiments.sampler import BucketBatchSampler
 from resnet50.data import LEGACY, NATIVE_MASK_COLUMNS, _rgb, read_geometry
@@ -238,7 +239,7 @@ class SharedDynamicDataset(Dataset):
         self.condition = condition
         self.training = bool(training)
         self.seed_run = str(seed_run)
-        self.epoch = 0
+        self._shared_epoch = SharedEpoch(0)
         self.mean = tuple(float(v) for v in mean)
         self.std = tuple(float(v) for v in std)
         self.flip_probability = float(flip_probability)
@@ -290,6 +291,14 @@ class SharedDynamicDataset(Dataset):
             ws = [self.geometry[row.instance_id][dims[1]] for row in self.rows]
             self.shapes = assign_buckets(hs, ws, self.bank)["assigned_buckets"]
             validate_architecture_buckets(arch_key, list(set(self.shapes)))
+
+    @property
+    def epoch(self) -> int:
+        return self._shared_epoch.value
+
+    @epoch.setter
+    def epoch(self, value: int) -> None:
+        self._shared_epoch.set(int(value))
 
     def __len__(self) -> int:
         return len(self.rows)

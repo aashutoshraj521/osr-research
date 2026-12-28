@@ -357,19 +357,17 @@ def _inspect_dinov3_stage(
             return {"action": "resume", "status": "in_progress_config_unverified", "stage_dir": str(stage_dir), "progress": progress}
         if stage_id in {"ssl", "gram"}:
             target = int(config["gram"]["steps"] if stage_id == "gram" else config["optimizer"]["steps"])
-            done = int(progress["step"]) == target
+            stopping = (state.get("selection") or {}).get("stopping_reason")
+            done = int(progress["step"]) == target or stopping in {"early_stopping", "maximum_budget"}
         else:
             target = int(config["linear"]["epochs"])
             done = int(progress["epoch"]) == target or state.get("selection", {}).get("stopping_reason") == "early_stopping"
         sha = digest(ckpt_path)
         if done:
-            selected = ckpt_path
-            best_sha = sha
-            if stage_id == "linear_probe":
-                selected = stage_dir / "best.pt"
-                best_sha = state["best_sha256"]
-                if not selected.is_file() or digest(selected) != best_sha:
-                    raise ValueError("Missing or corrupt DINOv3 best linear checkpoint")
+            selected = stage_dir / "best.pt"
+            best_sha = state.get("best_sha256")
+            if not best_sha or not selected.is_file() or digest(selected) != best_sha:
+                raise ValueError(f"Missing or corrupt DINOv3 best checkpoint for {stage_id}: {selected}")
             return {
                 "action": "skip",
                 "status": "completed_verified",

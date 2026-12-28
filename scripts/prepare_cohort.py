@@ -34,6 +34,12 @@ def main(argv=None) -> None:
     parser.add_argument("--known-train-test-fraction", type=float, default=0.05)
     parser.add_argument("--output-cohort", type=Path, required=True)
     parser.add_argument("--output-report", type=Path, required=True)
+    parser.add_argument("--confirmed-near-duplicates", type=Path, default=None,
+                        help="Optional versioned exclusion JSON for confirmed cross-boundary near-duplicates.")
+    parser.add_argument("--verified-xml-exposure", type=Path, default=None,
+                        help="Optional cryptographically verified known_train XML exposure evidence JSON.")
+    parser.add_argument("--train-xml-archive", type=Path, default=None,
+                        help="Path to ILSVRC2012_bbox_train_v2.tar.gz to verify --verified-xml-exposure.")
     parser.add_argument("--allow-proposed-split", action="store_true",
                         help="Permit unapproved proposed splits strictly for dry-run fixture inspection.")
     args = parser.parse_args(argv)
@@ -49,6 +55,9 @@ def main(argv=None) -> None:
         known_train_val_fraction=args.known_train_val_fraction,
         known_train_test_fraction=args.known_train_test_fraction,
         require_approved_split=not args.allow_proposed_split,
+        confirmed_near_duplicates_path=args.confirmed_near_duplicates,
+        verified_xml_exposure_path=args.verified_xml_exposure,
+        train_xml_archive_path=args.train_xml_archive,
     )
     write_cohort_outputs(
         assignments,

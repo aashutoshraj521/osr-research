@@ -257,7 +257,7 @@ def build_evaluation_plan(
             "note": (
                 "All five dynamic ResNet-50 profiles fit statistical detectors on known_train "
                 "and calibrate on known_validation using the shared label-independent "
-                "selection_condition (original or foreground). True test WNIDs never select "
+                "selection_condition (foreground, approved RD-023 Option B). True test WNIDs never select "
                 "primary evaluation backgrounds."
             ),
         },

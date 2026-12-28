@@ -11,6 +11,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from models.pos_embed import deterministic_resample_abs_pos_embed
 from standard_vit.config import VIT_MODEL
 from standard_vit.model import build_model as build_standard_vit_model
 from standard_vit.repro import atomic_write, digest, exclusive_writer, seed
@@ -180,6 +181,39 @@ def build_vit_backbone(
         model_id=VIT_MODEL,
         dynamic_img_size=dynamic_img_size,
     )
+    if dynamic_img_size:
+        import types
+
+        def _deterministic_pos_embed(self, x: torch.Tensor) -> torch.Tensor:
+            to_cat = []
+            if self.cls_token is not None:
+                to_cat.append(self.cls_token.expand(x.shape[0], -1, -1))
+            if self.reg_token is not None:
+                to_cat.append(self.reg_token.expand(x.shape[0], -1, -1))
+            if self.pos_embed is None:
+                return torch.cat(to_cat + [x.view(x.shape[0], -1, x.shape[-1])], dim=1)
+            bsz, h_tok, w_tok, channels = x.shape
+            pos_embed = deterministic_resample_abs_pos_embed(
+                self.pos_embed,
+                new_size=(h_tok, w_tok),
+                old_size=self.patch_embed.grid_size,
+                num_prefix_tokens=0 if self.no_embed_class else self.num_prefix_tokens,
+                interpolation="bicubic",
+                antialias=True,
+                align_corners=None,
+            )
+            x = x.view(bsz, -1, channels)
+            if self.no_embed_class:
+                x = x + pos_embed
+                if to_cat:
+                    x = torch.cat(to_cat + [x], dim=1)
+            else:
+                if to_cat:
+                    x = torch.cat(to_cat + [x], dim=1)
+                x = x + pos_embed
+            return self.pos_drop(x)
+
+        model._pos_embed = types.MethodType(_deterministic_pos_embed, model)
     model.head = nn.Identity()
     model.num_classes = 0
     return model

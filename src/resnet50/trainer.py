@@ -202,7 +202,7 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         "dynamic": dynamic,
     }
     transitions = [phase["start_epoch"] for phase in batch_schedule["phases"]]
-    monitor = CheckpointManager(warmup=max(options["warmup_epochs"], max(transitions)))
+    monitor = CheckpointManager(stage_key="resnet50:train", warmup=max(options["warmup_epochs"], max(transitions)))
     record = best_record = best_metric = None
     completed = 0
     cumulative_updates = 0

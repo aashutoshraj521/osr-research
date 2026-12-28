@@ -445,10 +445,23 @@ def make_masks(n_views, grid, probability, ratios, seed_value):
 
 
 def loader(dataset, runtime, device, **options):
+    from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
+
     workers = runtime["workers"]
     run_id = str(getattr(dataset, "run_seed", getattr(dataset, "seed_run", "dinov3")))
     epoch = getattr(dataset, "epoch", None)
     generator = torch.Generator().manual_seed(seed("dinov3_loader", run=run_id, epoch=epoch, stream="loader"))
-    return DataLoader(dataset, num_workers=workers, pin_memory=runtime["pin_memory"] and device.type == "cuda",
-                      multiprocessing_context="spawn" if workers else None,
-                      worker_init_fn=make_worker_init_fn(run_id, epoch), generator=generator, **options)
+    opts = worker_loader_kwargs(
+        workers,
+        pin_memory=runtime["pin_memory"],
+        device_type=device.type,
+        prefetch_factor=resolve_prefetch_factor(runtime),
+        persistent_workers=runtime.get("persistent_workers"),
+    )
+    return DataLoader(
+        dataset,
+        worker_init_fn=make_worker_init_fn(run_id, epoch),
+        generator=generator,
+        **opts,
+        **options,
+    )

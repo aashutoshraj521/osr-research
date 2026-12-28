@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision.transforms import functional as TF
 
 from ablation import fit, letterbox
+from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
 from standard_vit.repro import make_worker_init_fn, seed
 from storage import reconstruct_native_mask, unpack_mask
 
@@ -312,9 +313,16 @@ def evaluation_batches(dataset, micro):
 
 
 def loader(dataset, batches, runtime, device):
+    opts = worker_loader_kwargs(
+        runtime["workers"],
+        pin_memory=runtime["pin_memory"],
+        device_type=device.type,
+        prefetch_factor=resolve_prefetch_factor(runtime),
+        persistent_workers=runtime.get("persistent_workers"),
+    )
     return DataLoader(
-        dataset, batch_sampler=batches, num_workers=runtime["workers"],
-        pin_memory=runtime["pin_memory"] and device.type == "cuda",
+        dataset, batch_sampler=batches,
         worker_init_fn=make_worker_init_fn(dataset.seed_run, dataset.epoch),
         generator=torch.Generator().manual_seed(seed("convnextv2_loader", run=dataset.seed_run, epoch=dataset.epoch)),
+        **opts,
     )

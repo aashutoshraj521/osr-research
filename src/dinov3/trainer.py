@@ -8,7 +8,7 @@ import platform
 import time
 
 import torch
-from experiments.checkpointing import publish_checkpoint
+from experiments.checkpointing import CheckpointManager, publish_checkpoint
 import torchvision
 
 from models import build_dinov3
@@ -222,7 +222,7 @@ def base_identity(config, data_identity, profile, condition):
 
 
 def ssl_stage(directory, base, *, gram):
-    parent = directory / "ssl" / "latest.pt" if gram else None
+    parent = directory / "ssl" / "best.pt" if gram else None
     return directory / ("gram" if gram else "ssl") / "latest.pt", stage_identity(
         base, "gram" if gram else "ssl", parent)
 
@@ -232,9 +232,44 @@ def completed_ssl(directory, base, stage):
     path, identity = ssl_stage(directory, base, gram=is_gram)
     state = read_checkpoint(path, identity)
     target = base["recipe"]["gram" if is_gram else "optimizer"]["steps"]
-    if state["progress"]["step"] != target:
+    stopping = (state.get("selection") or {}).get("stopping_reason")
+    if stopping not in {"early_stopping", "maximum_budget"} and state["progress"]["step"] != target:
         raise ValueError(f"Complete {stage} before using its teacher")
-    return path, state
+    best_sha = state.get("best_sha256")
+    best_path = path.with_name("best.pt")
+    if not best_sha or not best_path.is_file() or digest(best_path) != best_sha:
+        raise ValueError(f"Missing or corrupt {stage} best checkpoint: {best_path}")
+    best_interval = state.get("best_interval")
+    if best_interval is not None:
+        numbered = path.with_name(f"best-{int(best_interval):06}.pt")
+        if numbered.is_file() and digest(numbered) != best_sha:
+            raise ValueError(f"Numbered best checkpoint disagrees with best.pt for {stage}: {numbered}")
+    best_state = read_checkpoint(best_path, identity)
+    if best_state.get("best_marker_interval") not in (None, best_interval):
+        raise ValueError(f"Best checkpoint interval disagrees with resume state for {stage}")
+    return best_path, best_state
+
+
+def _ssl_grace_schedule(config, interval_steps, total, *, gram):
+    opt = config["optimizer"]
+    lr_end = math.ceil(opt["warmup_steps"] / interval_steps) if opt["warmup_steps"] > 0 else 0
+    temp_end = math.ceil(opt["temperature_warmup_steps"] / interval_steps) if opt["temperature_warmup_steps"] > 0 else 0
+    freeze_end = math.ceil(opt["freeze_last_steps"] / interval_steps) if opt["freeze_last_steps"] > 0 else 0
+    warmup_intervals = max(lr_end, temp_end, freeze_end)
+    windows = []
+    if gram:
+        gcfg = config["gram"]
+        grace_extra = int(config.get("validation", {}).get("refresh_grace_intervals", 1))
+        if gcfg["refresh_every"] and gcfg["max_refreshes"] > 0:
+            refreshes = 0
+            for step in range(max(1, int(gcfg["refresh_from_step"])), int(total) + 1):
+                if step % int(gcfg["refresh_every"]) == 0:
+                    start_iv = math.ceil(step / interval_steps)
+                    windows.append((start_iv, start_iv + grace_extra))
+                    refreshes += 1
+                    if refreshes >= int(gcfg["max_refreshes"]):
+                        break
+    return warmup_intervals, tuple(windows)
 
 
 def batch_order(n_samples, micro, accumulation, run, epoch, start, sampler):
@@ -255,17 +290,28 @@ def tensor_state_digest(module):
     return sha.hexdigest()
 
 
-def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, report=print, pair_root=None):
+def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, report=print, pair_root=None, knn_evaluator=None):
+    if knn_evaluator is None:
+        raise ValueError("DINOv3 SSL/Gram requires deterministic EMA-teacher knn_evaluator (Q8 early-stopping policy)")
     directory = Path(directory)
     path, identity = ssl_stage(directory, base, gram=gram)
     config = base["recipe"]
     runtime, opt = config["runtime"], config["optimizer"]
+    val_cfg = config["validation"]
     micro, accumulation = runtime["micro_batch_size"], runtime["accumulation"]
     total = config["gram"]["steps"] if gram else opt["steps"]
     if len(dataset) < micro * accumulation:
         raise ValueError("The approved training cohort needs at least one full accumulation group")
     if resume != path.is_file():
         raise ValueError("Resume requires latest.pt. An existing checkpoint requires --resume")
+    equiv_epoch_steps = max(1, len(dataset) // (micro * accumulation))
+    interval_steps = int(val_cfg["interval_steps"]) if int(val_cfg["interval_steps"]) > 0 else equiv_epoch_steps
+    warmup_intervals, transition_windows = _ssl_grace_schedule(config, interval_steps, total, gram=gram)
+    monitor = CheckpointManager(
+        stage_key="dinov3:gram" if gram else "dinov3:ssl",
+        warmup=warmup_intervals,
+        transition_windows=transition_windows,
+    )
     dtype = precision(device, runtime["precision"])
     run = str(config["seed"])
     initialize_rng(run, device)
@@ -284,10 +330,20 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
     sampler = torch.Generator().manual_seed(0)
     topology = environment(device)
     provenance = resume_provenance(device)
-    progress = {"step": 0, "epoch": 0, "batch": 0, "skipped": 0, "anchor_refreshes": 0}
+    progress = {
+        "step": 0, "epoch": 0, "batch": 0, "skipped": 0, "anchor_refreshes": 0,
+        "interval": 0, "interval_steps_count": 0, "interval_loss_sums": {},
+    }
+    best_sha = None
+    best_interval = None
+    best_step = None
     if resume:
         state = read_checkpoint(path, identity)
         check_resume(state, provenance)
+        if state.get("knn_config_sha256") != knn_evaluator.config_sha256:
+            raise ValueError("DINOv3 k-NN validation configuration changed during resume")
+        if int(state.get("interval_steps", -1)) != interval_steps:
+            raise ValueError("DINOv3 validation interval_steps changed during resume")
         model.student.load_state_dict(state["student"])
         model.teacher.load_state_dict(state["teacher"])
         if gram:
@@ -296,6 +352,10 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
         scaler.load_state_dict(state["scaler"])
         restore_rng(state["rng"], sampler, device)
         progress = state["progress"]
+        monitor.load_state(state["selection"])
+        best_sha = state.get("best_sha256")
+        best_interval = state.get("best_interval")
+        best_step = state.get("best_step")
         fingerprint = state["initial_weights_sha256"]
         del state
     if pair_root is not None:
@@ -305,23 +365,40 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
                          initial_weights_sha256=fingerprint)
 
     def save():
-        checkpoint_state(path, identity, progress=progress, student=model.student.state_dict(),
-                         teacher=model.teacher.state_dict(), optimizer=optimizer.state_dict(),
-                         scaler=scaler.state_dict(), rng=capture_rng(device, sampler),
-                         anchor=model.anchor.state_dict() if gram else None,
-                         initial_weights_sha256=fingerprint, environment=topology, resume_provenance=provenance)
+        checkpoint_state(
+            path, identity, progress=progress, student=model.student.state_dict(),
+            teacher=model.teacher.state_dict(), optimizer=optimizer.state_dict(),
+            scaler=scaler.state_dict(), rng=capture_rng(device, sampler),
+            anchor=model.anchor.state_dict() if gram else None,
+            selection=monitor.state, best_sha256=best_sha, best_interval=best_interval, best_step=best_step,
+            interval_steps=interval_steps, knn_config_sha256=knn_evaluator.config_sha256,
+            knn_metadata=knn_evaluator.metadata,
+            initial_weights_sha256=fingerprint, environment=topology, resume_provenance=provenance,
+        )
         publish_checkpoint(path, path.with_name("last.pt"))
+
+    def restore_selected_best():
+        best_path = path.with_name("best.pt")
+        if not best_sha or not best_path.is_file() or digest(best_path) != best_sha:
+            raise ValueError(f"Missing or corrupt DINOv3 best checkpoint: {best_path}")
+        bstate = read_checkpoint(best_path, identity)
+        model.student.load_state_dict(bstate["student"], strict=True)
+        model.teacher.load_state_dict(bstate["teacher"], strict=True)
+        if gram and bstate.get("anchor") is not None:
+            model.anchor.load_state_dict(bstate["anchor"], strict=True)
 
     if not resume:
         save()
     report({"parameters": parameter_counts(model), "environment": topology, "profile": base["profile"],
             "micro_batch": micro, "optimizer_batch": micro * accumulation, "initial_weights_sha256": fingerprint,
-            "config_sha256": base["config_sha256"], "exposures_per_epoch": len(dataset) // (micro * accumulation) *
-            micro * accumulation, "cohort_training_rows": len(dataset)})
+            "config_sha256": base["config_sha256"], "exposures_per_epoch": equiv_epoch_steps * micro * accumulation,
+            "cohort_training_rows": len(dataset), "interval_steps": interval_steps,
+            "warmup_intervals": warmup_intervals, "transition_windows": [list(w) for w in transition_windows],
+            "knn_config_sha256": knn_evaluator.config_sha256, "knn_metadata": knn_evaluator.metadata})
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     loss_config = config["loss"]
-    while progress["step"] < total:
+    while progress["step"] < total and not monitor.stopped:
         epoch, start = progress["epoch"], progress["batch"]
         dataset.epoch = epoch
         if hasattr(dataset, "shapes") and getattr(dataset, "operation", "E1") != "E1":
@@ -362,6 +439,10 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
             if did_step:
                 model.update_teacher(scheduled["momentum"])
                 progress["step"] += 1
+                progress["interval_steps_count"] += 1
+                sums = progress["interval_loss_sums"]
+                for k, v in values.items():
+                    sums[k] = float(sums.get(k, 0.0)) + float(v)
                 if gram:
                     settings = config["gram"]
                     n = progress["step"]
@@ -376,8 +457,49 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
                 torch.cuda.synchronize(device)
             duration = time.perf_counter() - started
             count, empty, nearly_empty, foreground_fraction = diagnostic.tolist()
+            val_report = None
+            is_val_boundary = did_step and (progress["step"] % interval_steps == 0 or progress["step"] == total)
+            if is_val_boundary:
+                progress["interval"] += 1
+                iv = int(progress["interval"])
+                n_iv = max(1, int(progress["interval_steps_count"]))
+                mean_losses = {f"mean_{k}_loss": v / n_iv for k, v in progress["interval_loss_sums"].items()}
+                val_start = time.perf_counter()
+                knn_metrics = knn_evaluator.evaluate(model.teacher["backbone"], dtype=dtype)
+                val_seconds = time.perf_counter() - val_start
+                val_report = {
+                    **knn_metrics,
+                    **mean_losses,
+                    "validation_loss": float(mean_losses.get("mean_total_loss", values["total"])),
+                    "validation_interval": iv,
+                    "validation_step": int(progress["step"]),
+                    "validation_seconds": val_seconds,
+                    "anchor_refreshes": int(progress["anchor_refreshes"]),
+                }
+                prev_best_iv = best_interval
+                improved = monitor.observe(iv, val_report, limit=(progress["step"] == total))
+                if improved:
+                    best_interval = iv
+                    best_step = int(progress["step"])
+                    best_numbered = path.with_name(f"best-{iv:06}.pt")
+                    checkpoint_state(
+                        best_numbered, identity, progress=progress, student=model.student.state_dict(),
+                        teacher=model.teacher.state_dict(),
+                        anchor=model.anchor.state_dict() if gram else None,
+                        best_marker_interval=iv, best_marker_step=best_step,
+                        knn_config_sha256=knn_evaluator.config_sha256, knn_metadata=knn_evaluator.metadata,
+                        metrics=val_report, selection=monitor.state,
+                        initial_weights_sha256=fingerprint, environment=topology,
+                    )
+                    best_sha = digest(best_numbered)
+                    publish_checkpoint(best_numbered, path.with_name("best.pt"))
+                    if prev_best_iv is not None and prev_best_iv != iv:
+                        path.with_name(f"best-{int(prev_best_iv):06}.pt").unlink(missing_ok=True)
+                progress["interval_steps_count"] = 0
+                progress["interval_loss_sums"] = {}
             report({
-                **progress, **scheduled, "loss": values if finite else None, "updated": did_step,
+                **{k: v for k, v in progress.items() if k != "interval_loss_sums"},
+                **scheduled, "loss": values if finite else None, "updated": did_step,
                 "fp16_loss_scale": scaler.get_scale() if scaler.is_enabled() else None,
                 "seconds": duration, "images_per_second": micro * accumulation / duration,
                 "peak_allocated_bytes": torch.cuda.max_memory_allocated(device) if device.type == "cuda" else None,
@@ -385,10 +507,13 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
                 "foreground_local_crops": ({"count": int(count), "empty": int(empty),
                                              "nearly_empty_including_empty": int(nearly_empty),
                                              "mean_mask_fraction": foreground_fraction / count} if count else None),
+                **({"validation": val_report, "best_interval": best_interval, "best_step": best_step,
+                    "stopping_reason": monitor.state["stopping_reason"]} if val_report is not None else {}),
             })
-            if (did_step and progress["step"] % runtime["checkpoint_every"] == 0) or progress["step"] == total:
+            if (did_step and progress["step"] % runtime["checkpoint_every"] == 0) or is_val_boundary or monitor.stopped:
                 save()
-            if progress["step"] == total:
+            if progress["step"] == total or monitor.stopped:
+                restore_selected_best()
                 return
             if not did_step and scaler.get_scale() <= torch.finfo(torch.float32).tiny:
                 save()
@@ -396,3 +521,4 @@ def fit_ssl(dataset, directory, base, device, *, gram=False, resume=False, repor
             started = time.perf_counter()
             running_loss.clear()
             diagnostic.zero_()
+    restore_selected_best()

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 import csv
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -36,6 +37,7 @@ from standard_vit.repro import MASTER_SEED, SEED_DERIVATION_VERSION, atomic_writ
 
 DEFAULT_EXPOSURE_POLICY = "repeat_per_instance"
 KNOWN_VAL_POLICIES = ("split_official_val", "split_official_train_sources")
+EXACT_SHA256_CONFLICT_POLICY = "exclude_all_conflicting_wnid_exact_sha256_v1"
 METADATA_COLUMNS = (
     "instance_id",
     "source_image_id",
@@ -150,6 +152,188 @@ def _assign_source_groups(
     return assignments
 
 
+def _role_of_wnid(
+    wnid: str,
+    known_set: set[str],
+    unknown_val_set: set[str],
+    unknown_test_set: set[str],
+    difficulty: Mapping[str, str] | None = None,
+) -> str:
+    if wnid in known_set:
+        return "known"
+    if wnid in unknown_val_set:
+        return "proxy_unknown"
+    if wnid in unknown_test_set:
+        tier = (difficulty or {}).get(wnid)
+        if tier == "semantically_adjacent":
+            return "unknown_test_adjacent"
+        if tier == "semantically_distant":
+            return "unknown_test_distant"
+        return "unknown_test"
+    return "outside_class_split"
+
+
+def classify_exact_sha256_conflict_groups(
+    *,
+    sha_to_sources: Mapping[str, set[str]],
+    source_splits: Mapping[str, str],
+    source_wnids: Mapping[str, str],
+    source_instance_ids: Mapping[str, list[str]],
+    known_set: set[str],
+    unknown_val_set: set[str],
+    unknown_test_set: set[str],
+    difficulty: Mapping[str, str] | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Classify active exact ``source_image_sha256`` duplicate groups deterministically.
+
+    Conservative cohort-level exclusion policy (``BUG-024``):
+    - Cross-official-split active exact duplicates (``train`` + ``validation``) FAIL CLOSED.
+    - Unexpected same-WNID active exact duplicates FAIL CLOSED.
+    - Groups touching WNIDs outside the provided ``class_split`` FAIL CLOSED.
+    - Within-official-split exact duplicates with conflicting WNIDs are excluded in full
+      (every source ID and every associated foreground instance ID) prior to partitioning.
+    """
+    excluded_source_reasons: dict[str, str] = {}
+    excluded_instance_ids: set[str] = set()
+    digest_groups: list[dict[str, Any]] = []
+    by_reason_groups: Counter = Counter()
+    by_reason_sources: Counter = Counter()
+    by_reason_instances: Counter = Counter()
+    by_split_groups: Counter = Counter()
+    by_role_split_sources: Counter = Counter()
+    by_role_split_instances: Counter = Counter()
+    affected_classes_by_role_split: dict[str, Counter] = defaultdict(Counter)
+    affected_sources_by_role_split_wnid: dict[str, Counter] = defaultdict(Counter)
+    affected_all_wnids: set[str] = set()
+    cross_split_conflicts: list[str] = []
+    same_wnid_conflicts: list[str] = []
+    outside_split_conflicts: list[str] = []
+
+    for sha, raw_sids in sorted(sha_to_sources.items()):
+        sids = sorted(raw_sids)
+        if len(sids) <= 1:
+            continue
+        splits_in = sorted({source_splits[sid] for sid in sids})
+        wnids_in = sorted({source_wnids[sid] for sid in sids})
+        roles_in = sorted(
+            {_role_of_wnid(source_wnids[sid], known_set, unknown_val_set, unknown_test_set, difficulty) for sid in sids}
+        )
+        if len(splits_in) > 1:
+            cross_split_conflicts.append(sha)
+            continue
+        if "outside_class_split" in roles_in:
+            outside_split_conflicts.append(sha)
+            continue
+        if len(wnids_in) <= 1:
+            same_wnid_conflicts.append(sha)
+            continue
+
+        split = splits_in[0]
+        base_roles = {
+            "unknown_test" if r.startswith("unknown_test") else r
+            for r in roles_in
+        }
+        if split == "train":
+            if base_roles == {"known"}:
+                reason = "known_only_train_conflict"
+            elif "known" in base_roles:
+                reason = "known_train_matching_unused_unknown_train"
+            else:
+                reason = "conflicting_unknown_only_train"
+        elif split == "validation":
+            if base_roles == {"known"}:
+                reason = "within_validation_known_only_conflict"
+            elif "known" in base_roles:
+                reason = "within_validation_known_unknown_conflict"
+            else:
+                reason = "within_validation_unknown_only_conflict"
+        else:
+            raise ValueError(f"Unexpected source_split {split!r} in exact SHA-256 duplicate group {sha}")
+
+        group_iids = sorted(iid for sid in sids for iid in source_instance_ids[sid])
+        group_entry = {
+            "source_image_sha256": sha,
+            "source_split": split,
+            "reason": reason,
+            "source_ids": sids,
+            "instance_ids": group_iids,
+            "wnids": wnids_in,
+            "roles": roles_in,
+            "role_combo": "+".join(roles_in),
+        }
+        digest_groups.append(group_entry)
+        by_reason_groups[reason] += 1
+        by_reason_sources[reason] += len(sids)
+        by_reason_instances[reason] += len(group_iids)
+        by_split_groups[split] += 1
+
+        for sid in sids:
+            if sid in excluded_source_reasons:
+                raise RuntimeError(f"Source {sid} assigned to multiple exact SHA-256 conflict groups")
+            excluded_source_reasons[sid] = reason
+            wn = source_wnids[sid]
+            role = _role_of_wnid(wn, known_set, unknown_val_set, unknown_test_set, difficulty)
+            rs_key = f"{role}:{split}"
+            iids_for_sid = source_instance_ids[sid]
+            by_role_split_sources[rs_key] += 1
+            by_role_split_instances[rs_key] += len(iids_for_sid)
+            affected_classes_by_role_split[rs_key][wn] += len(iids_for_sid)
+            affected_sources_by_role_split_wnid[rs_key][wn] += 1
+            affected_all_wnids.add(wn)
+            excluded_instance_ids.update(iids_for_sid)
+
+    if cross_split_conflicts:
+        raise ValueError(
+            f"Found {len(cross_split_conflicts)} active cross-official-split exact-duplicate source "
+            f"SHA-256 digest(s); quarantine cross-split duplicates before cohort construction: "
+            f"{cross_split_conflicts[:5]}"
+        )
+    if outside_split_conflicts:
+        raise ValueError(
+            f"Found {len(outside_split_conflicts)} unexpected active exact-duplicate source SHA-256 "
+            f"digest(s) touching WNIDs outside class_split: {outside_split_conflicts[:5]}"
+        )
+    if same_wnid_conflicts:
+        raise ValueError(
+            f"Found {len(same_wnid_conflicts)} unexpected same-WNID active exact-duplicate source "
+            f"SHA-256 digest(s); resolve unexpected duplicates before cohort construction: "
+            f"{same_wnid_conflicts[:5]}"
+        )
+
+    evidence: dict[str, Any] = {
+        "policy_version": EXACT_SHA256_CONFLICT_POLICY,
+        "groups_excluded": len(digest_groups),
+        "sources_excluded": len(excluded_source_reasons),
+        "instances_excluded": len(excluded_instance_ids),
+        "by_official_split_groups": dict(sorted(by_split_groups.items())),
+        "by_reason_groups": dict(sorted(by_reason_groups.items())),
+        "by_reason_sources": dict(sorted(by_reason_sources.items())),
+        "by_reason_instances": dict(sorted(by_reason_instances.items())),
+        "by_role_and_split_sources": dict(sorted(by_role_split_sources.items())),
+        "by_role_and_split_instances": dict(sorted(by_role_split_instances.items())),
+        "affected_class_count": len(affected_all_wnids),
+        "affected_class_counts_by_role_and_split": {
+            k: len(v) for k, v in sorted(affected_classes_by_role_split.items())
+        },
+        "affected_class_distributions_instances": {
+            k: dict(sorted(v.items())) for k, v in sorted(affected_classes_by_role_split.items())
+        },
+        "affected_class_distributions_sources": {
+            k: dict(sorted(v.items())) for k, v in sorted(affected_sources_by_role_split_wnid.items())
+        },
+        "excluded_source_ids": sorted(excluded_source_reasons),
+        "excluded_instance_ids": sorted(excluded_instance_ids),
+        "digest_groups": digest_groups,
+    }
+    evidence["evidence_sha256"] = json_digest({
+        "policy_version": evidence["policy_version"],
+        "excluded_source_ids": evidence["excluded_source_ids"],
+        "excluded_instance_ids": evidence["excluded_instance_ids"],
+        "digest_groups": digest_groups,
+    })
+    return excluded_source_reasons, evidence
+
+
 def build_matched_cohort(
     *,
     bbox_root: Path | str,
@@ -164,6 +348,9 @@ def build_matched_cohort(
     require_approved_split: bool = True,
     check_xml_unknown_exposure: bool = True,
     allow_conflicting_source_labels: bool = False,
+    confirmed_near_duplicates_path: Path | str | None = None,
+    verified_xml_exposure_path: Path | str | None = None,
+    train_xml_archive_path: Path | str | None = None,
 ) -> tuple[list[tuple[str, str]], dict[str, Any]]:
     """Construct a source-disjoint, duplicate-safe matched cohort and detailed audit report."""
     if exposure_policy != DEFAULT_EXPOSURE_POLICY:
@@ -257,14 +444,22 @@ def build_matched_cohort(
             f"across repeated exposures: {sorted(conflicting_source_labels)[:5]}"
         )
 
-    # Group eligible sources linked by identical source_image_sha256 so exact duplicates never leak.
-    # Conflicting split/partition across shared SHA-256 fails closed.
-    sha_conflicts = {sha: sorted(sids) for sha, sids in sha_to_sources.items() if len(sids) > 1}
-    if sha_conflicts:
-        raise ValueError(
-            f"Found {len(sha_conflicts)} exact-duplicate source SHA-256 digest(s) spanning multiple active "
-            f"source IDs; quarantine duplicates before cohort construction"
-        )
+    # Classify and conservatively exclude all within-split conflicting-WNID exact SHA-256
+    # duplicate groups across ALL active production sources before partition assignment.
+    # Cross-official-split conflicts, same-WNID exact duplicates, and out-of-split WNIDs fail closed.
+    source_splits_map = {sid: source_meta[sid][0] for sid in by_source}
+    source_wnids_map = {sid: str(srows[0]["wnid"]) for sid, srows in by_source.items()}
+    source_iids_map = {sid: sorted(str(r["instance_id"]) for r in srows) for sid, srows in by_source.items()}
+    excluded_dup_source_reasons, exact_dup_evidence = classify_exact_sha256_conflict_groups(
+        sha_to_sources=sha_to_sources,
+        source_splits=source_splits_map,
+        source_wnids=source_wnids_map,
+        source_instance_ids=source_iids_map,
+        known_set=known_set,
+        unknown_val_set=unknown_val_set,
+        unknown_test_set=unknown_test_set,
+        difficulty=classes.difficulty,
+    )
 
     # Separate eligible candidate sources while scanning XMLs for annotated unknown-class exposure.
     known_train_candidates: dict[str, list[str]] = defaultdict(list)
@@ -273,15 +468,73 @@ def build_matched_cohort(
     unknown_test_sources: list[str] = []
     excluded_conflicting_sids = set(conflicting_source_labels)
 
+    # Optional versioned exclusion list for visually/pixel-confirmed cross-boundary near-duplicates.
+    confirmed_near_dup_sids: set[str] = set()
+    confirmed_near_dup_meta: dict[str, Any] = {"policy": None, "excluded_source_count": 0, "excluded_instance_count": 0}
+    if confirmed_near_duplicates_path is not None:
+        nd_path = Path(confirmed_near_duplicates_path).resolve()
+        nd_spec = json.loads(nd_path.read_text(encoding="utf-8-sig"))
+        nd_sids = sorted(str(s) for s in nd_spec.get("excluded_source_ids", ()))
+        nd_iids = sorted(str(i) for i in nd_spec.get("excluded_instance_ids", ()))
+        if "payload_sha256" in nd_spec:
+            actual_nd = hashlib.sha256(
+                json.dumps({"excluded_source_ids": nd_sids, "excluded_instance_ids": nd_iids}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+            if nd_spec["payload_sha256"] != actual_nd:
+                raise ValueError(f"Confirmed near-duplicate exclusion digest mismatch: {nd_path}")
+        confirmed_near_dup_sids = set(nd_sids)
+        confirmed_near_dup_meta = {
+            "policy": nd_spec.get("policy"),
+            "manifest_path": str(nd_path),
+            "payload_sha256": nd_spec.get("payload_sha256"),
+            "excluded_source_count": len(nd_sids),
+            "excluded_instance_count": len(nd_iids),
+        }
+
+    reused_xml_evidence: dict[str, Any] | None = None
+    if verified_xml_exposure_path is not None:
+        ev_path = Path(verified_xml_exposure_path).resolve()
+        ev = json.loads(ev_path.read_text(encoding="utf-8-sig"))
+        if train_xml_archive_path is None:
+            raise ValueError("--verified-xml-exposure requires --train-xml-archive to verify archive SHA-256")
+        with Path(train_xml_archive_path).open("rb") as fh:
+            actual_tgz_sha = hashlib.file_digest(fh, "sha256").hexdigest()
+        if actual_tgz_sha != ev.get("train_xml_tgz_sha256"):
+            raise ValueError(
+                f"XML exposure evidence archive SHA-256 mismatch: expected {ev.get('train_xml_tgz_sha256')}, got {actual_tgz_sha}"
+            )
+        if (
+            int(ev.get("matched_xml_sources", -1)) != int(ev.get("post_bug024_known_train_sources", -2))
+            or int(ev.get("xml_sha256_mismatches", -1)) != 0
+            or int(ev.get("unknown_exposed_source_count", -1)) != 0
+            or int(ev.get("unknown_exposed_instance_count", -1)) != 0
+        ):
+            raise ValueError(f"XML exposure evidence is incomplete or reports mismatches/exposure: {ev_path}")
+        reused_xml_evidence = {
+            "evidence_path": str(ev_path),
+            "evidence_sha256": hashlib.file_digest(ev_path.open("rb"), "sha256").hexdigest(),
+            "train_xml_tgz_sha256": actual_tgz_sha,
+            "matched_xml_sources": int(ev["matched_xml_sources"]),
+            "post_bug024_known_train_sources": int(ev["post_bug024_known_train_sources"]),
+            "unknown_exposed_source_count": 0,
+            "xml_sha256_mismatches": 0,
+        }
+
     for sid, srows in sorted(by_source.items()):
         if sid in excluded_conflicting_sids:
             excluded_reasons["conflicting_source_labels"] += len(srows)
+            continue
+        if sid in excluded_dup_source_reasons:
+            excluded_reasons[f"exact_sha256_conflicting_wnid:{excluded_dup_source_reasons[sid]}"] += len(srows)
+            continue
+        if sid in confirmed_near_dup_sids:
+            excluded_reasons["confirmed_cross_boundary_near_duplicate"] += len(srows)
             continue
         split, _src_sha, _xml_sha, rel_xml = source_meta[sid]
         wnid = str(srows[0]["wnid"])
         if wnid in known_set:
             if split == "train":
-                if check_xml_unknown_exposure:
+                if check_xml_unknown_exposure and reused_xml_evidence is None:
                     xml_path = rooted(bbox_root, rel_xml)
                     tags = _xml_object_wnids(xml_path)
                     non_known = sorted(t for t in tags if t not in known_set)
@@ -353,13 +606,22 @@ def build_matched_cohort(
             partition_source_exposures[part][sid] += 1
     assignments.sort(key=lambda item: item[0])
 
-    # Final safety verification: zero source overlap across partitions and complete class coverage.
+    # Final safety verification: zero source overlap, zero exact SHA-256 duplication, and complete coverage.
     seen_sids: dict[str, str] = {}
+    cohort_sha_to_sids: dict[str, set[str]] = defaultdict(set)
     for part, sids in partition_sources.items():
         for sid in sids:
             if sid in seen_sids and seen_sids[sid] != part:
                 raise RuntimeError(f"Internal source leakage detected for {sid}")
             seen_sids[sid] = part
+            cohort_sha_to_sids[source_meta[sid][1]].add(sid)
+    remaining_sha_dups = {sha: sorted(sids) for sha, sids in cohort_sha_to_sids.items() if len(sids) > 1}
+    if remaining_sha_dups:
+        raise RuntimeError(
+            f"Internal exact SHA-256 duplicate leakage detected in final cohort: "
+            f"{len(remaining_sha_dups)} group(s)"
+        )
+    exact_dup_evidence["remaining_exact_sha256_duplicate_groups_in_cohort"] = len(remaining_sha_dups)
     coverage_gaps = {}
     for part in PARTITIONS:
         expected = classes.partitions[part]
@@ -368,6 +630,21 @@ def build_matched_cohort(
             coverage_gaps[part] = sorted(expected - actual)
     if coverage_gaps:
         raise ValueError(f"Matched cohort lacks class coverage for: {coverage_gaps}")
+
+    if reused_xml_evidence is not None:
+        # Count post-BUG-024 known_train sources (including any removed by confirmed_near_dup_sids)
+        nd_known_train_removed = sum(
+            1 for sid in confirmed_near_dup_sids
+            if sid in source_meta and source_meta[sid][0] == "train" and str(by_source[sid][0]["wnid"]) in known_set
+        )
+        reconciled = len(partition_sources["known_train"]) + nd_known_train_removed
+        if reconciled != reused_xml_evidence["matched_xml_sources"]:
+            raise ValueError(
+                f"Reused XML exposure evidence count mismatch: cohort known_train={len(partition_sources['known_train'])} "
+                f"+ near_dup_removed={nd_known_train_removed} ({reconciled}) != evidence matched={reused_xml_evidence['matched_xml_sources']}"
+            )
+        reused_xml_evidence["near_dup_removed_known_train_sources"] = nd_known_train_removed
+        reused_xml_evidence["final_cohort_known_train_sources"] = len(partition_sources["known_train"])
 
     report = {
         "schema": 1,
@@ -386,7 +663,9 @@ def build_matched_cohort(
             "check_xml_unknown_exposure": check_xml_unknown_exposure,
             "allow_conflicting_source_labels": allow_conflicting_source_labels,
             "source_image_grouping": "strict_disjoint_across_partitions",
-            "exact_sha256_duplicate_policy": "fail_closed_if_spanning_active_sources",
+            "exact_sha256_duplicate_policy": EXACT_SHA256_CONFLICT_POLICY,
+            "cross_official_split_exact_sha256_policy": "fail_closed",
+            "same_wnid_exact_sha256_policy": "fail_closed",
         },
         "totals": {
             "metadata_rows_scanned": len(rows),
@@ -408,6 +687,7 @@ def build_matched_cohort(
             "quarantine": int(disposition_counts.get("quarantine", 0)),
             "rejected": int(disposition_counts.get("REJECTED", 0)),
         },
+        "exact_sha256_conflicting_label_exclusions": exact_dup_evidence,
         "excluded_instance_counts_by_reason": dict(sorted(excluded_reasons.items())),
         "conflicting_source_labels": {
             "count": len(conflicting_source_labels),
@@ -416,7 +696,9 @@ def build_matched_cohort(
         "annotated_unknown_training_exposure": {
             "count": len(unknown_exposure_sources),
             "examples": dict(list(sorted(unknown_exposure_sources.items()))[:10]),
+            "reused_cryptographic_evidence": reused_xml_evidence,
         },
+        "confirmed_near_duplicate_exclusions": confirmed_near_dup_meta,
         "class_coverage": {
             part: {
                 "expected": len(classes.partitions[part]),

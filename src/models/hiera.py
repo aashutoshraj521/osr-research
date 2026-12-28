@@ -6,6 +6,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from models.pos_embed import deterministic_bicubic_interpolate_2d
+
 HIERA_MODEL_ID: str = "hiera_base_224"
 HIERA_INPUT_SIZE: tuple[int, int, int] = (3, 224, 224)
 HIERA_FEATURE_DIM: int = 768
@@ -33,7 +35,7 @@ def interpolate_pos_embed_2d(pos_embed: torch.Tensor, src_hw: tuple[int, int], d
     if n_tok != sh * sw:
         raise ValueError(f"pos_embed length {n_tok} does not match src_hw={src_hw}")
     grid = pos_embed.float().reshape(bsz, sh, sw, dim).permute(0, 3, 1, 2)
-    resized = F.interpolate(grid, size=dst_hw, mode="bicubic", align_corners=False)
+    resized = deterministic_bicubic_interpolate_2d(grid, dst_hw, antialias=False, align_corners=False)
     return resized.permute(0, 2, 3, 1).reshape(bsz, dst_hw[0] * dst_hw[1], dim).to(pos_embed.dtype)
 
 

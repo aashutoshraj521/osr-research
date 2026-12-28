@@ -13,6 +13,7 @@ import torch
 from torch.utils.data import Dataset, Sampler
 
 from ablation import letterbox
+from experiments.dataloader import SharedEpoch
 from standard_vit.data import InputTransform, Sample
 from standard_vit.repro import json_digest, seed
 
@@ -121,7 +122,15 @@ class SupConTwoViewDataset(Dataset):
             and recipe.get("candidate_augmentations", {}).get("enabled") is True
         )
         self.run = run
-        self.epoch = 1
+        self._shared_epoch = SharedEpoch(1)
+
+    @property
+    def epoch(self) -> int:
+        return self._shared_epoch.value
+
+    @epoch.setter
+    def epoch(self, value: int) -> None:
+        self._shared_epoch.set(int(value))
 
     def __len__(self) -> int:
         return len(self.rows)

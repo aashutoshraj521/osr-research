@@ -54,7 +54,7 @@
     "workers": 4,
     "pin_memory": true
   },
-  "selection_condition": "original",
+  "selection_condition": "foreground",
   "known_acceptance": 0.95,
   "energy_temperature": 1.0
 }

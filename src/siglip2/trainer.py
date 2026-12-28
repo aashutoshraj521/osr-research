@@ -28,7 +28,9 @@ def update(model, batches, optimizer, scaler, device, dtype, clip):
         totals = [0., 0., 0.]
         correct = 0
         for batch in batches:
-            images, labels = batch["image"].to(device), batch["label"].to(device)
+            nb = device.type == "cuda"
+            images = batch["image"].to(device, non_blocking=nb)
+            labels = batch["label"].to(device, non_blocking=nb)
             with torch.autocast(device.type, dtype=dtype, enabled=dtype is not None):
                 logits = model(images)
             correct += int((logits.argmax(1) == labels).sum())
@@ -101,7 +103,7 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
               "training_samples": len(train), "known_validation_samples": sum(row.partition == "known_validation" for row in validation.rows), "unknown_validation_samples": sum(row.partition == "unknown_validation" for row in validation.rows),
               "planned_optimizer_steps": schedule["steps"], "dropped_tail_per_epoch": dropped,
               "planned_sample_exposures": schedule["steps"] * effective}
-    monitor = CheckpointManager(warmup=training["warmup_epochs"])
+    monitor = CheckpointManager(stage_key="siglip2:finetune", warmup=training["warmup_epochs"])
     record = best_record = best_metric = None
     completed = 0
     if resume:
