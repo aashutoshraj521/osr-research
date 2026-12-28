@@ -76,4 +76,27 @@ Because Codex verification (`PIDs 58288/28384/42556`) remained active, the new c
 - `test_batch_calibration.py` (`9,435` B, target `tests/test_batch_calibration.py`) — 10 focused CPU unit tests.
 - `provisional_batch_calibration_report.json` (`330,932` B) — complete machine-readable provisional evidence.
 
+## Researcher-approved provisional calibration candidates (`2026-12-28`, non-final)
+
+Approved strictly as **provisional calibration candidates** (not final production settings; final settings require post-NVMe bucketed calibration and `approved: true` sign-off; **`Q8` training budgets remain pending**):
+
+| Stage | Physical batch candidate | Accumulation | Effective batch | Constraint / review note |
+| --- | ---: | ---: | ---: | --- |
+| `vit:supcon_stage1` | `32` | `4` | `128` | Preserve `8 classes × 4 samples` physical batch composition |
+| `vit:linear_probe` | `64–128` | `2–1` | `128` | Choose smaller stable candidate within `5%` on NVMe |
+| `hiera:mae_pretrain` | `128` | `1` | `128` | Re-verify max-area rectangular buckets post-`BUG-025` Option A |
+| `hiera:finetune` | `64` | `2` | `128` | Re-verify max-area rectangular buckets post-`BUG-025` Option A |
+| `dinov3:ssl` | `16` | `2` | `32` | **Explicitly compare `b=4` vs `b=16`** (KoLeo depends on physical `b`) |
+| `dinov3:gram` | `16` | `2` | `32` | **Explicitly compare `b=4` vs `b=16`** (KoLeo depends on physical `b`) |
+| `dinov3:linear_probe` | `16` | `1` | `16` | No gradient accumulation in current `dinov3/linear.py` loop |
+| `convnextv2:fcmae_pretrain` | `16` | `8` | `128` | Avoids `256×384` WDDM spillover |
+| `convnextv2:finetune` | `16` | `8` | `128` | Matches pretrain shared `runtime` keys |
+| `siglip2:finetune` | `32` | `1` | `32` | Exact `B=32` preserved |
+| `resnet50:train` | `32` | `8/16/32` | `256/512/1024` | Adaptive progressive SGD schedule preserved |
+
+**Staged `BUG-025` Option A & `BUG-026` updates (`2026-12-28`, `.cache/pending-patches/q1-q13-staged/`)**:
+- `BUG-025` Option A exact differentiable deterministic 1D separable bicubic operator (`src/models/pos_embed.py`) passed live CUDA 2-step optimizer verification (`256×384`, `torch.use_deterministic_algorithms(True)`) across all 4 affected stages (`vit:supcon_stage1`, `hiera:mae_pretrain`, `hiera:finetune`, `siglip2:finetune`), running `6.7× / 10.9× / 94.0× / 5.9×` faster than CPU fallback (`siglip2` parity `0.00e+00`).
+- `BUG-026` `worker_loader_kwargs` + `SharedEpoch` (`src/experiments/dataloader.py`) staged across all 6 architectures and verified under Windows `spawn` + `persistent_workers=True`; NVMe worker re-sweep (`0, 2, 4, 8, 12, 16`) awaits migration verification.
+- Updated `calibration.py` (`NVME_WORKER_SWEEP = (0, 2, 4, 8, 12, 16)`, `APPROVED_PROVISIONAL_CANDIDATES`, `dinov3` KoLeo `b=4 vs 16` review flag, `POST_EXCLUSION_PROVISIONAL_KNOWN_TRAIN_COUNT = 412,580`) passes `test_batch_calibration.py` `10/10` (`0.055s`).
+
 **What remains blocked** before `--mode final` and recipe approval: (1) Codex verification + `relocation_receipt.json` (`BUG-018`) + `C:/OSR-Training/study/dataset.json`; (2) `BUG-024` patch integration + researcher-approved `RD-016` class manifest + `prepare_cohort.py` (with full XML check); (3) `known_train`-only frozen bucket bank + `E5` noise atlas; (4) `BUG-025` fix; (5) post-NVMe full `1..128` sweep across representative frequent + max-area rectangular buckets from the frozen bank, full `0, 2, 4, 8, 12, 16` worker sweep, and `approved: true` researcher sign-off (`scripts/run_study.py::_verify_resource_report` remains untouched).

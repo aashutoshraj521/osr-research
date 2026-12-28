@@ -89,4 +89,13 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 
 ## Approved class partition policy
 
-All 30 primary runs share the researcher-approved RD-016 700/100/200 class policy at seed 42. The [generated manifest](cand_700k_100uv_200u.json) remains pending exact identity sign-off. Known training comes from official train; official validation is split by source 50/50 between known validation and known test. Proxy unknown validation is limited to explicitly approved recipe selection and final unknown test classes remain held out. Two equal taxonomic tiers use DAG-safe Wu-Palmer similarity. The six architectures and five conditions retain one initial repeat and 60 primary model/view evaluation cells. Diagnostic probes are inference-only on the final recognition checkpoints.
+All 30 primary runs share the researcher-approved RD-016 700/100/200 class policy at seed 42. The [approved manifest](cand_700k_100uv_200u.json) (`approved: true`, `class_lists_sha256: 46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`) received explicit researcher sign-off on `2026-12-28`. Known training comes from official train; official validation is split by source 50/50 between known validation and known test. Proxy unknown validation is limited to explicitly approved recipe selection and final unknown test classes remain held out. Two equal taxonomic tiers use DAG-safe Wu-Palmer similarity. The six architectures and five conditions retain one initial repeat and 60 primary model/view evaluation cells. Diagnostic probes are inference-only on the final recognition checkpoints.
+
+## Approved `Q1`–`Q7` & `Q9`–`Q13` execution decisions (2026-12-28; `Q8` pending)
+
+- **Common validation checkpoint selection (`RD-023`, Option B)**: Shared `selection_condition = "foreground"` across all 6 architectures and `E1`–`E5` (no `E5` class noise, no `unknown_test`); final evaluation retains both `original` and `foreground` views.
+- **Sequential single-GPU training queue (not launched)**: `1. ResNet-50` → `2. ViT` → `3. Hiera` → `4. ConvNeXt V2` → `5. SigLIP 2` → `6. DINOv3` (`E1`–`E5` each, `30` runs, seed `42`, `1` initial repeat, matched seeds within each architecture, automatic resume & best restoration, 8-detector OSR eval).
+- **Initialization confirmed**: Both Hiera-Base and DINOv3 ViT-B/16 train from scratch; SigLIP 2 retains pinned pretrained weights + frozen text cache.
+- **LR calibration (`RD-014`)**: Bounded `0.5× / 1× / 2×` pilot matrix prepared (AdamW except ResNet-50 SGD, fixed effective batch initially, no `unknown_test`).
+- **Dimension bucketing & noise atlas**: Measurement-based bucket selection fit strictly on finalized `known_train`, frozen prior to `E5` noise atlas generation and verification.
+- **Explicitly pending**: **`Q8`** (production training budget, epochs, optimizer-step counts, and overall training durations) plus post-NVMe final calibration/artifact approvals and launch authorization.

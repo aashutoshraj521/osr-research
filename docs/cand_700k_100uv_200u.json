@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "partition_name": "cand_700k_100uv_200u",
-  "status": "PROPOSED_PENDING_RESEARCHER_APPROVAL",
-  "approved": false,
+  "status": "APPROVED_BY_RESEARCHER_RD016",
+  "approved": true,
   "master_seed": 42,
   "seed_derivation_version": 1,
   "derived_seed": 2629189604,
@@ -4502,5 +4502,7 @@
       "wu_palmer": 0.4
     }
   },
-  "class_lists_sha256": "46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6"
+  "class_lists_sha256": "46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6",
+  "approval_date": "2026-12-28",
+  "approval_note": "Researcher explicitly approved exact class identities in docs/cand_700k_100uv_200u.json under RD-016 (700 known / 100 proxy-unknown validation / 100 adjacent + 100 distant unknown test, seed 42, source-grouped 50/50 known-validation/known-test split). Zero class identities regenerated or changed."
 }
