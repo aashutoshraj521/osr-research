@@ -1,5 +1,12 @@
 # Project status
 
+## Stable NVMe copy verified for run_prod_c992530a1e9c (2026-12-28)
+
+- **Updated** 2026-12-28 15:11:29 IST. **Phase and scope** Stable storage copy and verification complete. Robocopy ran from 07:36:23 to 08:49:51 IST. Five passes returned code 1 with zero failures, mismatches or extras. External logs are in `migration-logs/`. Updated project status and changelog.
+- **Results** Copied 2,413,786 files totaling 291,702,268,114 B, including production, analysis, stable acquisition data, the original YAML and validation XML. C: had 470,317,502,464 B free after verification.
+- **Verification** Matched relative paths, file counts, sizes, exact modification times and SHA-256 content evidence. All five archive hashes matched the finalized inventory. The YAML and construction receipt matched the originals byte for byte. `read_construction(..., deep=True)` passed on C: with snapshot `5853999874ad17eb0e9d7a96d35fd77cb7d451ceaa2732c2b94541df97219724`. The production check took 23,658.48 s. Both verification passes exited 0.
+- **Limits and next steps** The running download supervisor updates `downloads/supervisor_state.json` and `downloads/logs/supervisor.log`. Both were deferred. The live downloads directory timestamp advanced after copying. Hold final capture and activation until the supervisor is quiescent. Source cleanup requires separate authorization. No methodology change. See the [migration audit](storage/SSD_MIGRATION_AUDIT.md) and [BUG-018](BUG_TRACKER.md). Start checkpoint `625d239`.
+
 ## `Q8` early-stopping, DINOv3 k-NN, final NVMe calibration & restartable queue staged (waiting on Codex, 2026-12-28)
 
 - **Last updated** 2026-12-28 15:00 IST (`2026-12-28T09:30Z`).
