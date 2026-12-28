@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-28 — Completed Antigravity post-migration workspace handoff on `main` (without interrupting ongoing Codex deep verification PIDs `58288`/`28384`/`42556`): verified repo/GitHub sync (`625d239`), pinned sibling `.venv` (`3.12.10`, `torch 2.10.0+cu128`, CUDA `12.8`, `run_study.py --validate` PASS), shallow relocated `C:/OSR-Training/` accessibility (all `migration-logs/*.log` `FAILED: 0`), immutable `D:` provenance vs overridable fallback defaults, logged [`BUG-022`](BUG_TRACKER.md) (missing `requirements-osr.txt`, `PYTHONPATH`-only SigLIP 2) and [`BUG-023`](BUG_TRACKER.md) (missing `C:/OSR-Training/runs`, `Hidden, System` on `study/`, `py` -> `3.15`, `D:` fallbacks), and updated [`BUG-018`](BUG_TRACKER.md) / [`PROJECT_STATUS.md`](PROJECT_STATUS.md).
+
 - 2026-12-28 — Started the restartable NVMe copy for `run_prod_c992530a1e9c` at 07:36:23 IST. The two live download supervisor files are deferred.
 
 - 2026-12-27 — Completed C0 + D_adapt production for `run_prod_c992530a1e9c`. The three receipts agree. Full verification passed for 672,574 nonempty foreground images with zero integrity errors. Published [aggregate results](PROJECT_STATUS.md#c0--d_adapt-production-complete-and-verified-2026-12-27) for 671,622 active instances, including split counts, duplicate dispositions, storage, runtime and geometry.
