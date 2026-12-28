@@ -14,7 +14,7 @@ using durable ``queue_state.json`` + on-disk ``final-model-registry.json`` check
 resumes interrupted runs cleanly via ``scripts/run_study.py --execute``.
 
 Launch remains strictly BLOCKED until ``--budget-approval`` (``approved: true``,
-``q8_production_budget_finalized: true``), ``--approval-map``, and all required dataset
+``q8_production_budget_finalized: true``, ``launch_authorized: true``), ``--approval-map``, and all required dataset
 and calibration artifacts are provided and validated.
 """
 
@@ -52,14 +52,14 @@ APPROVED_QUEUE_ORDER: tuple[str, ...] = (
 PROVISIONAL_CALIBRATION_CANDIDATES: dict[str, dict[str, Any]] = {
     "resnet50:train": {"b": 32, "a": "8/16/32", "B": "256/512/1024", "note": "Adaptive progressive SGD preserved"},
     "vit:supcon_stage1": {"b": 32, "a": 4, "B": 128, "note": "8 classes x 4 samples preserved"},
-    "vit:linear_probe": {"b": "64-128", "a": "2-1", "B": 128, "note": "Choose smaller within 5% on NVMe"},
-    "hiera:mae_pretrain": {"b": 128, "a": 1, "B": 128, "note": "Re-verify max-area buckets post-BUG-025"},
-    "hiera:finetune": {"b": 64, "a": 2, "B": 128, "note": "Re-verify max-area buckets post-BUG-025"},
-    "convnextv2:fcmae_pretrain": {"b": 16, "a": 8, "B": 128, "note": "Avoids 256x384 WDDM spillover"},
+    "vit:linear_probe": {"b": 64, "a": 2, "B": 128, "note": "NVMe recommended; within 5% of b=128"},
+    "hiera:mae_pretrain": {"b": 64, "a": 2, "B": 128, "note": "NVMe 4-bucket fastest & >66% VRAM headroom"},
+    "hiera:finetune": {"b": 64, "a": 2, "B": 128, "note": "NVMe 4-bucket fastest & >51% VRAM headroom"},
+    "convnextv2:fcmae_pretrain": {"b": 16, "a": 8, "B": 128, "note": "Matches finetune shared runtime keys; avoids spillover"},
     "convnextv2:finetune": {"b": 16, "a": 8, "B": 128, "note": "Matches pretrain shared runtime keys"},
-    "siglip2:finetune": {"b": 32, "a": 1, "B": 32, "note": "Exact B=32 preserved"},
-    "dinov3:ssl": {"b": 16, "a": 2, "B": 32, "note": "Explicitly compare b=4 vs b=16 (KoLeo); k-NN early stopping"},
-    "dinov3:gram": {"b": 16, "a": 2, "B": 32, "note": "Explicitly compare b=4 vs b=16 (KoLeo); k-NN early stopping"},
+    "siglip2:finetune": {"b": 16, "a": 2, "B": 32, "note": "NVMe recommended; within 5% of b=32 (32x1 alt)"},
+    "dinov3:ssl": {"b": 16, "a": 2, "B": 32, "note": "KoLeo b=4 vs b=16 stability compared in bounded pilot"},
+    "dinov3:gram": {"b": 16, "a": 2, "B": 32, "note": "KoLeo b=4 vs b=16 stability compared in bounded pilot"},
     "dinov3:linear_probe": {"b": 16, "a": 1, "B": 16, "note": "No accumulation in current linear loop"},
 }
 
@@ -105,13 +105,16 @@ def build_queue(*, repeat: int = 1, budget_finalized: bool = False, launch_autho
                 "run_status": "QUEUED_NOT_STARTED",
                 "command_template": (
                     f"scripts/run_study.py --experiment {entry['experiment_id']} --repeat {repeat} "
+                    f"--config <RESOLVED_RECIPE_{arch.upper()}_JSON> "
                     "--data C:/OSR-Training/study/dataset.json "
                     "--receipt C:/OSR-Training/v1.3-c0/dataset-receipt.json "
-                    "--bucket-bank <FROZEN_BUCKET_BANK_JSON> "
-                    "--noise-atlas <E5_NOISE_ATLAS_MANIFEST_JSON> "
-                    "--resource-report <APPROVED_FINAL_NVME_CALIBRATION_JSON> "
+                    "--bucket-bank C:/OSR-Training/study/bucket_bank.json "
+                    "--noise-atlas C:/OSR-Training/study/noise_atlas/manifest.json "
+                    f"--resource-report <APPROVED_RESOURCE_REPORT_{arch.upper()}_JSON> "
                     "--approval-map <PRODUCTION_APPROVAL_MAP_JSON> "
-                    "--run-dir C:/OSR-Training/runs --device cuda:0 --execute"
+                    + ("--annotation-policy <ANNOTATION_POLICY_MD> " if arch in {"vit", "hiera"} else "")
+                    + ("--cache-dir <SIGLIP2_TEXT_CACHE_DIR> --class-split C:/OSR-Training/study/class_split.json --class-mapping C:/OSR-Training/v1.3-c0/ImageNet-BBox/metadata/class_mapping.json " if arch == "siglip2" else "")
+                    + "--run-dir C:/OSR-Training/runs --device cuda:0 --execute"
                 ),
             })
             pos += 1
@@ -133,8 +136,147 @@ def build_queue(*, repeat: int = 1, budget_finalized: bool = False, launch_autho
     }
 
 
+def _verify_budget_bindings(
+    budget: dict[str, Any],
+    *,
+    data_path: Path,
+    receipt_path: Path,
+    bucket_bank_path: Path,
+    noise_atlas_path: Path,
+    approval_map_path: Path,
+    annotation_policy_path: Path,
+    recipes_map_path: Path,
+    resource_reports_map_path: Path,
+    verified_preflight: dict[str, Any],
+) -> list[str]:
+    """Verify Q8 budget approval binds every immutable artifact, recipe, and resource report digest."""
+    errors: list[str] = []
+    if budget.get("approved") is not True:
+        errors.append("budget_approval.approved != true")
+    if budget.get("q8_production_budget_finalized") is not True:
+        errors.append("budget_approval.q8_production_budget_finalized != true")
+    if budget.get("launch_authorized") is not True:
+        errors.append("budget_approval.launch_authorized != true")
+    bindings = budget.get("bindings") or {}
+    if not isinstance(bindings, dict):
+        return [*errors, "budget_approval.bindings must be a JSON object"]
+
+    data_spec = json.loads(data_path.read_text(encoding="utf-8"))
+    cohort_path = (data_path.parent / data_spec["cohort"]).resolve()
+    checks = {
+        "dataset_sha256": _sha256(data_path),
+        "dataset_receipt_sha256": _sha256(receipt_path),
+        "cohort_sha256": _sha256(cohort_path) if cohort_path.is_file() else None,
+        "bucket_bank_sha256": _sha256(bucket_bank_path),
+        "noise_atlas_sha256": _sha256(noise_atlas_path),
+        "approval_map_sha256": _sha256(approval_map_path),
+        "annotation_policy_sha256": _sha256(annotation_policy_path),
+    }
+    for key, actual in checks.items():
+        expected = bindings.get(key)
+        if not expected or expected != actual:
+            errors.append(f"budget_approval.bindings.{key} mismatch (expected={expected!r}, actual={actual!r})")
+
+    pf_recipes = verified_preflight.get("resolved_recipes") or {}
+    pf_reports = verified_preflight.get("resource_reports") or {}
+    b_recipes = bindings.get("resolved_recipes") or {}
+    b_reports = bindings.get("resource_reports") or {}
+    for arch in APPROVED_QUEUE_ORDER:
+        rec_sha = (pf_recipes.get(arch) or {}).get("recipe_sha256")
+        rep_sha = (pf_reports.get(arch) or {}).get("sha256")
+        if not rec_sha or b_recipes.get(arch) != rec_sha:
+            errors.append(f"budget_approval.bindings.resolved_recipes.{arch} mismatch (expected={b_recipes.get(arch)!r}, actual={rec_sha!r})")
+        if not rep_sha or b_reports.get(arch) != rep_sha:
+            errors.append(f"budget_approval.bindings.resource_reports.{arch} mismatch (expected={b_reports.get(arch)!r}, actual={rep_sha!r})")
+    sig_assets = verified_preflight.get("siglip2_assets") or {}
+    if "text_cache_fingerprint" in sig_assets:
+        if bindings.get("siglip2_text_cache_fingerprint") != sig_assets["text_cache_fingerprint"]:
+            errors.append("budget_approval.bindings.siglip2_text_cache_fingerprint mismatch")
+        if bindings.get("siglip2_weights_sha256") != sig_assets["weights_sha256"]:
+            errors.append("budget_approval.bindings.siglip2_weights_sha256 mismatch")
+    return errors
+
+
+def run_preflight(args, *, allow_dirty_repo: bool = False) -> dict[str, Any]:
+    """Execute a genuine no-training preflight across ALL 30 runs (never prints fake pass)."""
+    import argparse as _ap
+    import importlib.util
+
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import run_study as _rs
+
+    reg = load_registry()
+    entries = []
+    for arch in APPROVED_QUEUE_ORDER:
+        for cond in CONDITIONS:
+            matches = [e for e in reg["experiments"].values() if e["architecture"] == arch and e["condition"] == cond]
+            entries.extend(matches)
+    if len(entries) != 30:
+        raise ValueError(f"Expected 30 canonical experiments, found {len(entries)}")
+
+    ns = _ap.Namespace(
+        run_dir=Path(args.run_dir) if args.run_dir else None,
+        data=Path(args.data) if args.data else None,
+        receipt=Path(args.receipt) if args.receipt else None,
+        bucket_bank=Path(args.bucket_bank) if args.bucket_bank else None,
+        noise_atlas=Path(args.noise_atlas) if args.noise_atlas else None,
+        resource_report=Path(args.resource_report) if args.resource_report else None,
+        resource_reports_map=Path(args.resource_reports_map) if args.resource_reports_map else None,
+        recipes_map=Path(args.recipes_map) if args.recipes_map else None,
+        annotation_policy=Path(args.annotation_policy) if args.annotation_policy else None,
+        approval_map=Path(args.approval_map) if args.approval_map else None,
+        cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+        class_split=Path(args.class_split) if args.class_split else None,
+        class_mapping=Path(args.class_mapping) if args.class_mapping else None,
+        config=None,
+    )
+    pf = _rs.preflight_selection(ns, entries, allow_dirty_repo=allow_dirty_repo)
+    blockers = list(pf["blockers"])
+
+    budget_errors: list[str] = []
+    if args.budget_approval is None or not Path(args.budget_approval).is_file():
+        budget_errors.append("Missing --budget-approval JSON")
+    elif all(
+        getattr(args, k) is not None and Path(getattr(args, k)).exists()
+        for k in (
+            "data", "receipt", "bucket_bank", "noise_atlas", "approval_map",
+            "annotation_policy", "recipes_map", "resource_reports_map",
+        )
+    ):
+        budget = json.loads(Path(args.budget_approval).read_text(encoding="utf-8"))
+        budget_errors.extend(
+            _verify_budget_bindings(
+                budget,
+                data_path=Path(args.data),
+                receipt_path=Path(args.receipt),
+                bucket_bank_path=Path(args.bucket_bank),
+                noise_atlas_path=Path(args.noise_atlas),
+                approval_map_path=Path(args.approval_map),
+                annotation_policy_path=Path(args.annotation_policy),
+                recipes_map_path=Path(args.recipes_map),
+                resource_reports_map_path=Path(args.resource_reports_map),
+                verified_preflight=pf["verified"],
+            )
+        )
+    blockers.extend(budget_errors)
+    return {
+        "schema": 2,
+        "mode": "no_training_preflight",
+        "approved_architecture_order": list(APPROVED_QUEUE_ORDER),
+        "checked_run_count": len(entries),
+        "checked_experiments": [e["experiment_id"] for e in entries],
+        "passed": not blockers,
+        "blocker_count": len(blockers),
+        "blockers": blockers,
+        "budget_binding_errors": budget_errors,
+        "verified": pf["verified"],
+    }
+
+
 def validate_launch_gate(args) -> dict[str, Any]:
-    """Fail-closed validation requiring explicit researcher budget & stage approvals."""
+    """Fail-closed validation requiring explicit researcher budget, recipes, reports & stage approvals."""
     if not args.budget_approval or not Path(args.budget_approval).is_file():
         raise PermissionError(
             "Production queue launch is BLOCKED: missing --budget-approval JSON proving measured NVMe pilot budgets are approved."
@@ -144,13 +286,28 @@ def validate_launch_gate(args) -> dict[str, Any]:
         raise PermissionError(
             "Production queue launch is BLOCKED: budget approval lacks approved=true and q8_production_budget_finalized=true."
         )
+    required_files = (
+        "data", "receipt", "bucket_bank", "noise_atlas", "approval_map",
+        "recipes_map", "resource_reports_map", "annotation_policy",
+        "class_split", "class_mapping",
+    )
     missing = [
-        name for name in ("data", "receipt", "bucket_bank", "noise_atlas", "resource_report", "approval_map", "run_dir")
-        if getattr(args, name) is None or (name != "run_dir" and not Path(getattr(args, name)).is_file())
+        name for name in required_files
+        if getattr(args, name, None) is None or not Path(getattr(args, name)).is_file()
     ]
+    if getattr(args, "cache_dir", None) is None or not Path(args.cache_dir).is_dir():
+        missing.append("cache_dir")
+    if getattr(args, "run_dir", None) is None:
+        missing.append("run_dir")
     if missing:
         raise PermissionError(f"Production queue launch is BLOCKED: missing required artifact(s): {missing}")
-    return {"budget_approval_sha256": _sha256(Path(args.budget_approval))}
+    pf = run_preflight(args, allow_dirty_repo=False)
+    if not pf["passed"]:
+        raise PermissionError(
+            f"Production queue launch is BLOCKED by 30-run preflight ({pf['blocker_count']} blocker(s)): "
+            + "; ".join(pf["blockers"][:8])
+        )
+    return {"budget_approval_sha256": _sha256(Path(args.budget_approval)), "preflight": pf}
 
 
 def _verify_registry_completed(state_entry: dict[str, Any]) -> bool:
@@ -283,38 +440,75 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--state", type=Path, default=Path("C:/OSR-Training/runs/queue_state.json"))
     parser.add_argument("--launch", action="store_true", help="Execute sequentially (strictly gated on approvals).")
+    parser.add_argument("--preflight", action="store_true", help="Run genuine no-training preflight across all 30 runs.")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--allow-dirty-repo", action="store_true", help="Diagnostic preflight only (never allowed with --launch).")
     parser.add_argument("--budget-approval", type=Path, default=None)
     parser.add_argument("--data", type=Path, default=None)
     parser.add_argument("--receipt", type=Path, default=None)
     parser.add_argument("--bucket-bank", type=Path, default=None)
     parser.add_argument("--noise-atlas", type=Path, default=None)
-    parser.add_argument("--resource-report", type=Path, default=None)
+    parser.add_argument("--resource-report", type=Path, default=None, help="Deprecated single-arch report; prefer --resource-reports-map.")
+    parser.add_argument("--resource-reports-map", type=Path, default=None, help="JSON mapping {architecture: approved_resource_report_path}.")
+    parser.add_argument("--recipes-map", type=Path, default=None, help="JSON mapping {architecture: resolved_production_recipe_path}.")
+    parser.add_argument("--annotation-policy", type=Path, default=None, help="Approved annotation policy required for ViT and Hiera.")
+    parser.add_argument("--cache-dir", type=Path, default=None, help="Verified SigLIP 2 text-cache directory.")
+    parser.add_argument("--class-split", type=Path, default=None, help="Verified class_split.json required for SigLIP 2 text cache.")
+    parser.add_argument("--class-mapping", type=Path, default=None, help="Verified class_mapping.json required for SigLIP 2 text cache.")
     parser.add_argument("--approval-map", type=Path, default=None)
     parser.add_argument("--run-dir", type=Path, default=Path("C:/OSR-Training/runs"))
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args(argv)
 
+    if args.preflight:
+        res = run_preflight(args, allow_dirty_repo=bool(args.allow_dirty_repo))
+        text = json.dumps(res, indent=2) + "\n"
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(text, encoding="utf-8")
+        else:
+            print(text, end="")
+        return 0 if res["passed"] else 1
+
     if args.launch:
         gate = validate_launch_gate(args)
         queue_spec = build_queue(repeat=1, budget_finalized=True, launch_authorized=True)
         queue_spec["budget_approval_sha256"] = gate["budget_approval_sha256"]
+        recipes_map = json.loads(Path(args.recipes_map).read_text(encoding="utf-8"))
+        res_map = json.loads(Path(args.resource_reports_map).read_text(encoding="utf-8"))
+
+        def _resolve_from_map(mapping: dict[str, Any], map_path: Path, arch: str) -> str:
+            p = Path(mapping[arch])
+            if not p.is_absolute():
+                p = (map_path.parent / p).resolve()
+            return str(p)
 
         def _build_cmd(item: dict[str, Any]) -> list[str]:
-            return [
+            arch = item["architecture"]
+            cmd = [
                 sys.executable, "-B", str(ROOT / "scripts" / "run_study.py"),
                 "--experiment", item["experiment_id"],
                 "--repeat", str(item["repeat"]),
+                "--config", _resolve_from_map(recipes_map, Path(args.recipes_map), arch),
                 "--data", str(args.data),
                 "--receipt", str(args.receipt),
                 "--bucket-bank", str(args.bucket_bank),
                 "--noise-atlas", str(args.noise_atlas),
-                "--resource-report", str(args.resource_report),
+                "--resource-report", _resolve_from_map(res_map, Path(args.resource_reports_map), arch),
                 "--approval-map", str(args.approval_map),
                 "--run-dir", str(args.run_dir),
                 "--device", str(args.device),
                 "--execute",
             ]
+            if arch in {"vit", "hiera"} and args.annotation_policy is not None:
+                cmd.extend(["--annotation-policy", str(args.annotation_policy)])
+            if arch == "siglip2":
+                cmd.extend([
+                    "--cache-dir", str(args.cache_dir),
+                    "--class-split", str(args.class_split),
+                    "--class-mapping", str(args.class_mapping),
+                ])
+            return cmd
 
         result = execute_queue(queue_spec, state_path=args.state, run_dir=args.run_dir, command_builder=_build_cmd, dry_run=args.dry_run)
         print(json.dumps({"status": result["status"], "executed": len(result["executed"]), "skipped": len(result["skipped"])}, indent=2))

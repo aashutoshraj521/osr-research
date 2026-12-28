@@ -191,7 +191,7 @@ def estimate_storage(
             parent = p.parent
             if parent not in candidate_data_dirs:
                 candidate_data_dirs.append(parent)
-    default_data_dir = (Path(__file__).resolve().parents[2] / "test research" / "data").resolve()
+    default_data_dir = (Path(__file__).resolve().parents[1] / "data").resolve()
     if default_data_dir not in candidate_data_dirs:
         candidate_data_dirs.append(default_data_dir)
 

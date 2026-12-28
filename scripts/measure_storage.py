@@ -38,7 +38,7 @@ def sizes(root):
 
 
 def measure(
-    config_path: Path = Path("D:/osr_c0_v13.yaml"),
+    config_path: Path = Path("configs/production.yaml"),
     output_path: Path | None = None,
     smoke_dir: Path | None = None,
 ):
@@ -303,7 +303,7 @@ def measure(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/production.yaml"))
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--smoke-dir", type=Path, default=None)
     args = parser.parse_args()

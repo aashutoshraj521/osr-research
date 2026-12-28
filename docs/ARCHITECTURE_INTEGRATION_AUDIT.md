@@ -54,8 +54,8 @@ DINOv3's earlier thin-mask result documents nearly empty local crops without cha
 The clean verified implementation revision was 458e456da827cf3ef9ff98bfa7eaea3712d358de. Fetch confirmed origin/main at that revision with 0 ahead and 0 behind. The report publication is documentation only. The original source branch stayed at 185e6ed6c3e1102e3c5ebb1c92f255e2d38ffebf and the prior integration branch stayed at 56b160767b6f197ad56560be765785a3584c730b.
 
 ~~~powershell
-$python = '..\test research\.venv\Scripts\python.exe'
-$env:PYTHONPATH = 'src;.cache/siglip2-deps;.cache/siglip2-transitive'
+$python = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = 'src'
 $env:HF_HUB_OFFLINE = '1'
 $env:TRANSFORMERS_OFFLINE = '1'
 $env:HF_HUB_DISABLE_TELEMETRY = '1'
@@ -204,7 +204,7 @@ One synthetic workload ran at a time. All rows use 224 × 224 main inputs and tw
 | DINOv3 linear probe | FP32 | 85,668,867 / 2,307 | 0.431 / 0.470 | 23.09 / 0.74 / 0.78 | 81.24 | 0.02 |
 
 ~~~powershell
-$py = '..\test research\.venv\Scripts\python.exe'
+$py = '.\.venv\Scripts\python.exe'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('osr-architecture-measure-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 foreach ($name in @('hiera','standard_vit')) {
@@ -220,10 +220,10 @@ Measurements exclude real JPEG/PNG reads, per-instance validation, production ma
 
 ## Regression and evidence
 
-All verification commands used the sibling Windows environment. The final run was at the clean code checkpoint 5d0f705d0f660a40ee35f97b1dbb909cc1e81027.
+All verification commands used the historical Windows environment. The final run was at the clean code checkpoint 5d0f705d0f660a40ee35f97b1dbb909cc1e81027.
 
 ~~~powershell
-$py = '..\test research\.venv\Scripts\python.exe'
+$py = '.\.venv\Scripts\python.exe'
 $env:PYTHONPATH = 'src'
 & $py -B -m unittest discover -s tests -v
 git diff --check
@@ -252,12 +252,12 @@ Use [machine-readable audit](architecture-integration-audit.json) for aggregate 
 4. Create the architecture-specific recipe and production resource proof with the actual class count. Run canonical preflight and resolve all gate failures before any separate training authorization. Select the E1–E5 noise/distribution, alignment and matching policies only through their existing review process.
 
 ~~~powershell
-$py = '..\test research\.venv\Scripts\python.exe'
+$py = '.\.venv\Scripts\python.exe'
 $env:PYTHONPATH = 'src'
 & $py -B scripts/download_torrent.py status
 & $py -B -m unittest discover -s tests -v
 # After the training archive is complete and independently verified.
-& $py -B scripts/inventory_inputs.py --config 'D:/osr.yaml' --finalize
+& $py -B scripts/inventory_inputs.py --config '.cache/acquisition.yaml' --finalize
 ~~~
 
 See [acquisition](DOWNLOADS.md), [ViT](STANDARD_VIT_TRAINING_PROTOCOL.md), [Hiera](models/HIERA.md), [DINOv3](models/DINOV3.md), [ConvNeXt V2](models/CONVNEXTV2.md) and [ResNet-50](models/RESNET50.md) for exact approval and stage commands.

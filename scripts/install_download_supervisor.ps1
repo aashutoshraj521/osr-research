@@ -14,8 +14,8 @@ param(
     [string]$PythonWExe = '',
     [string]$InventoryPythonExe = '',
     [string]$AuditOutput = 'D:/OSR-Datasets/inventory/dataset-audit',
-    [string]$ValidationXml = 'C:/Users/Aashutosh Raj/Desktop/test research/data/ILSVRC2012_bbox_val_v3.tgz',
-    [string]$ExternalConfig = 'D:/osr.yaml',
+    [string]$ValidationXml = 'C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz',
+    [string]$ExternalConfig = '.cache/acquisition.yaml',
     [int]$PollSeconds = 30,
     [int]$StallSeconds = 600,
     [int]$Tail = 60,
@@ -43,20 +43,16 @@ function Resolve-Python312Path {
         }
         return (Resolve-Path $Explicit).Path
     }
-    $default312 = Join-Path $env:LOCALAPPDATA 'Python\pythoncore-3.12-64\python.exe'
-    if (Test-Path $default312) {
-        return (Resolve-Path $default312).Path
+    $projectVenv = Join-Path $RepoRoot '.venv\Scripts\python.exe'
+    if (-not (Test-Path $projectVenv)) {
+        throw "Project Python missing at '$projectVenv'. Pass -PythonExe explicitly."
     }
-    $pyCmd = Get-Command py -ErrorAction SilentlyContinue
-    if ($pyCmd) {
-        $resolved = (& $pyCmd.Source -3.12 -c "import sys; print(sys.executable)" 2>$null)
-        if ($LASTEXITCODE -eq 0 -and $resolved -and (Test-Path $resolved.Trim())) {
-            return (Resolve-Path $resolved.Trim()).Path
-        }
-    }
-    throw "Unable to locate Python 3.12 executable. Pass -PythonExe explicitly."
+    return (Resolve-Path $projectVenv).Path
 }
 
+if (-not [IO.Path]::IsPathRooted($ExternalConfig)) {
+    $ExternalConfig = Join-Path $RepoRoot $ExternalConfig
+}
 $ResolvedPython = Resolve-Python312Path -Explicit $PythonExe
 if ($PythonWExe) {
     if (-not (Test-Path $PythonWExe)) {
@@ -78,9 +74,9 @@ if ($InventoryPythonExe) {
     }
     $ResolvedInventoryPython = (Resolve-Path $InventoryPythonExe).Path
 } else {
-    $siblingVenv = Join-Path (Split-Path $RepoRoot -Parent) 'test research\.venv\Scripts\python.exe'
-    if (Test-Path $siblingVenv) {
-        $ResolvedInventoryPython = (Resolve-Path $siblingVenv).Path
+    $projectVenv = Join-Path $RepoRoot '.venv\Scripts\python.exe'
+    if (Test-Path $projectVenv) {
+        $ResolvedInventoryPython = (Resolve-Path $projectVenv).Path
     } else {
         $ResolvedInventoryPython = $ResolvedPython
     }

@@ -10,12 +10,13 @@ This document consolidates all approved operational policies, safety rules, veri
 
 ---
 
-## 1. Repository Identity and Separation from `test-research`
+## 1. Repository identity and runtime
 
-- **Clean implementation repository**: `https://github.com/aashutoshraj521/osr-research` (`osr-research`). This repository contains only approved, clean, reproducible, verified implementations.
-- **Experimental repository**: `https://github.com/aashutoshraj521/test-research` (`test-research`). Exploratory research, model selection, threshold sweeps, and unapproved alternatives remain separate.
-- **No automatic carryover**: Experimental recommendations or defaults from `test-research` are **not** automatically approved decisions for `osr-research`. The approved production foreground extraction policy in `osr-research` is **`C0 + D_adapt`** (preprocessing `v1.3`, zero DINOv2 during extraction), superseding historical `C2 + D_adapt` (`v1.2`) and experimental `C2 + D0`. Any change to finalized methodology requires explicit researcher approval and an [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md) update.
-- **Workspace hygiene**: Maintain the established directory layout (`AGENTS.md`, `README.md`, `.gitignore`, `docs/`, `configs/`, `src/`, `scripts/`, `tests/`, `results/`) without unnecessarily replacing existing content. Read-only reference inputs under `..\test research\` may be inspected or invoked (such as `..\test research\.venv\Scripts\python.exe`) only as authorized and must never be mutated.
+Use the existing Windows checkout of [osr-research](https://github.com/aashutoshraj521/osr-research) on `main` for all research, experiments, testing, training, implementation and documentation. Use `.\.venv\Scripts\python.exe` with the pinned requirements. Run commands from the checkout root. Keep model weights and datasets outside Git.
+
+The production foreground extraction policy is **`C0 + D_adapt`** (v1.3, zero DINOv2 during extraction). Experimental results require researcher approval before adoption. Record methodological changes in the versioned implementation record.
+
+Use the verified NVMe study under `C:/OSR-Training/study`. Keep the signed production YAML and manifests byte-identical. Resolve acquisition inputs through the study's relocation evidence. Use `configs/production.yaml` for current extraction paths and a fresh destination for a new build. Keep the download manager on its original writer root. Inspect scheduled-task state and writer locks before changing actions.
 
 ## 2. Mandatory Startup Inspection
 
@@ -94,7 +95,7 @@ Before starting implementation or audit work, read the authoritative documents f
 ## 9. Software Testing and Regression Verification
 
 - Run all applicable correctness checks for any touched or verified area:
-  - Unit & integration suite: `python -m unittest discover -s tests -v` (using the project's pinned Python environment, e.g., `..\test research\.venv\Scripts\python.exe`).
+  - Unit & integration suite: `python -m unittest discover -s tests -v` (using the project's pinned Python environment, e.g., `.\.venv\Scripts\python.exe`).
   - Smoke & restart idempotency: `python src/build.py --smoke` (preserving historical `smoke` and `smoke-v1.1` baselines).
   - Regression checks: `python scripts/regression.py`.
   - Storage & archive/inventory checks: `python src/build.py --estimate-storage`, `scripts/inventory_inputs.py`, `scripts/download_torrent.py verify`, `scripts/download_imagenet.py verify` (observing per-resource constraints when incomplete resources exist in `download_manifest.json`).
@@ -107,7 +108,7 @@ Before starting implementation or audit work, read the authoritative documents f
 - Use one consistent RGB uint8 decode with `Image.verify()`, full decode, positive dimensions, explicit EXIF orientation projection, and libjpeg warning capture.
 - Verify trusted reference digests (MD5/SHA-256), tar path safety (`_safe_member_filename`, rejecting `..`, absolute paths, drive colons, non-regular/non-dir members), and JPEG decodability (`verify_validation_archive()` for `ILSVRC2012_img_val.tar`: `50,000` unique IDs, `50,000/50,000` RGB JPEG decodes).
 - Persist durable checkpoints in SQLite, validate PNG roundtrips and `packbits_v1` bit-packed masks against `configs/METADATA_SCHEMA.json` (`1.3.0` `native_tight_rect_v1`, with `1.2.0` read compatibility), stream to Zstandard Parquet, verify counts/checksums/masks before compacting SQLite, and quarantine confirmed cross-split duplicates rather than silently moving official splits.
-- Preserve all historical baselines (`..\test research\data\ILSVRC2012_img_val.tar`, `..\test research\data\ILSVRC2012_bbox_val_v3.tgz`, `D:\OSR-Datasets\smoke`, `D:\OSR-Datasets\smoke-v1.1`, `D:\OSR-Datasets\smoke-v1.2`, `docs/smoke/*`, `docs/storage/*`).
+- Preserve all historical baselines (`C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz`, `D:\OSR-Datasets\smoke`, `D:\OSR-Datasets\smoke-v1.1`, `D:\OSR-Datasets\smoke-v1.2`, `docs/smoke/*`, `docs/storage/*`).
 
 ## 11. Download Interruption and Recovery
 
@@ -182,7 +183,7 @@ All agents and contributors must follow this permanent defect-tracking workflow 
 4. Never mark an issue `Verified resolved` without recorded verification proof; record explicit rationale for `Deferred` or `Closed — not a defect`, and keep [`PROJECT_STATUS.md`](PROJECT_STATUS.md) focused on milestones, measured results, and blockers rather than duplicating per-bug root-cause logs.
 
 ### Other Documentation Rules
-- [`RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md): Maintain the centralized research-question record whenever a question is investigated, answered or finalized. Give each stable ID a date, problem and motivation, research relevance, alternatives with comparative rationale, experiments and supporting evidence, quantitative results where available, selected solution or recommendation, limitations and open questions, and links to reports/commits. Use `Open`, `Under investigation`, `Answered` or `Approved`. Preserve superseded decisions. Mark approval only when the researcher explicitly authorizes it; distinguish measured experimental evidence from assumptions and untested hypotheses. Record the actual frozen specification or experimental scope in its authoritative document and link to it. Evidence from `test-research` requires clean-repository approval before adoption. Do not claim a downstream OSR improvement before the corresponding approved training and evaluation establish it.
+- [`RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md): Maintain the centralized research-question record whenever a question is investigated, answered or finalized. Give each stable ID a date, problem and motivation, research relevance, alternatives with comparative rationale, experiments and supporting evidence, quantitative results where available, selected solution or recommendation, limitations and open questions, and links to reports/commits. Use `Open`, `Under investigation`, `Answered` or `Approved`. Preserve superseded decisions. Mark approval only when the researcher explicitly authorizes it; distinguish measured experimental evidence from assumptions and untested hypotheses. Record the actual frozen specification or experimental scope in its authoritative document and link to it. Experimental evidence requires researcher approval before adoption. Do not claim a downstream OSR improvement before the corresponding approved training and evaluation establish it.
 - [`BUG_TRACKER.md`](BUG_TRACKER.md): Maintain the centralized project-wide bug index and per-issue records using only factual, evidence-backed statuses and severities.
 - [`CHANGELOG.md`](CHANGELOG.md): Add a concise chronological summary entry after every completed task/milestone.
 - [`IMPLEMENTATION_RECORD.md`](IMPLEMENTATION_RECORD.md): Update **only** when the researcher approves a new methodological decision; maintain version number and revision history; remove or replace superseded methodology instructions so the record remains unambiguous; never include pending work or future hypotheses.

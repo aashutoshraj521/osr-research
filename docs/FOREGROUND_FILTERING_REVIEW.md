@@ -2,7 +2,7 @@
 
 2026-12-21 · Experimental aggregate · Researcher approval pending
 
-The authorized five-way comparison targets the production resource gate of 125 hours and the 100 GiB free-space reserve. The approved P5 pipeline (C2 + D_adapt, frozen DINOv2 Giant/14) previously projected 316.78 construction hours. This aggregate documents exploratory findings from [test-research commit b81bb69](https://github.com/aashutoshraj521/test-research/commit/b81bb69d6576aa0dab419d838a53258abc260dcb). Scientific approval and production changes remain governed by the [implementation record](IMPLEMENTATION_RECORD.md).
+The authorized five-way comparison targets the production resource gate of 125 hours and the 100 GiB free-space reserve. The approved P5 pipeline (C2 + D_adapt, frozen DINOv2 Giant/14) previously projected 316.78 construction hours. This aggregate documents exploratory findings from historical evidence revision `b81bb69`. Scientific approval and production changes remain governed by the [implementation record](IMPLEMENTATION_RECORD.md).
 
 ## Measured comparison
 
@@ -30,7 +30,4 @@ The production R3.8 gate remains active. The implementation record, approved pre
 
 ## Supporting evidence
 
-- [Full experimental report](https://github.com/aashutoshraj521/test-research/blob/b81bb69d6576aa0dab419d838a53258abc260dcb/docs/FOREGROUND_FILTERING_REPORT.md)
-- [Final comparison CSV](https://github.com/aashutoshraj521/test-research/blob/b81bb69d6576aa0dab419d838a53258abc260dcb/results/foreground_filtering/final_comparison.csv) · [Paired confidence intervals](https://github.com/aashutoshraj521/test-research/blob/b81bb69d6576aa0dab419d838a53258abc260dcb/results/foreground_filtering/paired_intervals.csv)
-- [Per-box runtime and tail latency](https://github.com/aashutoshraj521/test-research/blob/b81bb69d6576aa0dab419d838a53258abc260dcb/results/foreground_filtering/benchmark_boxes.csv) · [Runtime and resource summary](https://github.com/aashutoshraj521/test-research/blob/b81bb69d6576aa0dab419d838a53258abc260dcb/results/foreground_filtering/benchmark_summary.csv)
-- [Visual disagreement panels](https://github.com/aashutoshraj521/test-research/tree/b81bb69d6576aa0dab419d838a53258abc260dcb/results/foreground_filtering/visuals) · [Targeted verification](https://github.com/aashutoshraj521/test-research/blob/b81bb69d6576aa0dab419d838a53258abc260dcb/results/foreground_filtering/verification.json)
+This report preserves the historical aggregates. Per-box timings, raw comparison tables and visual panels are outside the checkout. The [implementation record](IMPLEMENTATION_RECORD.md) documents the subsequent approval.

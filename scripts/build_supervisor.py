@@ -1,6 +1,6 @@
 """Persistent, self-recovering build supervisor for OSR ImageNet-1K v1.3 (C0 + D_adapt) construction.
 
-Wraps ``src/build.py --config D:/osr_c0_v13.yaml`` independently of any AI session or
+Wraps ``src/build.py --config configs/production.yaml`` independently of any AI session or
 interactive terminal via Windows Task Scheduler (``OSR-ImageNet-Build-v13-C0-Supervisor``).
 Enforces single-instance ``supervisor.lock``, adopts active ``writer.lock`` holders via
 ``Win32_Process`` + ``GetProcessTimes`` verification without ever auto-clearing locks,
@@ -42,13 +42,13 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 from completion import CONSTRUCTION_RECEIPT, SIGNATURE_KEYS, read_construction
 
-DEFAULT_CONFIG = Path("D:/osr_c0_v13.yaml")
+DEFAULT_CONFIG = REPO_ROOT / "configs" / "production.yaml"
 DEFAULT_ROOT = Path("D:/OSR-Datasets-v1.3-c0")
 DEFAULT_ANALYSIS_OUTPUT = Path("D:/OSR-Datasets-v1.3-c0-analysis")
 DEFAULT_V12_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
 DEFAULT_AUDIT_SUMMARY = Path("D:/OSR-Datasets/inventory/dataset-audit/summary.json")
 DEFAULT_TASK_NAME = "OSR-ImageNet-Build-v13-C0-Supervisor"
-DEFAULT_VENV_PYTHON = REPO_ROOT.parent / "test research" / ".venv" / "Scripts" / "python.exe"
+DEFAULT_VENV_PYTHON = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
 
 STOP_EXIT_CODE = 75
 BACKOFF_STEPS_SECONDS = (15.0, 30.0, 60.0, 120.0, 300.0)

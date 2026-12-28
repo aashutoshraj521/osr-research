@@ -1054,7 +1054,7 @@ def evaluate_bucketing(
 
 
 def verify_prototype_fixture_parity(fixture_path: str | None = None) -> dict[str, Any]:
-    """Compare Method A/B/C cleanly against ``../test research/docs/bucket_fixture.json``."""
+    """Compare Method A/B/C cleanly against ``tests/fixtures/bucket_fixture.json``."""
     # Canonical (w, h) prototype sizes converted to internal (h, w)
     wh_sizes = [(8, 2), (2, 8), (4, 4), (8, 2), (2, 8), (4, 4), (80, 1)]
     hw_sizes = [(h, w) for w, h in wh_sizes]

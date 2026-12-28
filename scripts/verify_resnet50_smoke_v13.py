@@ -32,7 +32,7 @@ from storage import decode, load_instance_rgb_and_mask  # noqa: E402
 
 def verify_smoke_v13(
     *,
-    config_path: Path = Path("D:/osr_c0_v13.yaml"),
+    config_path: Path = Path("configs/production.yaml"),
     smoke_dir: Path | None = None,
     legacy_smoke_dir: Path = Path("D:/OSR-Datasets-v1.2/smoke-v1.2"),
     devkit_dir: Path | None = None,
@@ -453,7 +453,7 @@ def verify_smoke_v13(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/production.yaml"))
     parser.add_argument("--smoke-dir", type=Path, default=None)
     parser.add_argument("--legacy-smoke-dir", type=Path, default=Path("D:/OSR-Datasets-v1.2/smoke-v1.2"))
     parser.add_argument("--devkit", type=Path, default=None)

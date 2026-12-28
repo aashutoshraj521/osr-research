@@ -39,7 +39,7 @@ Descriptive 1,000-class aggregation (`evaluate_classwise_mean_dimensions`, `D:/O
 
 ## 3. Exploratory Method A / B / C Bucketing Comparison
 
-Prototype parity with `../test research/docs/bucket_fixture.json` verified **exact `0.0` discrepancy** across all 3 methods (`Method A`, `B`, `C`). Below is the exploratory comparison (`~50,176` px budget = `196` `16x16` tokens; fitted strictly on `train` splits and transferred via observable `(H, W)` alone to `val`):
+Prototype parity with `tests/fixtures/bucket_fixture.json` verified **exact `0.0` discrepancy** across all 3 methods (`Method A`, `B`, `C`). Below is the exploratory comparison (`~50,176` px budget = `196` `16x16` tokens; fitted strictly on `train` splits and transferred via observable `(H, W)` alone to `val`):
 
 | Dataset | Method & Config (`tol=5%`, `batch=32`) | Buckets `K` | Mean Pad | Agg Pad | p95 Pad | Mean Tokens (`p16`) | Fit Time (s) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |

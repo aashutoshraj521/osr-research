@@ -444,8 +444,8 @@ def build_compatibility_specs() -> list[dict[str, Any]]:
             "fcmae_rectangular_notes": "Not applicable.",
             "recommended_bucket_alignment": None,
             "code_references": [
-                CodeReference("src/models/siglip2.py", "29-34", "forward_features", "Rejects != (3, 224, 224) & passes interpolate_pos_encoding=False"),
-                CodeReference("src/models/siglip2.py", "35-48", "matching", "Unit L2 visual alignment against frozen text buffer"),
+                CodeReference("src/models/siglip2.py", "35-42", "forward_features", "Fixed-grid default checks 224 x 224 and disables interpolation"),
+                CodeReference("src/models/siglip2.py", "70-78", "matching", "Unit L2 visual alignment against frozen text buffer"),
                 CodeReference("src/siglip2/config.py", "15-38", "load_config", "Requires input.buckets == [[224, 224]] (L22-25)"),
                 CodeReference("src/siglip2/pretrained.py", "52-76", "Pretrained", "Validates image_size=224, patch_size=16 (L63-76)"),
                 CodeReference("configs/siglip2.json", "1-14", "siglip2_base_patch16_224", "Fixed buckets=[[224, 224]]"),

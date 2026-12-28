@@ -7,10 +7,10 @@ The classifier exports retain native pooled feature vectors and raw logits with 
 Run from the repository with the pinned environment. Use the same checkpoint, feature representation and cohort in every input. Use its training image condition for the known-training reference. For SigLIP 2's unfine-tuned reference, use the fixed reference view declared by the study.
 
 ~~~powershell
-$python = '..\test research\.venv\Scripts\python.exe'
-& $python -B scripts/semantic_analysis.py --reference 'D:/OSR-Study/known-train.parquet' `
-    --original 'D:/OSR-Study/original-test.parquet' --foreground 'D:/OSR-Study/foreground-test.parquet' `
-    --projection pca --output 'D:/OSR-Study/semantic.json'
+$python = '.\.venv\Scripts\python.exe'
+& $python -B scripts/semantic_analysis.py --reference 'C:/OSR-Training/study/known-train.parquet' `
+    --original 'C:/OSR-Training/study/original-test.parquet' --foreground 'C:/OSR-Training/study/foreground-test.parquet' `
+    --projection pca --output 'C:/OSR-Training/study/semantic.json'
 ~~~
 
 | Family | Reference features | Test features |

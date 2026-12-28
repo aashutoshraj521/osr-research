@@ -520,7 +520,7 @@
     ],
     "regression": {
       "command": "python -B -m unittest discover -s tests -v",
-      "pythonpath": "src;.cache/siglip2-deps;.cache/siglip2-transitive",
+      "pythonpath": "src plus historical isolated package directories",
       "start": "2026-12-11T12:12:51.7044365+05:30",
       "passed": 105,
       "failed": 0,

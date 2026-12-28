@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import yaml
 from unittest.mock import patch
 from pathlib import Path
 
@@ -268,11 +269,22 @@ def _build_synthetic_v13_dataset(
 
 
 class VerifyConstructedDatasetsTests(unittest.TestCase):
+    def _smoke_config(self, smoke_root, schema_version):
+        if not smoke_root.is_dir():
+            self.skipTest(f"Historical smoke dataset unavailable: {smoke_root}")
+        cfg = yaml.safe_load((REPO_ROOT / "configs/production.yaml").read_text(encoding="utf8"))
+        cfg.update(destination=str(smoke_root.parent), smoke_dir=smoke_root.name,
+                   schema_version=schema_version, preprocessing_version="1.2",
+                   component_filtering_strategy="C2")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "smoke.yaml"
+        path.write_text(yaml.safe_dump(cfg), encoding="utf8")
+        return path
+
     def test_smoke_v12_passes_full_integrity_and_reconciliation(self):
         smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
-        cfg_path = Path("D:/osr_v12.yaml")
-        if not smoke_root.is_dir() or not cfg_path.is_file():
-            self.skipTest("D:/OSR-Datasets-v1.2/smoke-v1.2 or D:/osr_v12.yaml not present")
+        cfg_path = self._smoke_config(smoke_root, "1.2.0")
 
         report = verify_constructed_datasets(
             config_path=cfg_path,
@@ -292,9 +304,7 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
 
     def test_production_mode_fails_closed_when_incomplete(self):
         smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
-        cfg_path = Path("D:/osr_v12.yaml")
-        if not smoke_root.is_dir() or not cfg_path.is_file():
-            self.skipTest("D:/OSR-Datasets-v1.2/smoke-v1.2 or D:/osr_v12.yaml not present")
+        cfg_path = self._smoke_config(smoke_root, "1.2.0")
 
         # Passing smoke tree without --smoke must fail production count reconciliation (5 < 573036)
         report = verify_constructed_datasets(
@@ -318,9 +328,7 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
 
     def test_detects_corrupted_foreground_png(self):
         smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
-        cfg_path = Path("D:/osr_v12.yaml")
-        if not smoke_root.is_dir() or not cfg_path.is_file():
-            self.skipTest("D:/OSR-Datasets-v1.2/smoke-v1.2 or D:/osr_v12.yaml not present")
+        cfg_path = self._smoke_config(smoke_root, "1.2.0")
 
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "smoke-v1.2"
@@ -340,9 +348,7 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
 
     def test_smoke_v13_passes_if_present(self):
         smoke_root = Path("D:/OSR-Datasets-v1.3/smoke-v1.3")
-        cfg_path = Path("D:/osr_v13.yaml")
-        if not smoke_root.is_dir() or not cfg_path.is_file():
-            self.skipTest("D:/OSR-Datasets-v1.3/smoke-v1.3 or D:/osr_v13.yaml not present")
+        cfg_path = self._smoke_config(smoke_root, "1.3.0")
         report = verify_constructed_datasets(config_path=cfg_path, smoke=True, full_pixel_check=True)
         self.assertTrue(report["passed"], msg=report["errors"])
         self.assertEqual(report["status"], "SMOKE_VERIFIED")
@@ -353,9 +359,9 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
 
     def test_smoke_v13_c0_passes_if_present(self):
         smoke_root = Path("D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0")
-        cfg_path = Path("D:/osr_c0_v13.yaml")
+        cfg_path = REPO_ROOT / "configs/production.yaml"
         if not smoke_root.is_dir() or not cfg_path.is_file():
-            self.skipTest("D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0 or D:/osr_c0_v13.yaml not present")
+            self.skipTest("D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0 not present")
         report = verify_constructed_datasets(config_path=cfg_path, smoke=True, full_pixel_check=True)
         self.assertTrue(report["passed"], msg=report["errors"])
         self.assertEqual(report["status"], "SMOKE_VERIFIED")

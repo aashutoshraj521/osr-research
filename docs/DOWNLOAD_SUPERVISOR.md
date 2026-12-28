@@ -145,5 +145,5 @@ powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1
 - **Post-download automation targets** (tracked separately under `post_download` in `supervisor_state.json`):
   1. Promoted archive: `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_train.tar` (`download_torrent.py verify`)
   2. Full dataset audit (without `--audit-partial`): `D:/OSR-Datasets/inventory/dataset-audit/summary.json` (validates 1,000 train classes, 1,281,167 decoded train images, 50,000 decoded val images, all XML joins, devkit/MD5s)
-  3. Canonical external config: `D:/osr.yaml` (`D:/osr_phase1.yaml` and `D:/OSR-Datasets/smoke*` preserved untouched)
-  4. Finalized inventory: `D:/OSR-Datasets/inventory/verified.json` (`scripts/inventory_inputs.py --config D:/osr.yaml --finalize`) and durable summary `D:/OSR-Datasets/inventory/post_download_completion.json` (no production approval receipt is auto-generated).
+  3. Current external config: `.cache/acquisition.yaml` (`D:/osr_phase1.yaml` and `D:/OSR-Datasets/smoke*` preserved untouched)
+  4. Finalized inventory: `D:/OSR-Datasets/inventory/verified.json` (`scripts/inventory_inputs.py --config .cache/acquisition.yaml --finalize`) and durable summary `D:/OSR-Datasets/inventory/post_download_completion.json` (no production approval receipt is auto-generated).

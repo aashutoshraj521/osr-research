@@ -175,9 +175,9 @@
     }
   },
   "existing_local_inventory": {
-    "val_tar": "<user_home>\\Desktop\\test research\\data\\ILSVRC2012_img_val.tar",
+    "val_tar": "historical-inputs\\ILSVRC2012_img_val.tar",
     "val_tar_bytes": 6744924160,
-    "val_tgz": "<user_home>\\Desktop\\test research\\data\\ILSVRC2012_bbox_val_v3.tgz",
+    "val_tgz": "historical-inputs\\ILSVRC2012_bbox_val_v3.tgz",
     "val_tgz_bytes": 2221290,
     "train_bbox": "D:\\OSR-Datasets\\downloads\\completed\\ILSVRC2012_bbox_train_v2.tar.gz",
     "train_bbox_bytes": 20861852,
@@ -186,7 +186,7 @@
     "extracted_val_xml_dir": null,
     "extracted_val_xml_count": 0,
     "extracted_val_xml_bytes": 0,
-    "extracted_val_img_dir": "<user_home>\\Desktop\\test research\\data\\imagenet_val_imgs",
+    "extracted_val_img_dir": "historical-inputs\\imagenet_val_imgs",
     "extracted_val_img_count": 7961,
     "extracted_val_img_bytes": 1092028254,
     "shared_checkpoints_bytes": {

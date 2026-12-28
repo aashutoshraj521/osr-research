@@ -220,7 +220,7 @@ class _TimedModels:
 
 def run_benchmark(
     *,
-    config_path: Path = Path("D:/osr_c0_v13.yaml"),
+    config_path: Path = Path("configs/production.yaml"),
     analysis_dir: Path = DEFAULT_ANALYSIS_DIR,
     output_path: Path | None = DEFAULT_OUTPUT_PATH,
     train_count: int = 116,
@@ -667,7 +667,7 @@ def run_benchmark(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/production.yaml"))
     parser.add_argument("--analysis-dir", type=Path, default=DEFAULT_ANALYSIS_DIR)
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--train-count", type=int, default=116)

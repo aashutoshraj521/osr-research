@@ -95,12 +95,12 @@ $$\mathcal{L}_i = -\frac{1}{|P(i)|} \sum_{p \in P(i)} \log \frac{\exp(z_i \cdot 
 ## 7. Future Production Commands (Guarded — Do Not Run During Active Dataset Build)
 
 ```powershell
-$py = '..\test research\.venv\Scripts\python.exe'
-$study = 'D:/OSR-Study'
+$py = '.\.venv\Scripts\python.exe'
+$study = 'C:/OSR-Training/study'
 $recipe = "$study/approved-vit-supcon-recipe.json"
 $runRoot = "$study/runs"
 $results = "$study/evaluations/vit-supcon"
-$dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-receipt.json")
+$dataArgs = @('--data', "$study/dataset.json", '--receipt', "C:/OSR-Training/v1.3-c0/dataset-receipt.json")
 
 # 1. Validate config & data
 & $py -B scripts/vit_supcon.py validate-config --recipe $recipe

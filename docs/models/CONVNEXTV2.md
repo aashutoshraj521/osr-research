@@ -42,7 +42,7 @@ Historical `standard_fcmae` and `--supervised-only` execution paths were removed
 ## Pretrain and fine-tune after approval
 
 ~~~powershell
-$python = "..\test research\.venv\Scripts\python.exe"
+$python = ".\.venv\Scripts\python.exe"
 $data = "D:/OSR-Runs/convnextv2/dataset.json"
 $recipe = "D:/OSR-Runs/convnextv2/approved-fg-recipe.json"
 $runRoot = "D:/OSR-Runs/convnextv2/paired-fg-run"

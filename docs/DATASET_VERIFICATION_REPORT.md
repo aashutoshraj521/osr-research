@@ -10,7 +10,7 @@
 
 ## Download status
 
-Managed image, devkit, and training annotation archives came from `D:/OSR-Datasets/downloads/`. The validation annotation tar (`ILSVRC2012_bbox_val_v3.tgz`) came from the researcher-authorized sibling archive directly without re-downloading. Following resumption under the Windows Task Scheduler supervisor (`OSR-ImageNet-Download-Supervisor`), `ILSVRC2012_img_train.tar` completed all `70,524/70,524` BEP-19 HTTPS web-seed pieces on `2026-12-16 18:33:23 UTC` (`2026-12-17 00:03:23 IST`), verified whole-archive MD5, SHA-256, and safe tar structure, promoted to `completed/ILSVRC2012_img_train.tar` (`2026-12-16 18:56:45 UTC` / `2026-12-17 00:26:45 IST`), and passed `download_torrent.py verify`, full `audit_imagenet.py`, and `inventory_inputs.py --config D:/osr.yaml --finalize`. SHA-256 digests in this report are local provenance.
+Managed image, devkit, and training annotation archives came from `D:/OSR-Datasets/downloads/`. The validation annotation tar (`ILSVRC2012_bbox_val_v3.tgz`) came from the researcher-authorized reference archive directly without re-downloading. Following resumption under the Windows Task Scheduler supervisor (`OSR-ImageNet-Download-Supervisor`), `ILSVRC2012_img_train.tar` completed all `70,524/70,524` BEP-19 HTTPS web-seed pieces on `2026-12-16 18:33:23 UTC` (`2026-12-17 00:03:23 IST`), verified whole-archive MD5, SHA-256, and safe tar structure, promoted to `completed/ILSVRC2012_img_train.tar` (`2026-12-16 18:56:45 UTC` / `2026-12-17 00:26:45 IST`), and passed `download_torrent.py verify`, full `audit_imagenet.py`, and `inventory_inputs.py --config D:/osr.yaml --finalize`. SHA-256 digests in this report are local provenance.
 
 | Artifact | Expected size (B) | Actual size (B) | Completion | Checksum status | Archive status | Final status |
 | --- | ---: | ---: | ---: | --- | --- | --- |
@@ -157,17 +157,17 @@ Canonical input acquisition, full-archive verification, full dataset audit, and 
 
 ### Next research task as recorded on December 17
 
-Verify the pinned HQ-SAM 2 (`SysCV/sam-hq` `sam-hq2` at `e696978d60352dc9a26b12631cd91781502c6546`, `sam2.1_hq_hiera_large.pt`) and DINOv2 (`vit_giant_patch14_dinov2.safetensors`) weights/runtime, run `src/build.py --config D:/osr.yaml --smoke` and `scripts/regression.py --config D:/osr.yaml` when ready, review the retained XML exclusions and `class-coverage.csv`, and obtain explicit researcher approval for known/unknown WNID split, matched cohort, repeated-source policy, and production budget before constructing `ImageNet-BBox` and `ImageNet-Instance-Foreground`.
+Verify the pinned HQ-SAM 2 (`SysCV/sam-hq` `sam-hq2` at `e696978d60352dc9a26b12631cd91781502c6546`, `sam2.1_hq_hiera_large.pt`) and DINOv2 (`vit_giant_patch14_dinov2.safetensors`) weights/runtime, run `src/build.py --config .cache/acquisition.yaml --smoke` and `scripts/regression.py --config .cache/acquisition.yaml` when ready, review the retained XML exclusions and `class-coverage.csv`, and obtain explicit researcher approval for known/unknown WNID split, matched cohort, repeated-source policy, and production budget before constructing `ImageNet-BBox` and `ImageNet-Instance-Foreground`.
 
 ```powershell
-$py = '../test research/.venv/Scripts/python.exe'
-& $py -B scripts/inventory_inputs.py --config D:/osr.yaml --finalize
+$py = '.\.venv/Scripts/python.exe'
+& $py -B scripts/inventory_inputs.py --config .cache/acquisition.yaml --finalize
 ```
 
 ### Completed full-audit & finalization evidence
 
 ```powershell
-$env:PYTHONPATH = '.cache/dataset-audit-deps'
+$env:PYTHONPATH = 'src'
 py -3.12 -B -u scripts/audit_imagenet.py --download-root D:/OSR-Datasets/downloads --output D:/OSR-Datasets/inventory/dataset-audit --workers 10 --validation-xml '<authorized local archive path>'
 ```
 

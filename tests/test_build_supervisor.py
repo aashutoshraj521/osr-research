@@ -354,11 +354,8 @@ class BuildSupervisorUnitTests(unittest.TestCase):
 
                 # Fallback to DEFAULT_VENV_PYTHON when sys.executable is outside .venv
                 sys.executable = str(tmp / "other_python.exe")
-                fallback_py = tmp / "test research" / ".venv" / "Scripts" / "python.exe"
-                fallback_py.parent.mkdir(parents=True)
-                fallback_py.write_bytes(b"")
-                build_supervisor.DEFAULT_VENV_PYTHON = fallback_py
-                self.assertEqual(build_supervisor.resolve_python_exe(), fallback_py.resolve())
+                build_supervisor.DEFAULT_VENV_PYTHON = py
+                self.assertEqual(build_supervisor.resolve_python_exe(), py.resolve())
 
                 # Final fallback to sys.executable when DEFAULT_VENV_PYTHON is absent
                 build_supervisor.DEFAULT_VENV_PYTHON = tmp / "missing" / "python.exe"
@@ -516,7 +513,7 @@ class BuildSupervisorUnitTests(unittest.TestCase):
             self.assertEqual((p, ex, r), (build_supervisor.PHASE_FINAL_VERIFICATION, True, "final_dataset_verification"))
 
     def test_c0_defaults_and_provenance_signature_parity_with_build(self):
-        self.assertEqual(build_supervisor.DEFAULT_CONFIG, Path("D:/osr_c0_v13.yaml"))
+        self.assertEqual(build_supervisor.DEFAULT_CONFIG, build_supervisor.REPO_ROOT / "configs" / "production.yaml")
         self.assertEqual(build_supervisor.DEFAULT_ROOT, Path("D:/OSR-Datasets-v1.3-c0"))
         self.assertEqual(build_supervisor.DEFAULT_ANALYSIS_OUTPUT, Path("D:/OSR-Datasets-v1.3-c0-analysis"))
         self.assertEqual(build_supervisor.DEFAULT_TASK_NAME, "OSR-ImageNet-Build-v13-C0-Supervisor")

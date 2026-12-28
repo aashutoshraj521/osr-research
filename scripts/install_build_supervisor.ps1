@@ -6,7 +6,7 @@ param(
     [switch]$StartNow,
 
     [string]$TaskName = 'OSR-ImageNet-Build-v13-C0-Supervisor',
-    [string]$ConfigPath = 'D:/osr_c0_v13.yaml',
+    [string]$ConfigPath = 'configs/production.yaml',
     [string]$DatasetRoot = 'D:/OSR-Datasets-v1.3-c0',
     [string]$AnalysisOutput = 'D:/OSR-Datasets-v1.3-c0-analysis',
     [string]$PythonExe = '',
@@ -33,11 +33,11 @@ function Resolve-VenvPythonPath {
         }
         $resolved = (Resolve-Path $Explicit).Path
     } else {
-        $siblingVenv = Join-Path (Split-Path $RepoRoot -Parent) 'test research\.venv\Scripts\python.exe'
-        if (-not (Test-Path $siblingVenv)) {
-            throw "Unable to locate pinned .venv Python executable at '$siblingVenv'. Pass -PythonExe explicitly."
+        $projectVenv = Join-Path $RepoRoot '.venv\Scripts\python.exe'
+        if (-not (Test-Path $projectVenv)) {
+            throw "Unable to locate pinned .venv Python executable at '$projectVenv'. Pass -PythonExe explicitly."
         }
-        $resolved = (Resolve-Path $siblingVenv).Path
+        $resolved = (Resolve-Path $projectVenv).Path
     }
 
     & $resolved -B -c "import torch, pyarrow, yaml, cv2, scipy" 2>$null
@@ -47,6 +47,9 @@ function Resolve-VenvPythonPath {
     return $resolved
 }
 
+if (-not [IO.Path]::IsPathRooted($ConfigPath)) {
+    $ConfigPath = Join-Path $RepoRoot $ConfigPath
+}
 $ResolvedPython = Resolve-VenvPythonPath -Explicit $PythonExe
 if ($PythonWExe) {
     if (-not (Test-Path $PythonWExe)) {

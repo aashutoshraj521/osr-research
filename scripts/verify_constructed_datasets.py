@@ -198,7 +198,7 @@ def _canonical_copy_errors(cfg, src_info):
 
 def verify_constructed_datasets(
     *,
-    config_path: Path | str = Path("D:/osr_v13.yaml"),
+    config_path: Path | str = Path("configs/production.yaml"),
     dataset_root: Path | str | None = None,
     smoke: bool = False,
     sample_check_limit: int | None = 500,
@@ -1073,7 +1073,7 @@ def verify_constructed_datasets(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/production.yaml"))
     parser.add_argument("--dataset-root", type=Path, default=None)
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--full-pixel-check", action="store_true")

@@ -7,12 +7,20 @@ All six recognition CLIs require explicit launch authorization and verified, res
 Use the paired study JSON with `bbox_root`, `foreground_root`, `class_split`, `cohort`, `sampling`, `selection_condition` and `production_config`. The latter points to the effective build YAML used to produce the canonical datasets. Paths in the study JSON resolve relative to the file. Use `matched_instance_exposures` only when the researcher has approved that sampling policy for the reviewed cohort. Physical repetitions of original images follow the selected foreground instances. Choose one approved known-validation view in `selection_condition`.
 
 ~~~powershell
-$python = '..\test research\.venv\Scripts\python.exe'
-& $python -B scripts/validate_training_data.py --data 'D:/OSR-Study/dataset.json' `
-    --receipt 'D:/OSR-Study/dataset-receipt.json'
+$python = '.\.venv\Scripts\python.exe'
+& $python -B scripts/validate_training_data.py --data 'C:/OSR-Training/study/dataset.json' `
+    --receipt 'C:/OSR-Training/v1.3-c0/dataset-receipt.json'
 ~~~
 
 Validation checks canonical archive status and inventory, build fingerprint, schemas, dataset and active membership counts, class mappings, exact source partition separation, annotated known-only training, and selected image and XML digests. A receipt records the reviewed cohort and summary; it grants no approval. Before training, the gate recomputes the receipt checks and streams the current archives against the expected MD5 and finalized inventory SHA-256. Keep approved artifacts immutable.
+
+The existing receipt is reusable for its bound cohort. The command above is for a missing receipt only. The study uses `acquisition_root` and the relocation receipt to resolve the NVMe inputs.
+
+## Queue authorization
+
+The bounded pilot entry point requires explicit researcher approval and `--authorize-pilots` for execution. `--dry-run-plan` is read-only. The Q8 proposal and approval package are drafts. Final numeric budgets, loss thresholds, recipes, resource reports, stage approvals and launch permission require separate researcher sign-off.
+
+Use `scripts/train_queue.py --preflight` with `--data`, `--receipt`, `--bucket-bank`, `--noise-atlas`, `--class-split`, `--class-mapping`, `--cache-dir`, `--annotation-policy`, `--recipes-map`, `--resource-reports-map`, `--approval-map` and `--budget-approval`. The two architecture maps resolve paths relative to their JSON files. Production requires a clean commit, verified SigLIP 2 assets and a budget binding the exact inputs with `approved`, `q8_production_budget_finalized` and `launch_authorized` all true.
 
 ## Stage approval
 
@@ -47,6 +55,6 @@ Pass `--authorize-training` and splat the stage's evidence arguments into the ma
 All initial production runs use master seed `42` and **`1` initial repeat** (`repeat = 1`). Reserved repeat labels `43` and `44` (`repeat = 2, 3`) remain supported via canonical SHA-256 seed derivation v1 (`src/standard_vit/repro.py::repeat_policy`) and require explicit separate authorization (never auto-launched). For ResNet-50 (`RESNET-E1`–`RESNET-E5`, `5` runs × `90` epochs = `450` model-epochs), run `scripts/check_resnet50_readiness.py` with an approval map JSON keyed by profile (`{profile: {"path": ..., "sha256": ...}}`) before invoking `scripts/run_study.py --architecture resnet50 --execute` (see [`docs/RESNET50_VALIDATION_AND_LAUNCH.md`](RESNET50_VALIDATION_AND_LAUNCH.md)). The readiness gate fails closed unless software, production data, approved class split, cohort receipt, frozen bucket bank, verified noise atlas, approved hardware resource validation, and all five stage-specific approvals pass.
 
 ~~~powershell
-$stageEvidence = @('--receipt', 'D:/OSR-Study/dataset-receipt.json',
-    '--approval', 'D:/OSR-Study/approved-stage.json', '--approval-sha256', '<researcher-provided SHA-256>')
+$stageEvidence = @('--receipt', 'C:/OSR-Training/v1.3-c0/dataset-receipt.json',
+    '--approval', 'C:/OSR-Training/study/approved-stage.json', '--approval-sha256', '<researcher-provided SHA-256>')
 ~~~

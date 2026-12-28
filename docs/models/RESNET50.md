@@ -17,7 +17,7 @@ The `freeze` and `atlases` actions of `scripts/analyze_resnet50_buckets.py` requ
 - **Host memory & telemetry**: Per-epoch logs report sample-weighted `train_loss`, validation loss/top-1, `effective_batch_size`, `physical_batch_counts`, `reference_lr_start/end`, `actual_lr_start/end`, `planned_optimizer_updates`, `actual_optimizer_updates`, `cumulative_optimizer_updates`, `final_group_size`, `partial_group_sizes`, `amp_overflow_retries`, `grad_norm_stats`, `images_per_second`, `train_seconds`, `epoch_seconds`, `peak_gpu_allocated_bytes`, `max_retained_group_bytes`, and `psutil` host RSS/available bytes when installed. Because `optimizer_update` retains the group's micro-batches for FP16 overflow replay, `B=1024` holds ~`588.00 MiB` of float32 images plus `49.00 MiB` of `valid` bool masks (`637.00 MiB` at `224×224`-equivalent area, before DataLoader prefetch/overhead) in host RAM; measure real host memory before production launch.
 
 ```powershell
-$python = '..\test research\.venv\Scripts\python.exe'
+$python = '.\.venv\Scripts\python.exe'
 & $python -B scripts/resnet50.py validate-config --config configs/resnet50_adaptive.json
 # Note: the checked-in template omits `dynamic`; a production copy with `dynamic` reports RESNET-E1..RESNET-E5.
 

@@ -1,0 +1,98 @@
+[
+  {
+    "mean": 0.5357142857142857,
+    "aggregate": 0.5357142857142857,
+    "p50_p95": [
+      0.75,
+      0.75
+    ],
+    "scales": [
+      0.05,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      1.0,
+      1.0
+    ],
+    "pixels": 112,
+    "external": 60,
+    "footprint": 52,
+    "foreground": 20,
+    "occupancy": 0.17857142857142858,
+    "internal": 32,
+    "background": 92,
+    "tokens": 28,
+    "buckets": 1,
+    "population": {
+      "(4, 4)": 7
+    },
+    "partial": 1,
+    "utilization": 0.875
+  },
+  {
+    "mean": 0.2857142857142857,
+    "aggregate": 0.2857142857142857,
+    "p50_p95": [
+      0.0,
+      0.75
+    ],
+    "scales": [
+      0.1,
+      0.5,
+      0.5,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "pixels": 112,
+    "external": 32,
+    "footprint": 80,
+    "foreground": 32,
+    "occupancy": 0.2857142857142857,
+    "internal": 48,
+    "background": 80,
+    "tokens": 28,
+    "buckets": 2,
+    "population": {
+      "(2, 8)": 4,
+      "(8, 2)": 3
+    },
+    "partial": 1,
+    "utilization": 0.875
+  },
+  {
+    "mean": 0.07142857142857142,
+    "aggregate": 0.07142857142857142,
+    "p50_p95": [
+      0.0,
+      0.34999999999999964
+    ],
+    "scales": [
+      0.1,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0
+    ],
+    "pixels": 112,
+    "external": 8,
+    "footprint": 104,
+    "foreground": 48,
+    "occupancy": 0.42857142857142855,
+    "internal": 56,
+    "background": 64,
+    "tokens": 28,
+    "buckets": 3,
+    "population": {
+      "(2, 8)": 2,
+      "(4, 4)": 2,
+      "(8, 2)": 3
+    },
+    "partial": 1,
+    "utilization": 0.875
+  }
+]

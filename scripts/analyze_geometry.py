@@ -4,7 +4,7 @@ Reads verified ImageNet-1K CLS-LOC audit records (``523,115`` train sources / ``
 train XML boxes; ``49,921`` val sources / ``80,364`` val XML boxes) and ``smoke-v1.2``
 tight-foreground Parquet strictly READ-ONLY, and writes all CSV, Zstd Parquet, JSON, and
 high-resolution PNG outputs ONLY to an external analysis directory
-(default ``D:/OSR-Datasets-v1.2-analysis/``).
+(default ``C:/OSR-Training/analysis/``).
 """
 
 from __future__ import annotations
@@ -685,6 +685,8 @@ def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
         Path(args.audit_dir).resolve(),
         Path("C:/OSR-Training/v1.3-c0").resolve(),
         Path("C:/OSR-Training/acquisition").resolve(),
+        Path("C:/OSR-Training/acquisition").resolve(),
+        Path("C:/OSR-Training/v1.3-c0").resolve(),
         Path("D:/OSR-Datasets/smoke-v1.2").resolve(),
         Path("D:/OSR-Datasets/inventory").resolve(),
         Path("D:/OSR-Datasets-v1.2").resolve(),
@@ -1107,7 +1109,7 @@ def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
     _write_json_atomic(smoke_resampling_audit, out_dir / "smoke_v1_2_resampling_audit.json")
 
     # Prototype fixture parity check if available
-    fixture_file = REPO_ROOT.parent / "test research" / "docs" / "bucket_fixture.json"
+    fixture_file = REPO_ROOT / "tests" / "fixtures" / "bucket_fixture.json"
     prototype_parity = (
         verify_prototype_fixture_parity(str(fixture_file))
         if fixture_file.is_file()
@@ -1202,7 +1204,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--smoke-parquet",
         type=Path,
-        default=Path("D:/OSR-Datasets/smoke-v1.2/ImageNet-Instance-Foreground/annotations/metadata.parquet"),
+        default=Path("C:/OSR-Training/acquisition/smoke-v1.2/ImageNet-Instance-Foreground/annotations/metadata.parquet"),
     )
     parser.add_argument("--foreground-parquet", type=Path, default=None)
     parser.add_argument("--reuse-cached-parquet", action="store_true")

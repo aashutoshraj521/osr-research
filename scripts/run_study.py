@@ -991,14 +991,118 @@ def _expected_stage_approval(
     }
 
 
+def _load_arch_path_map(map_path: Path | None) -> dict[str, Path]:
+    """Load an ``{architecture: path}`` JSON mapping resolving relative paths beside the map."""
+    if map_path is None:
+        return {}
+    if not map_path.is_file():
+        raise FileNotFoundError(f"Architecture path map not found: {map_path}")
+    raw = read_json(map_path)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Architecture path map must be a JSON object: {map_path}")
+    resolved: dict[str, Path] = {}
+    for arch, val in raw.items():
+        if arch not in ARCHITECTURES:
+            raise ValueError(f"Unknown architecture {arch!r} in {map_path}")
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"Invalid path value for {arch!r} in {map_path}")
+        p = Path(val)
+        if not p.is_absolute():
+            p = (map_path.parent / p).resolve()
+        resolved[arch] = p
+    return resolved
+
+
+def _verify_siglip2_assets(
+    cfg: dict[str, Any],
+    *,
+    cache_dir: Path | None,
+    class_split_path: Path | None,
+    class_mapping_path: Path | None,
+    cohort_classes=None,
+    cohort_split_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Verify SigLIP 2 pinned pretrained weights, class split/mapping, and frozen text cache (no network)."""
+    from huggingface_hub import hf_hub_download
+    from siglip2.pretrained import Pretrained, WEIGHTS_SHA256, prompt_rows
+    from standard_vit.data import ClassSplit
+
+    if class_split_path is None or not class_split_path.is_file():
+        raise ValueError("siglip2: missing --class-split JSON required for frozen text-cache workflow")
+    if class_mapping_path is None or not class_mapping_path.is_file():
+        raise ValueError("siglip2: missing --class-mapping JSON required for frozen text-cache workflow")
+    if cache_dir is None or not cache_dir.is_dir():
+        raise ValueError(f"siglip2: missing --cache-dir directory containing verified text cache: {cache_dir}")
+
+    split_sha = digest(class_split_path)
+    if cohort_split_sha256 is not None and split_sha != cohort_split_sha256:
+        raise ValueError(
+            f"siglip2: --class-split SHA-256 {split_sha} disagrees with study dataset class_split {cohort_split_sha256}"
+        )
+    classes = ClassSplit.from_json(class_split_path)
+    mapping = read_json(class_mapping_path)
+    if cohort_classes is not None and classes.classes != cohort_classes.classes:
+        raise ValueError("siglip2: --class-split class indices disagree with study cohort")
+
+    weights_path = Path(
+        hf_hub_download(
+            cfg["checkpoint"],
+            "model.safetensors",
+            revision=cfg["revision"],
+            local_files_only=True,
+        )
+    )
+    actual_weights_sha = digest(weights_path)
+    if actual_weights_sha != WEIGHTS_SHA256:
+        raise ValueError(
+            f"siglip2: pinned pretrained weights SHA-256 mismatch: expected {WEIGHTS_SHA256}, got {actual_weights_sha}"
+        )
+
+    assets = Pretrained(cfg, download=False)
+    prompts = prompt_rows(classes.classes, mapping, cfg["prompt_template"])
+    metadata = assets.cache_metadata(prompts, split_sha)
+    fingerprint = json_digest(metadata)
+    cache_file = cache_dir / f"{fingerprint}.safetensors"
+    if not cache_file.is_file():
+        raise FileNotFoundError(
+            f"siglip2: verified text cache missing at {cache_file} (run scripts/siglip2.py cache-text first)"
+        )
+    from safetensors import safe_open
+    import hashlib as _hashlib
+
+    with safe_open(cache_file, framework="pt", device="cpu") as fh:
+        stored = json.loads(fh.metadata()["osr"])
+        emb = fh.get_tensor("text_embeddings").clone()
+    vec_sha = _hashlib.sha256(emb.numpy().tobytes()).hexdigest()
+    if stored != {"metadata": metadata, "fingerprint": fingerprint, "vectors_sha256": vec_sha}:
+        raise ValueError(f"siglip2: text cache metadata or vectors checksum mismatch: {cache_file}")
+    if tuple(emb.shape) != tuple(metadata["dimensions"]):
+        raise ValueError(f"siglip2: text cache tensor shape {tuple(emb.shape)} != {tuple(metadata['dimensions'])}")
+    return {
+        "weights_path": str(weights_path),
+        "weights_sha256": actual_weights_sha,
+        "text_cache_path": str(cache_file),
+        "text_cache_fingerprint": fingerprint,
+        "text_cache_vectors_sha256": vec_sha,
+        "text_cache_file_sha256": digest(cache_file),
+        "class_split_sha256": split_sha,
+        "class_mapping_sha256": digest(class_mapping_path),
+    }
+
+
 def _verify_resource_report(path: Path | None, cfg: dict[str, Any], arch: str, exp_id: str) -> str | None:
     if path is None or not path.is_file():
-        raise ValueError(f"{exp_id}: missing --resource-report JSON")
+        raise ValueError(f"{exp_id}: missing approved resource report JSON for architecture {arch!r}")
     data = read_json(path)
     if not isinstance(data, dict) or data.get("approved") is not True:
-        raise ValueError(f"{exp_id}: resource report lacks approved=true")
-    if data.get("recipe_sha256") != json_digest(cfg):
-        raise ValueError(f"{exp_id}: resource report recipe_sha256 disagrees with resolved recipe")
+        raise ValueError(f"{exp_id}: resource report lacks approved=true: {path}")
+    expected_sha = json_digest(cfg)
+    actual_sha = data.get("recipe_sha256")
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"{exp_id}: resource report recipe_sha256 ({actual_sha}) disagrees with "
+            f"resolved {arch} recipe ({expected_sha})"
+        )
     if arch == "resnet50":
         from check_resnet50_readiness import _check_hardware_budget
 
@@ -1081,7 +1185,25 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
             blockers.append("--approval-map must be a JSON object")
         else:
             approval_map = raw_map
+            verified["approval_map_sha256"] = digest(args.approval_map)
 
+    recipes_map: dict[str, Path] = {}
+    if getattr(args, "recipes_map", None) is not None:
+        try:
+            recipes_map = _load_arch_path_map(args.recipes_map)
+        except Exception as exc:
+            blockers.append(f"Invalid --recipes-map: {exc}")
+
+    resource_reports_map: dict[str, Path] = {}
+    if getattr(args, "resource_reports_map", None) is not None:
+        try:
+            resource_reports_map = _load_arch_path_map(args.resource_reports_map)
+        except Exception as exc:
+            blockers.append(f"Invalid --resource-reports-map: {exc}")
+
+    verified["resolved_recipes"] = {}
+    verified["resource_reports"] = {}
+    siglip2_checked: dict[str, Any] | None = None
     bank_cache: dict[str, dict[str, Any]] = {}
     for entry in entries:
         exp_id = entry["experiment_id"]
@@ -1092,12 +1214,18 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
             blockers.append(f"{exp_id}: preprocessing adapter pending ({entry['preprocessing_dependency']})")
             continue
 
-        cfg_path = getattr(args, "config", None) or (ROOT / entry["recipe_path"])
+        cfg_path = recipes_map.get(arch) or getattr(args, "config", None) or (ROOT / entry["recipe_path"])
+        res_report_path = resource_reports_map.get(arch) or getattr(args, "resource_report", None)
         cfg: dict[str, Any] | None = None
         try:
             cfg_path, cfg = _load_architecture_config(entry, cfg_path)
             exp_info["recipe_path"] = str(cfg_path.resolve())
             exp_info["recipe_sha256"] = json_digest(cfg)
+            verified["resolved_recipes"][arch] = {
+                "path": str(cfg_path.resolve()),
+                "recipe_sha256": exp_info["recipe_sha256"],
+                "file_sha256": digest(cfg_path),
+            }
             if arch == "convnextv2":
                 from convnextv2.config import require_budget
 
@@ -1140,20 +1268,44 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
                 except Exception as exc:
                     blockers.append(f"{exp_id}: noise atlas verification failed: {exc}")
 
-        if cfg is not None and arch in {"vit", "hiera", "resnet50"}:
+        if cfg is not None:
             try:
-                exp_info["resource_report_sha256"] = _verify_resource_report(args.resource_report, cfg, arch, exp_id)
+                res_sha = _verify_resource_report(res_report_path, cfg, arch, exp_id)
+                exp_info["resource_report_path"] = str(res_report_path.resolve()) if res_report_path else None
+                exp_info["resource_report_sha256"] = res_sha
+                if res_report_path is not None:
+                    verified["resource_reports"][arch] = {
+                        "path": str(res_report_path.resolve()),
+                        "sha256": res_sha,
+                        "recipe_sha256": exp_info["recipe_sha256"],
+                    }
             except Exception as exc:
                 blockers.append(str(exc))
-        elif cfg is not None and args.resource_report is not None:
-            try:
-                exp_info["resource_report_sha256"] = _verify_resource_report(args.resource_report, cfg, arch, exp_id)
-            except Exception as exc:
-                blockers.append(str(exc))
+
+        if arch == "siglip2" and cfg is not None:
+            if siglip2_checked is None:
+                try:
+                    siglip2_checked = _verify_siglip2_assets(
+                        cfg,
+                        cache_dir=getattr(args, "cache_dir", None),
+                        class_split_path=getattr(args, "class_split", None),
+                        class_mapping_path=getattr(args, "class_mapping", None),
+                        cohort_classes=cohort.classes if cohort is not None else None,
+                        cohort_split_sha256=split_sha,
+                    )
+                    verified["siglip2_assets"] = siglip2_checked
+                except Exception as exc:
+                    siglip2_checked = {"error": str(exc)}
+                    blockers.append(str(exc))
+            if "error" not in siglip2_checked:
+                exp_info["siglip2_text_cache_fingerprint"] = siglip2_checked["text_cache_fingerprint"]
+                exp_info["siglip2_weights_sha256"] = siglip2_checked["weights_sha256"]
 
         if arch in {"vit", "hiera"}:
             if not (args.annotation_policy and args.annotation_policy.is_file() and args.annotation_policy.read_text(encoding="utf-8-sig").strip()):
                 blockers.append(f"{exp_id}: missing or empty --annotation-policy")
+            else:
+                verified["annotation_policy_sha256"] = digest(args.annotation_policy)
 
         if args.run_dir and arch in {"vit", "hiera"}:
             trial = int(entry["repeat"]) - 1
@@ -1183,7 +1335,7 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
             try:
                 expected = _expected_stage_approval(
                     entry, sid, cfg=cfg, commit=commit, cohort_identity=cohort.identity,
-                    receipt_sha=receipt_sha, resource_report_path=args.resource_report,
+                    receipt_sha=receipt_sha, resource_report_path=res_report_path,
                     annotation_policy_path=args.annotation_policy,
                 )
                 validate_approval(appr_file, resolved["sha256"], expected)
@@ -1273,7 +1425,10 @@ def _execute_experiment(args, entry: dict[str, Any], *, preflight_info: dict[str
     if arch == "resnet50":
         return _execute_resnet50_experiment(args, entry, preflight_info=preflight_info)
 
-    cfg_path, cfg = _load_architecture_config(entry, args.config or (ROOT / entry["recipe_path"]))
+    recipes_map = _load_arch_path_map(getattr(args, "recipes_map", None))
+    resource_reports_map = _load_arch_path_map(getattr(args, "resource_reports_map", None))
+    cfg_path, cfg = _load_architecture_config(entry, recipes_map.get(arch) or args.config or (ROOT / entry["recipe_path"]))
+    res_report_path = resource_reports_map.get(arch) or args.resource_report
     cfg_sha = json_digest(cfg)
     pre = inspect_experiment_completion(entry, args.run_dir, config_path=cfg_path)
     if pre["action"] == "error":
@@ -1294,7 +1449,7 @@ def _execute_experiment(args, entry: dict[str, Any], *, preflight_info: dict[str
         receipt_path=args.receipt,
         bucket_bank_path=args.bucket_bank,
         noise_atlas_path=args.noise_atlas,
-        resource_report_path=args.resource_report,
+        resource_report_path=res_report_path,
         annotation_policy_path=args.annotation_policy,
         approval_map_path=args.approval_map,
         cache_dir=args.cache_dir,
@@ -1347,14 +1502,17 @@ def _execute_experiment(args, entry: dict[str, Any], *, preflight_info: dict[str
 def _execute_resnet50_experiment(args, entry: dict[str, Any], *, preflight_info: dict[str, Any] | None = None) -> dict[str, Any]:
     from check_resnet50_readiness import evaluate_readiness
 
-    cfg_path = args.config or ADAPTIVE_DEFAULT
+    recipes_map = _load_arch_path_map(getattr(args, "recipes_map", None))
+    resource_reports_map = _load_arch_path_map(getattr(args, "resource_reports_map", None))
+    cfg_path = recipes_map.get("resnet50") or args.config or ADAPTIVE_DEFAULT
+    res_report_path = resource_reports_map.get("resnet50") or args.resource_report
     readiness = evaluate_readiness(
         config_path=cfg_path,
         data_path=args.data,
         receipt_path=args.receipt,
         bucket_bank_path=args.bucket_bank,
         noise_atlas_path=args.noise_atlas,
-        resource_report_path=args.resource_report,
+        resource_report_path=res_report_path,
         approval_map_path=args.approval_map,
         repeat=args.repeat,
     )
@@ -1413,12 +1571,14 @@ def main(argv=None) -> None:
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--allow-additional-repeat", action="store_true")
     parser.add_argument("--config", type=Path)
+    parser.add_argument("--recipes-map", type=Path, help="JSON mapping {architecture: resolved_recipe_path}.")
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--bucket-bank", type=Path)
     parser.add_argument("--noise-atlas", type=Path)
     parser.add_argument("--resource-report", type=Path)
+    parser.add_argument("--resource-reports-map", type=Path, help="JSON mapping {architecture: resource_report_path}.")
     parser.add_argument("--annotation-policy", type=Path)
     parser.add_argument("--approval-map", type=Path)
     parser.add_argument("--cache-dir", type=Path)
@@ -1456,16 +1616,18 @@ def main(argv=None) -> None:
         condition=args.condition,
         repeat=args.repeat,
     )
+    recipes_map = _load_arch_path_map(args.recipes_map)
+    resource_reports_map = _load_arch_path_map(args.resource_reports_map)
     stage_plans = [
         build_experiment_stage_plan(
             entry,
             run_dir=args.run_dir,
-            config_path=args.config,
+            config_path=recipes_map.get(entry["architecture"]) or args.config,
             data_path=args.data,
             receipt_path=args.receipt,
             bucket_bank_path=args.bucket_bank,
             noise_atlas_path=args.noise_atlas,
-            resource_report_path=args.resource_report,
+            resource_report_path=resource_reports_map.get(entry["architecture"]) or args.resource_report,
             annotation_policy_path=args.annotation_policy,
             approval_map_path=args.approval_map,
             cache_dir=args.cache_dir,

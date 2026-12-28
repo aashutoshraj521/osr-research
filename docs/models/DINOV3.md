@@ -9,10 +9,10 @@ Canonical profiles are `DINOV3-E1` through `DINOV3-E5` (migrated from `DINOv3-E1
 Use the [reviewed matched-cohort specification](CONVNEXTV2.md). Both profiles must use the same config, class mapping and cohort. The command binds them in `dinov3-pair` under the run directories' common parent or under `--pair-root`. It checks all known-training object annotations, canonical active membership and image digests. The SSL and Gram stages also bind the shared scratch fingerprint. Keep the configured step counts provisional until the researcher approves a production budget and image/crop policy.
 
 ~~~powershell
-$python = '..\test research\.venv\Scripts\python.exe'
+$python = '.\.venv\Scripts\python.exe'
 $config = 'configs/dinov3.json'
-$study = 'D:/OSR-Study'
-$common = @('--device', 'cuda:0', '--config', $config, '--data', "$study/dataset-paired.json")
+$study = 'C:/OSR-Training/study'
+$common = @('--device', 'cuda:0', '--config', $config, '--data', "$study/dataset.json")
 $original = $common + @('--profile', 'DINOV3-E1', '--run-dir', "$study/dinov3/original")
 $foreground = $common + @('--profile', 'DINOV3-E4', '--run-dir', "$study/dinov3/foreground")
 & $python -B scripts/dinov3.py validate-config --config $config

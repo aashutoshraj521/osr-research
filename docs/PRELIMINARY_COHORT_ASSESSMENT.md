@@ -101,16 +101,16 @@ Production properly quarantined all `353` cross-split exact SHA-256 duplicate cl
 
 **Do NOT run any command below until**: (1) Codex completes migration verification and `C:/OSR-Training/v1.3-c0/relocation_receipt.json` is published/verified (`BUG-018`), (2) `BUG-024` policy is approved and implemented, and (3) `RD-016` class manifest is approved (`approved: true`). All six architectures, five conditions (`E1`–`E5`), two datasets, and `30` primary runs (`master_seed: 42`, `initial_repeats: 1`) remain preserved.
 
-Standard process-specific environment (PowerShell, no global changes):
+Historical preparation plan. The completed study and current approval requirements are in [project status](PROJECT_STATUS.md) and [production approvals](PRODUCTION_APPROVAL.md).
 
 ```powershell
-$py = 'C:\Users\Aashutosh Raj\Desktop\test research\.venv\Scripts\python.exe'
-$env:PYTHONPATH = 'src;.cache/osr-deps;.cache/siglip2-deps;.cache/siglip2-transitive'
+$py = '.\.venv\Scripts\python.exe'
+$env:PYTHONPATH = 'src'
 $env:HF_HUB_OFFLINE = '1'; $env:TRANSFORMERS_OFFLINE = '1'; $env:HF_HUB_DISABLE_TELEMETRY = '1'
-$study = 'C:/OSR-Training/study'
+$study = '<new-study-directory>'
 $bbox = 'C:/OSR-Training/v1.3-c0/ImageNet-BBox'
 $fg = 'C:/OSR-Training/v1.3-c0/ImageNet-Instance-Foreground'
-$split = "$study/class-split-approved.json"
+$split = "$study/class_split.json"
 $data = "$study/dataset.json"
 $receipt = "$study/dataset-receipt.json"
 $assets = "$study/common-assets"
@@ -124,7 +124,7 @@ $assets = "$study/common-assets"
        --known-eval-source-policy split_official_val --known-val-fraction 0.5 `
        --output-cohort "$study/cohort.csv" --output-report "$study/cohort-report.json"
    ```
-   *Required inputs*: verified relocated `ImageNet-BBox` + `ImageNet-Instance-Foreground`, approved `class-split-approved.json` (`approved: true`), `BUG-024` resolution.
+   *Required inputs*: verified relocated `ImageNet-BBox` + `ImageNet-Instance-Foreground`, approved `class_split.json` (`approved: true`), `BUG-024` resolution.
 
 2. **Create `C:/OSR-Training/study/dataset.json` and validate canonical data receipt**:
    Include `bbox_root`, `foreground_root`, `acquisition_root: "C:/OSR-Training/acquisition"`, `production_config: "C:/OSR-Training/study/osr_c0_v13.yaml"`, `relocation_evidence`, `relocation_evidence_sha256`, `class_split`, `cohort`, `sampling: "matched_instance_exposures"`, `selection_condition`, then run:

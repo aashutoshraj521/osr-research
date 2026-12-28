@@ -79,12 +79,12 @@ The numerical package is a single atomic ZIP with JSON and hashed NPY members, l
 The commands below use the repository root. Substitute the approved external paths, profile, exact evaluated checkpoint, stage, repeat, signed-off config and researcher-provided digest. The existing environment was inspected without upgrading it. Provide the dependencies from [requirements-osr.txt](../../requirements-osr.txt) in an appropriately managed environment before fitting.
 
 ~~~powershell
-$python = '..\test research\.venv\Scripts\python.exe'
-$study = 'D:/OSR-Study/dataset.json'
-$receipt = 'D:/OSR-Study/dataset-receipt.json'
-$run = 'D:/OSR-Study/recognition'
-$out = 'D:/OSR-Study/scoring/selected-checkpoint'
-$cfg = 'D:/OSR-Study/approved-osr.json'
+$python = '.\.venv\Scripts\python.exe'
+$study = 'C:/OSR-Training/study/dataset.json'
+$receipt = 'C:/OSR-Training/v1.3-c0/dataset-receipt.json'
+$run = 'C:/OSR-Training/study/recognition'
+$out = 'C:/OSR-Training/study/scoring/selected-checkpoint'
+$cfg = 'C:/OSR-Training/study/approved-osr.json'
 $weights = "$out/classifier.zip"
 $vitProfile = 'VIT-E1'
 $hieraProfile = 'HIERA-E1'
@@ -134,8 +134,8 @@ foreach ($testView in 'original','foreground') {
     & $python -B scripts/osr.py --config $cfg evaluate @common --view $testView --features "$out/$testView-known_test.parquet" "$out/$testView-unknown_test.parquet" --method costarr --detector "$out/costarr.zip" --calibration "$out/costarr-calibration.json" --verification "$out/costarr-verified.json" --output "$out/costarr-$testView.json" --approval "$out/$testView-approved.json" --approval-sha256 $testApprovalHashes[$testView]
     if ($LASTEXITCODE -ne 0) { throw "OSR evaluation failed for $testView" }
 }
-$results = @(Get-ChildItem 'D:/OSR-Study/scoring' -Recurse -File -Include 'costarr-original.json','costarr-foreground.json' | ForEach-Object FullName)
-& $python -B scripts/osr.py summarize --results $results --bootstrap 2000 --output 'D:/OSR-Study/scoring/costarr-summary.json'
+$results = @(Get-ChildItem 'C:/OSR-Training/study/scoring' -Recurse -File -Include 'costarr-original.json','costarr-foreground.json' | ForEach-Object FullName)
+& $python -B scripts/osr.py summarize --results $results --bootstrap 2000 --output 'C:/OSR-Training/study/scoring/costarr-summary.json'
 ~~~
 
 For pretrained SigLIP 2, remove the `--recognition-approval` pair from `$common`. The summary bootstrap count is optional. Obtain approval for the independently selected repeated-seed and inferential analysis choices before reporting scientific conclusions.

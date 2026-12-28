@@ -47,8 +47,6 @@ _WNID_RE = re.compile(r"n\d{8}")
 _DEFAULT_WNID_SOURCES = (
     Path("C:/OSR-Training/acquisition/devkit/data/meta.mat"),
     Path("C:/OSR-Training/acquisition/inventory/train.json"),
-    Path("D:/OSR-Datasets/devkit/data/meta.mat"),
-    Path("D:/OSR-Datasets/inventory/train.json"),
 )
 
 
@@ -122,8 +120,8 @@ def load_canonical_wnids(
                 break
         if resolved is None:
             raise FileNotFoundError(
-                "No canonical WNID source provided and neither D:/OSR-Datasets/devkit/data/meta.mat "
-                "nor D:/OSR-Datasets/inventory/train.json was found."
+                "No canonical WNID source provided and neither C:/OSR-Training/acquisition/devkit/data/meta.mat "
+                "nor C:/OSR-Training/acquisition/inventory/train.json was found."
             )
 
     raw_wnids: list[str]

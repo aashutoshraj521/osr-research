@@ -25,7 +25,7 @@ Standalone supervised-from-scratch Hiera training (`HIERA-ORIGINAL`/`HIERA-FOREG
   - Source: `https://github.com/huggingface/pytorch-image-models/blob/main/timm/models/hiera.py`
   - Model docs: `https://huggingface.co/docs/timm/main/models/hiera`
   - Model API docs: `https://huggingface.co/docs/timm/main/model_api`
-- **Pinned Runtime Packages** (verified in `..\test research\.venv`):
+- **Pinned Runtime Packages** (verified in `.\.venv`):
   - `timm==1.0.31`
   - `torch==2.10.0+cu128`
   - `torchvision==0.25.0+cu128`
@@ -137,15 +137,15 @@ with torch.inference_mode():
 
 ## 6. Lightweight Verification Results (`2026-12-10`)
 
-All checks below ran on CPU using synthetic tensors (`..\test research\.venv\Scripts\python.exe`, `timm==1.0.31`, `torch==2.10.0+cu128`, `torchvision==0.25.0+cu128`).
+All checks below ran on CPU using synthetic tensors (`.\.venv\Scripts\python.exe`, `timm==1.0.31`, `torch==2.10.0+cu128`, `torchvision==0.25.0+cu128`).
 
 1. **Targeted Hiera acceptance tests (repo-root `src.models` import path)**:
-   - Command: `& "..\test research\.venv\Scripts\python.exe" -m unittest tests.test_hiera -v`
+   - Command: `& ".\.venv\Scripts\python.exe" -m unittest tests.test_hiera -v`
    - Result: **`Ran 7 tests in 6.387s` — `OK`** (exit code `0`).
    - Verified: zero import side effects and `pretrained=False` / no-download / CPU-only init; dual `src.models` and `models` import compatibility; `num_classes` validation (`0`, `-1`, booleans, floats, strings, `None` rejected; `1`, `7`, `1000` accepted); `51,524,968` params at `K=1000` (`50,755,968 + 769*7` at `K=7`) with `requires_grad=True`; synthetic `[1, 3, 224, 224]` and `[2, 3, 224, 224]` `.eval()` + `torch.inference_mode()` passes producing finite `[B, K]` raw logits (no `Softmax`/`LogSoftmax`), `[B, 49, 768]` token features, and `[B, 768]` pooled features; strict input validation; single-step `F.cross_entropy` + `.backward()`, `state_dict`/`load_state_dict` roundtrip, `.train()`/`.eval()`, and `.to("cpu")`.
 
 2. **Full repository test suite (`PYTHONPATH=src`)**:
-   - Command: `$env:PYTHONPATH = 'src'; & "..\test research\.venv\Scripts\python.exe" -m unittest discover -s tests -v`
+   - Command: `$env:PYTHONPATH = 'src'; & ".\.venv\Scripts\python.exe" -m unittest discover -s tests -v`
    - Result: **`Ran 61 tests in 147.378s` — `OK`** (exit code `0`: `7` tests in `tests/test_hiera.py` + `54` existing tests across `test_ablation.py`, `test_archives.py`, `test_download.py`, `test_phase1_acceptance.py`, `test_phase2c_images.py`, `test_pipeline.py`, and `test_readiness.py`).
 
 3. **Direct `timm==1.0.31` synthetic `[1, 3, 224, 224]` inspection (`.eval()` + `torch.inference_mode()`)**:

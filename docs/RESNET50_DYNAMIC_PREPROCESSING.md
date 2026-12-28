@@ -46,7 +46,7 @@ The read-only smoke run averaged 12.09 ms per original decode plus foreground/ma
 ## Reproduction and launch boundary
 
 ```powershell
-$py = '..\test research\.venv\Scripts\python.exe'
+$py = '.\.venv\Scripts\python.exe'
 $env:PYTHONPATH = 'src;tests'
 $a = 'D:/OSR-Datasets-v1.2-analysis'
 & $py -B scripts/analyze_resnet50_buckets.py explore --sources "$a/train_eligible_sources.parquet" --boxes "$a/train_eligible_boxes.parquet" --output "$a/resnet50_dynamic_v2_bucket_analysis.json"

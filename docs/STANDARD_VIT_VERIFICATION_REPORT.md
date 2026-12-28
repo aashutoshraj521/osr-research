@@ -41,7 +41,7 @@ RTX 4000 Ada Generation, 20,475 MiB total, CUDA 12.8 PyTorch runtime and native 
 
 Timing excludes dataset decode, transfer from a real loader, validation and checkpoint I/O. Production throughput and a resource assessment bound to the actual known class count and final recipe are pending. The local transfer candidate's tensor compatibility remains unmeasured. The historical architecture smoke and repository baseline remain linked above.
 
-## Regression and handoff
+## Regression and verification
 
 The approved Python environment was Python 3.12.10. Commands ran from the respective checkout roots.
 

@@ -83,7 +83,7 @@ The software gate is now implemented and CPU-verified (`src/experiments/relocati
 After production extraction completes, strengthened verification passes, and the `robocopy` copy above completes cleanly with `writer.lock` released:
 
 ~~~powershell
-$py = '..\test research\.venv\Scripts\python.exe'
+$py = '.\.venv\Scripts\python.exe'
 $orig = 'D:/OSR-Datasets-v1.3-c0'
 $dest = 'C:/OSR-Training/v1.3-c0'
 $prodCfg = 'D:/osr_c0_v13.yaml'
@@ -120,15 +120,15 @@ The production YAML SHA-256 observed on 2026-12-23 is `492db0ec784ed64545eab7742
 | Effective YAML | `C:/OSR-Training/study/osr_c0_v13.yaml`, byte-identical |
 | Verified inventory, class distribution, devkit | `C:/OSR-Training/acquisition/inventory` and `devkit`, original evidence bytes |
 | Training/validation image archives, train XML and devkit archive, download manifest | `C:/OSR-Training/acquisition/downloads` preserving relative paths and manifest bytes |
-| Validation XML (already on C: in sibling research directory) | `C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz` |
+| Validation XML (verified NVMe copy) | `C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz` |
 | Class split/cohort, bucket bank, noise atlas, approval and recipe JSON, resource report | `C:/OSR-Training/study`, generated after gates; all runtime references on C: |
 | Model cache and trained checkpoints | explicit C: cache and `C:/OSR-Training/runs`; SigLIP 2 pinned weights/text cache must be available locally |
-| Python environment, repo, HQ-SAM weights and source repo | Existing sibling environment and repository on C:. Extraction-only weights and references are archival dependencies; no recognition runtime requires them. |
+| Python environment, repo, HQ-SAM weights and source repo | Project `.venv`, `checkpoints` and `.cache/sam-hq`. Extraction-only weights and references are archival dependencies; no recognition runtime requires them. |
 | Historical raw image directory paths and production logs | Historical YAML fields retain original provenance; use completed dataset trees for loaders. Preserve originals. |
 
 The archives add approximately 154.67 GB to the earlier 136 GB projected dataset budget. At the observed 769.39 GB free on C:, combined projected storage is 290.67 GB, leaving 478.72 GB before reserve and training artifacts. Recalculate with actual completed bytes, 20% reserve and approved checkpoint retention before copying.
 
-After the separate migration authorization and final construction verification, publish relocation evidence as above, then execute these commands (future only):
+Historical migration procedure. The completed copy and verification are recorded in [project status](../PROJECT_STATUS.md).
 
 ~~~powershell
 $study = 'C:/OSR-Training/study'
@@ -141,8 +141,7 @@ foreach ($subdir in @('downloads/completed', 'inventory', 'devkit')) {
     if ($LASTEXITCODE -ge 8) { throw "Acquisition copy failed: $subdir" }
 }
 Copy-Item -LiteralPath 'D:/OSR-Datasets/downloads/download_manifest.json' -Destination "$acq/downloads/download_manifest.json"
-Copy-Item -LiteralPath '../test research/data/ILSVRC2012_bbox_val_v3.tgz' -Destination "$acq/external/ILSVRC2012_bbox_val_v3.tgz"
 & $py -B scripts/verify_relocation.py verify --relocation $relocReceipt --relocation-sha256 $relocSha --production-config "$study/osr_c0_v13.yaml" --destination-root $dest --deep
 ~~~
 
-Independently compare the inventory and manifest file hashes to their originals and each archive SHA-256 to the finalized inventory before activating the study. Preserve all original manifest `final_path` values. The study JSON must include `acquisition_root: "C:/OSR-Training/acquisition"`, `production_config: "C:/OSR-Training/study/osr_c0_v13.yaml"`, both relocated dataset roots, the relocation receipt path and its trusted SHA, and existing cohort/class split and selection fields. The runtime maps acquisition paths relative to the original acquisition root into the copy and maps separately sourced XML into `external/`. It validates original manifest path records against historical YAML values while checking copied files and archive digests through the existing verification lifecycle. No historical evidence is rewritten. After all copies and gates pass, verify dataset and training preflight with D: unavailable to the training process before declaring complete independence. No production file copy or movement occurred during preparation.
+Independently compare the inventory and manifest file hashes to their originals and each archive SHA-256 to the finalized inventory before activating the study. Preserve all original manifest `final_path` values. The study JSON must include `acquisition_root: "C:/OSR-Training/acquisition"`, `production_config: "C:/OSR-Training/study/osr_c0_v13.yaml"`, both relocated dataset roots, the relocation receipt path and its trusted SHA, and existing cohort/class split and selection fields. The runtime maps acquisition paths relative to the original acquisition root into the copy and maps separately sourced XML into `external/`. It validates original manifest path records against historical YAML values while checking copied files and archive digests through the existing verification lifecycle. No historical evidence is rewritten. After all copies and gates pass, verify dataset and training preflight with D: unavailable to the training process before declaring complete independence. The preparation audit preceded the verified copy.

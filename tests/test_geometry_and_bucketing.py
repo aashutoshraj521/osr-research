@@ -447,9 +447,9 @@ class BucketingTests(unittest.TestCase):
         self.assertAlmostEqual(ev["mean_vs_aggregate_diff"], 1.0 / 12.0)
 
     def test_prototype_fixture_parity(self):
-        fixture_path = REPO_ROOT.parent / "test research" / "docs" / "bucket_fixture.json"
+        fixture_path = REPO_ROOT / "tests" / "fixtures" / "bucket_fixture.json"
         if not fixture_path.is_file():
-            self.skipTest("Sibling bucket_fixture.json not present")
+            self.skipTest("Local bucket_fixture.json not present")
         parity = verify_prototype_fixture_parity(str(fixture_path))
         for comp in parity["fixture_comparisons"]:
             with self.subTest(method=comp["method"]):

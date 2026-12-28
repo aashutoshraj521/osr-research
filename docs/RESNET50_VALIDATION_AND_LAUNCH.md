@@ -19,12 +19,14 @@
 3. **Approve known/unknown class partition** using [`docs/CLASS_PARTITION_RECOMMENDATION.md`](CLASS_PARTITION_RECOMMENDATION.md) (`approved: true` manifest).
 4. **Construct matched cohort & canonical dataset receipt** (never using historical raw bounding-box counts):
 
+The existing study already has a verified cohort, receipt, bank and atlas. Use the [production approval contract](PRODUCTION_APPROVAL.md) for the current queue. The preparation commands below apply to new studies in a separate directory.
+
 ```powershell
-$py = '..\test research\.venv\Scripts\python.exe'
-$study = 'D:/OSR-Study'
-$bbox = 'D:/OSR-Datasets-v1.3-c0/ImageNet-BBox'
-$fg = 'D:/OSR-Datasets-v1.3-c0/ImageNet-Instance-Foreground'
-$split = "$study/class-split-approved.json"
+$py = '.\.venv\Scripts\python.exe'
+$study = '<new-study-directory>'
+$bbox = 'C:/OSR-Training/v1.3-c0/ImageNet-BBox'
+$fg = 'C:/OSR-Training/v1.3-c0/ImageNet-Instance-Foreground'
+$split = "$study/class_split.json"
 
 & $py -B scripts/prepare_cohort.py `
     --bbox-root $bbox --foreground-root $fg --class-split $split `
@@ -42,7 +44,7 @@ $split = "$study/class-split-approved.json"
 
 ## 2. Final Dimension-Bucket Fitting & Production Noise-Atlas Generation
 
-> Historical `K = 8` is an exploratory candidate only — NOT a finalized production decision. Fit buckets solely on the approved `known_train` cohort and freeze the selected bank **before** generating the noise atlas.
+> The verified study uses `K = 8`. The fitting and atlas commands below describe a fresh study only. Fit buckets solely on the approved `known_train` cohort and freeze the selected bank **before** generating the noise atlas.
 
 ```powershell
 $data = "$study/dataset.json"

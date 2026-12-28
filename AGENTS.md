@@ -8,9 +8,8 @@
 
 ## Repository Identity
 
-- **Clean Final Implementation Repository**: `https://github.com/aashutoshraj521/osr-research` (`osr-research`).
-- **Separate Experimental Repository**: `https://github.com/aashutoshraj521/test-research` (`test-research`).
-- Experimental defaults or recommendations from `test-research` are **not** automatically approved decisions. The approved production foreground extraction policy in `osr-research` is **`C0 + D_adapt`** (preprocessing specification v1.3, zero DINOv2 during extraction), superseding historical `C2 + D_adapt` (v1.2) and experimental `C2 + D0`.
+- **Single repository**: https://github.com/aashutoshraj521/osr-research (`osr-research`). Conduct all research, experiments, implementation, testing, training and documentation here on `main` using the project `.venv`.
+- The approved production foreground extraction policy is **`C0 + D_adapt`** (preprocessing specification v1.3, zero DINOv2 during extraction), superseding historical `C2 + D_adapt` (v1.2) and experimental `C2 + D0`.
 
 ## Mandatory 11-Step Startup Procedure
 

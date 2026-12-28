@@ -53,7 +53,7 @@ Using the 128-source / 206-instance empirical rates from [sample.json](sample.js
 | 15% safety allowance | 20,395,253,177 | 20.40 GB | Buffer |
 | **Peak simultaneous disk usage on `D:` (streaming)** | **325,464,324,211** | **325.46 GB** | **303.11 GiB** (fits `D:` with `661.06 GB` / `615.66 GiB` margin) |
 
-- Existing local inputs across volumes total `7,862,603,701` bytes (`23,429,997` bytes already on `D:` for `ILSVRC2012_devkit_t12.tar.gz` and `ILSVRC2012_bbox_train_v2.tar.gz`, plus `7,839,173,704` bytes on the sibling drive for the damaged validation tar, `ILSVRC2012_bbox_val_v3.tgz`, and `7,961` cached validation JPEGs). Peak total across volumes is `333,326,927,912` bytes (`333.33 GB`).
+- Existing local inputs across volumes total `7,862,603,701` bytes (`23,429,997` bytes already on `D:` for `ILSVRC2012_devkit_t12.tar.gz` and `ILSVRC2012_bbox_train_v2.tar.gz`, plus `7,839,173,704` bytes on the historical input volume for the damaged validation tar, `ILSVRC2012_bbox_val_v3.tgz`, and `7,961` cached validation JPEGs). Peak total across volumes is `333,326,927,912` bytes (`333.33 GB`).
 - Sensitivity scenarios also fit on `D:`: full extraction of `low_localized` peaks at `478,464,324,211` bytes (`478.46 GB`); the all-`1,331,167`-image `high_upper_bound` stress case requires `361,100,723,602` bytes (`361.10 GB`) steady-state, `610,899,024,846` bytes (`610.90 GB`) streaming peak, or `763,899,024,846` bytes (`763.90 GB`) full-extraction peak.
 
 ### Superseded provisional estimate (pre-inventory, 8 December 2026)

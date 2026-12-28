@@ -602,7 +602,7 @@ def _compare_v13_c0(cfg, config: Path, *, baseline: Path | None, read_only: bool
         "sam_determinism_matched_instances": sam_determinism_verified,
         "c2_rejected_component_instances_recovered": recovered_c2_instances,
         "p1_experimental_provenance": {
-            "report_path": "C:/Users/Aashutosh Raj/Desktop/test research/docs/FOREGROUND_FILTERING_REPORT.md",
+            "report_path": "docs/FOREGROUND_FILTERING_REVIEW.md",
             "miou": 0.867695,
             "boundary_f1": 0.892546,
             "foreground_recall": 0.937303,

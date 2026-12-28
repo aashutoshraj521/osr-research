@@ -469,7 +469,7 @@ def _render_qc_contact_sheets(
 
 def run_qc_sample(
     *,
-    config_path: Path = Path("D:/osr_c0_v13.yaml"),
+    config_path: Path = Path("configs/production.yaml"),
     analysis_dir: Path = DEFAULT_ANALYSIS_DIR,
     output_dir: Path | None = DEFAULT_OUTPUT_DIR,
     pool_size: int = 200,
@@ -798,7 +798,7 @@ def run_qc_sample(
 
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("D:/osr_c0_v13.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("configs/production.yaml"))
     parser.add_argument("--analysis-dir", type=Path, default=DEFAULT_ANALYSIS_DIR)
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--pool-size", type=int, default=200)

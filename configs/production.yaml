@@ -1,13 +1,13 @@
 destination: D:/OSR-Datasets-v1.3-c0
-train_images: D:/ILSVRC2012/train
-train_xml: D:/OSR-Datasets/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz
-validation_images: D:/ILSVRC2012/validation
-validation_xml: ../test research/data/ILSVRC2012_bbox_val_v3.tgz
-devkit: D:/OSR-Datasets/devkit/data
-weights: ../test research/checkpoints
-repo: ../test research/repos/sam-hq/sam-hq2
-smoke_images: ../test research/data/imagenet_val_imgs
-smoke_labels: ../test research/data/full_matched_metadata.csv
+train_images: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_train.tar
+train_xml: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz
+validation_images: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_val.tar
+validation_xml: C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz
+devkit: C:/OSR-Training/acquisition/devkit/data
+weights: checkpoints
+repo: .cache/sam-hq/sam-hq2
+smoke_images: data/imagenet_val_imgs
+smoke_labels: data/full_matched_metadata.csv
 smoke_ids: [ILSVRC2012_val_00024327, ILSVRC2012_val_00000293, ILSVRC2012_val_00008496, ILSVRC2012_val_00044032, ILSVRC2012_val_00014464]
 smoke_dir: "smoke-v1.3-c0"
 schema_path: "configs/METADATA_SCHEMA.json"
@@ -20,10 +20,13 @@ diagnostic_mode: false
 source_link_mode: "copy"
 reproducibility:
   master_seed: 42
-validation_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_val.tar
-validation_xml_archive: ../test research/data/ILSVRC2012_bbox_val_v3.tgz
+validation_archive: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_val.tar
+validation_xml_archive: C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz
 capacity_profile: docs/storage/sample.json
-download_root: D:/OSR-Datasets/downloads
-train_archive: D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_train.tar
-verified_inventory: null
-smoke_xml: ../test research/data/val
+download_root: C:/OSR-Training/acquisition/downloads
+train_archive: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_train.tar
+verified_inventory: C:/OSR-Training/acquisition/inventory/verified.json
+smoke_xml: data/val
+devkit_archive: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_devkit_t12.tar.gz
+train_expected_xml: 544546
+validation_expected_xml: 50000

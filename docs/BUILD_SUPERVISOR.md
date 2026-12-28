@@ -2,10 +2,10 @@
 
 ## Overview
 
-`scripts/build_supervisor.py` and `scripts/install_build_supervisor.ps1` implement a standalone, persistent, self-recovering supervisor for constructing the production v1.3 datasets (`ImageNet-BBox` and `ImageNet-Instance-Foreground` under schema `1.3.0`, `preprocessing_version = "1.3"`, `storage_layout = "native_tight_rect_v1"`, **`C0 + D_adapt`**, zero DINOv2 during extraction) via `src/build.py --config D:/osr_c0_v13.yaml`.
+`scripts/build_supervisor.py` and `scripts/install_build_supervisor.ps1` implement a standalone, persistent, self-recovering supervisor for constructing the production v1.3 datasets (`ImageNet-BBox` and `ImageNet-Instance-Foreground` under schema `1.3.0`, `preprocessing_version = "1.3"`, `storage_layout = "native_tight_rect_v1"`, **`C0 + D_adapt`**, zero DINOv2 during extraction) via `src/build.py --config configs/production.yaml`.
 
 The supervisor runs independently of any AI agent session or interactive terminal through Windows Task Scheduler (`OSR-ImageNet-Build-v13-C0-Supervisor`), targeting:
-- **Config**: `D:/osr_c0_v13.yaml`
+- **Config**: `configs/production.yaml`
 - **Dataset Root**: `D:/OSR-Datasets-v1.3-c0`
 - **Analysis Output**: `D:/OSR-Datasets-v1.3-c0-analysis`
 
@@ -15,7 +15,7 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 - **Windows `c10.dll` & Lightweight Daemon Safety**:
   - `build_supervisor.py` keeps top-level imports strictly lightweight (Python stdlib + `PyYAML`), avoiding `torch`, `pyarrow`, and `cv2` imports in the long-lived daemon process.
-  - Child processes (`src/build.py`, `scripts/verify_constructed_datasets.py`, `scripts/analyze_geometry.py`) execute under the pinned virtual environment `..\test research\.venv\Scripts\python.exe` (with Task Scheduler running the daemon under sibling `pythonw.exe`, `WorkingDirectory = C:\Users\Aashutosh Raj\Desktop\osr-research`) and `PYTHONPATH` prepended with `src` so `vision`/`torch` always import before `pyarrow` on Windows.
+  - Child processes (`src/build.py`, `scripts/verify_constructed_datasets.py`, `scripts/analyze_geometry.py`) execute under the pinned virtual environment `.\.venv\Scripts\python.exe` (with Task Scheduler running the daemon under adjacent `pythonw.exe`, `WorkingDirectory = C:\Users\Aashutosh Raj\Desktop\osr-research`) and `PYTHONPATH` prepended with `src` so `vision`/`torch` always import before `pyarrow` on Windows.
 - **Single-Supervisor & Single-Writer Locking**:
   - `D:/OSR-Datasets-v1.3-c0/supervisor.lock`: non-blocking OS exclusive lock guaranteeing at most one supervisor daemon (`exits 0` idempotently if already held).
   - `D:/OSR-Datasets-v1.3-c0/writer.lock`: **never auto-cleared or overridden**. Before launching `src/build.py`, the supervisor checks both `writer.lock` and `Win32_Process` (`cmd_matches_script_and_config` with 8.3 short-path-safe resolution and `GetProcessTimes` creation timestamps), adopting and monitoring any active writer instead of spawning a duplicate.
@@ -39,7 +39,7 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 | State | Meaning |
 | --- | --- |
-| `READINESS` | Validating `D:/osr_c0_v13.yaml`, `smoke-v1.3-c0/passed.json`, `smoke-v1.3-c0/regression.json` (strict C0 provenance; rejecting C2 proofs), `readiness.preflight`, and disk reserve before launching `src/build.py`. |
+| `READINESS` | Validating `configs/production.yaml`, `smoke-v1.3-c0/passed.json`, `smoke-v1.3-c0/regression.json` (strict C0 provenance; rejecting C2 proofs), `readiness.preflight`, and disk reserve before launching `src/build.py`. |
 | `INGESTING` | `src/build.py` is alive and holding `writer.lock` during `original_image_ingestion` (`sources` ingestion and `duplicate_index`). |
 | `EXTRACTING` | `src/build.py` is alive and holding `writer.lock` during `foreground_extraction` (HQ-SAM 2 `C0 + D_adapt`, zero DINOv2, `ExtractVerify`, `review()`, `audit()`, or SQLite compaction). |
 | `VERIFYING` | Extraction has a valid `construction_complete.json` bound to the expected run signature, compacted checkpoint, exact cohort and hash of the complete artifact snapshot; running independent final verification and geometry analysis. |
@@ -88,7 +88,7 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 After the builder verifies publication and compacts SQLite, it atomically publishes `construction_complete.json` while still holding `writer.lock`. The receipt binds the production signature, reproducibility manifest and content hashes of all durable dataset artifacts (including source and PNG payloads). The exact eligible cohort is enforced before publishing. Missing or mismatched evidence returns construction to recovery. After the writer releases its lock, `build_supervisor.py` validates the receipt and executes sequentially (interruptible on `SUPERVISOR_STOP` / `STOP`):
 
-1. `scripts/verify_constructed_datasets.py --config D:/osr_c0_v13.yaml --full-pixel-check --analysis-dir D:/OSR-Datasets-v1.2-analysis --output-json D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
+1. `scripts/verify_constructed_datasets.py --config configs/production.yaml --full-pixel-check --analysis-dir D:/OSR-Datasets-v1.2-analysis --output-json D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
    - Verifies every source against the canonical archive and original annotation, the official class mapping, the independent audited IDs, and all packed masks, foreground pixels, annotation/instance identity and C0 metadata. Separates valid empty-mask rejection from missing/failed extraction. Uses an atomic JSON receipt bound to the construction receipt, expected run ID and verifier implementation. The independent I/O-intensive verification has a 24-hour timeout.
 2. `scripts/analyze_geometry.py --reuse-cached-parquet --foreground-parquet D:/OSR-Datasets-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --smoke-parquet D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --output-dir D:/OSR-Datasets-v1.3-c0-analysis`
    - Verifies `returncode == 0` and `geometry_analysis_summary.json` has `final_buckets_fitted: false` and `class_noise_atlases_published: false`. Atomically emits `post_build_complete.json` binding verification and geometry summary hashes. On restart, persisted status alone cannot skip either stage. Cached evidence must still match the construction and current verifier/geometry implementation.
@@ -97,8 +97,10 @@ After the builder verifies publication and compacts SQLite, it atomically publis
 
 ## Windows Task Scheduler Settings
 
+The completed build task is disabled. Its action uses the current template. A new build requires a fresh destination and new matching smoke evidence.
+
 - **Task Name**: `OSR-ImageNet-Build-v13-C0-Supervisor`
-- **Executable**: `C:\Users\Aashutosh Raj\Desktop\test research\.venv\Scripts\pythonw.exe`
+- **Executable**: `.\.venv\Scripts\pythonw.exe`
 - **Working Directory**: `C:\Users\Aashutosh Raj\Desktop\osr-research`
 - **Principal**: Current user (`Interactive`, `Limited` / least privilege)
 - **Triggers**: `AtLogOn` (`PT0S`) + Periodic 5-minute trigger (`PT0S`, `StopAtDurationEnd = false`)
@@ -115,9 +117,9 @@ Run all commands from `C:\Users\Aashutosh Raj\Desktop\osr-research`:
 powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action verify
 ```
 
-### Install & Start Scheduled Task
+### Installation for a separately authorized build
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action install -StartNow
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action install
 ```
 
 ### Lock-Free Status

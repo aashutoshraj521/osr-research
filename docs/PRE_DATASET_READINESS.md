@@ -32,27 +32,25 @@ Acquisition review covered plan identity, allowed redirects and TLS, If-Range an
 
 ## Experimental software only
 
-[Prototype](https://github.com/aashutoshraj521/test-research/blob/985613a/scripts/osr_buckets.py) and [results](https://github.com/aashutoshraj521/test-research/blob/985613a/docs/bucket_fixture.json) remain separate. Fixture Git blob 8df7cb6fc7aaf7cd4f41af04ca164ddd613de004. Deterministic quantile starts on distinct log ratios, Lloyd updates up to 100 rounds, ordered ties, empty removal and duplicate collapse. Snap sqrt(area times ratio) and sqrt(area divided by ratio) to aligned bounds, projecting infeasible shapes onto the small admissible grid. Freeze method and shapes as JSON. Assign by log distance to frozen shapes or minimum rounded padding, then width and height. Grid search enumerates subsets under population and area constraints, minimizing mean sample padding then count and lexicographic dimensions. No general optimality claim. Partition tags are caller assertions.
+[Synthetic fixture](../tests/fixtures/bucket_fixture.json) and [parity test](../tests/test_geometry_and_bucketing.py). Deterministic quantile starts on distinct log ratios, Lloyd updates up to 100 rounds, ordered ties, empty removal and duplicate collapse. Snap sqrt(area times ratio) and sqrt(area divided by ratio) to aligned bounds, projecting infeasible shapes onto the small admissible grid. Freeze method and shapes as JSON. Assign by log distance to frozen shapes or minimum rounded padding, then width and height. Grid search enumerates subsets under population and area constraints, minimizing mean sample padding then count and lexicographic dimensions. No general optimality claim. Partition tags are caller assertions.
 
 Seven synthetic shapes include an 80 by 1 outlier. Area 16, alignment 2, bounds 2–8, up to three buckets, minimum population one, batch two, patch two. Square/log/grid mean padding 53.57/28.57/7.14 percent at 112 pixels and 28 patch tokens each. Aggregate equals mean here because areas match. Unequal-area test gives 25 percent mean versus 33.33 percent aggregate. Alternating-column foreground counts 20/32/48 illustrate sampling effects. No semantic inference. JSON records scales, occupancy, internal and external waste, percentiles and utilization. Retain partial batches and stable row indices. Python Random MT19937 uses SHA-256 v1 master 42, operation bucket, epoch and empty other fields. Ordered evaluation uses epoch None. Production masks, approved partitions and researcher review are required before real fitting or architecture decisions. See [experiment plan](EXPERIMENT_PLAN.md).
 
 ## Reproduce preparation from repository root
 
 ~~~powershell
-$py = '../test research/.venv/Scripts/python.exe'
+$py = '.\.venv/Scripts/python.exe'
 $env:PYTHONPATH = 'src'
 & $py -m unittest discover -s tests
 & $py scripts/check_ablation.py D:/OSR-Datasets/smoke-v1.2
-& $py -m unittest discover -s '../test research/scripts' -p test_osr_buckets.py
-& $py '../test research/scripts/test_osr_buckets.py'
 ~~~
 
 ## Researcher-controlled continuation only
 
-Use a standalone PowerShell in the production checkout. The [handoff](DOWNLOADS.md) also covers stop and recheck. Leave a healthy writer alone.
+Use a standalone PowerShell in the production checkout. The [verification](DOWNLOADS.md) also covers stop and recheck. Leave a healthy writer alone.
 
 ~~~powershell
-$py = '../test research/.venv/Scripts/python.exe'
+$py = '.\.venv/Scripts/python.exe'
 $plan = 'configs/images.plan.json'
 $trainIh = 'a306397ccf9c2ead27155983c254227c0fd938e2'
 $trainTorrent = "D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-$trainIh.torrent"

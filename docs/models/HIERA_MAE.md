@@ -61,12 +61,12 @@ Run namespace: `<run-root>/hiera_mae/scratch/trial-<NNN>/<profile>/{stage1,stage
 Separate atomic `epoch-XXXXXX.pt`, `progress.json`, `registry.json`, and `writer.lock` per stage.
 
 ```powershell
-$py = '..\test research\.venv\Scripts\python.exe'
-$study = 'D:/OSR-Study'
+$py = '.\.venv\Scripts\python.exe'
+$study = 'C:/OSR-Training/study'
 $recipe = "$study/approved-hiera-mae-recipe.json"
 $runRoot = "$study/runs"
 $results = "$study/evaluations/hiera-mae"
-$dataArgs = @('--data', "$study/dataset.json", '--receipt', "$study/dataset-receipt.json")
+$dataArgs = @('--data', "$study/dataset.json", '--receipt', "C:/OSR-Training/v1.3-c0/dataset-receipt.json")
 
 & $py -B scripts/hiera_mae.py validate-config --recipe $recipe
 & $py -B scripts/hiera_mae.py validate-data @dataArgs

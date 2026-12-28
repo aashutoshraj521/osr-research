@@ -49,10 +49,10 @@ DEFAULT_PLAN = REPO_ROOT / "configs" / "images.plan.json"
 DEFAULT_TORRENT = DEFAULT_ROOT / "torrents" / f"{DEFAULT_FILENAME}-{DEFAULT_INFO_HASH}.torrent"
 DEFAULT_TASK_NAME = "OSR-ImageNet-Download-Supervisor"
 DEFAULT_AUDIT_OUTPUT = Path("D:/OSR-Datasets/inventory/dataset-audit")
-DEFAULT_VALIDATION_XML = Path("C:/Users/Aashutosh Raj/Desktop/test research/data/ILSVRC2012_bbox_val_v3.tgz")
-DEFAULT_EXTERNAL_CONFIG = Path("D:/osr.yaml")
-DEFAULT_PYTHON_312 = Path(r"C:\Users\Aashutosh Raj\AppData\Local\Python\pythoncore-3.12-64\python.exe")
-DEFAULT_INVENTORY_PYTHON = REPO_ROOT.parent / "test research" / ".venv" / "Scripts" / "python.exe"
+DEFAULT_VALIDATION_XML = Path("C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz")
+DEFAULT_EXTERNAL_CONFIG = REPO_ROOT / ".cache" / "acquisition.yaml"
+DEFAULT_PYTHON_312 = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
+DEFAULT_INVENTORY_PYTHON = DEFAULT_PYTHON_312
 
 BACKOFF_STEPS_SECONDS = (15.0, 30.0, 60.0, 120.0, 300.0)
 SUPERVISOR_LOCK_NAME = "supervisor.lock"
@@ -160,8 +160,6 @@ def resolve_python_exe(explicit: Path | None = None) -> Path:
         sibling = exe.with_name("python.exe")
         if sibling.is_file():
             return sibling.resolve()
-    if sys.version_info[:2] == (3, 12) and exe.is_file():
-        return exe.resolve()
     if DEFAULT_PYTHON_312.is_file():
         return DEFAULT_PYTHON_312.resolve()
     return exe.resolve()
@@ -964,7 +962,7 @@ def build_canonical_external_config(
     inventory_python: Path,
     destination: Path | None = None,
 ) -> Path:
-    """Create/update external production YAML (e.g., D:/osr.yaml) without altering historical configs."""
+    """Create/update external production YAML (e.g., .cache/acquisition.yaml) without altering historical configs."""
     dest_dir = (destination or root.parent).resolve()
     verified_json = dest_dir / "inventory" / "verified.json"
     updates = {
@@ -2273,7 +2271,7 @@ class DownloadSupervisor:
         if _handle_stop_during_post():
             return False
 
-        # 3. Canonical external config (D:/osr.yaml) + inventory_inputs.py --finalize (without approval receipt)
+        # 3. Canonical external config (.cache/acquisition.yaml) + inventory_inputs.py --finalize (without approval receipt)
         if post.get("inventory_status") != "finalized":
             self._log("info", f"Post-download step 3/3: writing {self.external_config} and finalizing inventory")
             post["inventory_status"] = "running"

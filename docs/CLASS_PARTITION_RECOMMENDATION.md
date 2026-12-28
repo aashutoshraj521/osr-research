@@ -70,10 +70,10 @@ All candidates assign classes proportionally per WordNet branch (`branch_depth =
 ## 5. Exact Future Windows Commands
 
 ```powershell
-$py = '..\test research\.venv\Scripts\python.exe'
+$py = '.\.venv\Scripts\python.exe'
 $meta = 'D:/OSR-Datasets/devkit/data/meta.mat'
 $dist = 'D:/OSR-Datasets/inventory/class_distribution.csv'
-$study = 'D:/OSR-Study'
+$study = '<new-study-directory>'
 
 # 1. Inspect candidate split comparisons (read-only)
 & $py -B scripts/prepare_class_partition.py recommend --meta-mat $meta --class-distribution $dist --difficulty-tiers 2
@@ -86,7 +86,7 @@ $study = 'D:/OSR-Study'
 
 # 3. Validate proposal (fails closed under --require-approved until researcher approves)
 & $py -B scripts/prepare_class_partition.py validate --manifest "$study/class-split-proposed.json" --meta-mat $meta
-& $py -B scripts/prepare_class_partition.py validate --manifest "$study/class-split-approved.json" --meta-mat $meta --require-approved
+& $py -B scripts/prepare_class_partition.py validate --manifest "$study/class_split.json" --meta-mat $meta --require-approved
 ```
 
 ## Final deterministic candidate
