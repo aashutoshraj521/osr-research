@@ -1,5 +1,17 @@
 # Project status
 
+## Final production training authorization preparation (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Phase** Final approval bindings prepared under researcher authorization (`2026-12-29`). Stopped cleanly at explicit launch authorization (`launch_authorized=false`).
+- **Approved work** Approve the verified NVMe calibration report (`C:/OSR-Training/study/final_nvme_batch_calibration_report.json`), finalize all 6 architecture resource reports, generate all 55 stage-specific approval records bound to this clean `main` commit (preserving no fabricated cryptographic signatures), finalize `q8_production_budget_approval.json` (`approved=true`, `q8_production_budget_finalized=true`, `launch_authorized=false`), produce one consolidated approval manifest with every SHA-256 for researcher confirmation, and run one strict no-training preflight without `--allow-dirty-repo`.
+- **Implementation** Committed this documentation checkpoint first so no subsequent Git commit invalidates `repository_commit` in the 55 bound stage approval records. External finalized artifacts live under `C:/OSR-Training/study/approval_package/` (outside Git), with an untouched backup of the pre-approval NVMe calibration report (`final_nvme_batch_calibration_report.pre_approval_20261229.json`, original SHA-256 `1d60223f...`) and preserved `stage_approval_map_template.json`.
+- **Files** `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`, `docs/RESEARCH_DECISIONS.md`, `docs/EXPERIMENT_PLAN.md`. External artifacts: `C:/OSR-Training/study/final_nvme_batch_calibration_report.json`, `C:/OSR-Training/study/approval_package/{resource_reports/*.resource_report.json,stage_approvals/*.json,stage_approval_map.json,q8_production_budget_approval.json,APPROVAL_PACKAGE.json,CONSOLIDATED_APPROVAL_MANIFEST.json,preflight_final_launch_gated.json}`.
+- **Preserved settings** All 11 researcher-accepted stage configurations (incl. DINOv3 SSL/Gram `16×2`, base LR `0.002`, effective peak `0.0003535533905932738`), early-stopping-only policies, master seed `42`, `1` initial repeat, `30` primary runs, `11` OSR detectors, `49152 MiB` (`48 GiB`) provisional OSR memory allowance, verified `324.31 GiB` peak storage plan (`87.81 GiB` reserve on `C:`), and queue order `siglip2 → resnet50 → vit → hiera → convnextv2 → dinov3`.
+- **Verification & limitations** Executed one strict no-training preflight from this clean `main` checkout (`--reuse-verified-receipt`, zero `--allow-dirty-repo`) immediately after finalizing external bindings (exact output hashes recorded in `CONSOLIDATED_APPROVAL_MANIFEST.json` and the task report). Cryptographic signatures are NOT fabricated (`cryptographic_signature: null`); researcher confirmation of the manifest digests and explicit `launch_authorized=true` remain separate researcher-controlled actions. Zero production training runs have started (`C:/OSR-Training/runs` empty).
+- **Next action** Researcher reviews `CONSOLIDATED_APPROVAL_MANIFEST.json`, confirms trusted approval digests if required, sets `launch_authorized=true`, and issues a separate command to launch production training.
+- **Git** Baseline `2de85579a4c9b103ec71711322035ecded45cf3f`; the 55 stage approvals bind directly to the commit containing this entry (`git log -1 --format=%H -- docs/PROJECT_STATUS.md`). **Do not commit further changes before launch without re-binding approvals.**
+
 ## Final targeted readiness completion (2026-12-29)
 
 - **Last updated** 2026-12-29 IST.

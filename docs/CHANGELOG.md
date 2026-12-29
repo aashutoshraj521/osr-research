@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-29 — Recorded researcher authorization to finalize the verified NVMe calibration report, all 6 architecture resource reports, all 55 stage-specific approval bindings (honestly marking `cryptographic_signature: null`, no fabricated signatures), and the Q8 approval package (`approved=true`, `q8_production_budget_finalized=true`, **`launch_authorized=false`**) bound directly to this clean `main` commit. Preserved queue order (`siglip2 → resnet50 → vit → hiera → convnextv2 → dinov3`), seed `42`, `11` detectors, `48 GiB` OSR memory allowance, and storage plan. Zero production training started.
+
 - 2026-12-29 — Finalized DINOv3 SSL/Gram (`16×2`, base LR `0.002`, effective peak `0.0003535533905932738`) across recipes and Q8 approval package, verified pinned `umap-learn==0.5.12` (`requirements-osr.txt`, `pip check` clean, deterministic smoke `max_diff=0.0`), audited full-cohort `float64` evaluation RAM (provisional `configs/osr.json` `memory_mib: 49152`), audited NVMe storage (`324.31 GiB` projected peak vs `412.12 GiB` free), passed `23/23` affected tests, and ran strict clean-checkout 30-run preflight. `launch_authorized=false`.
 
 - 2026-12-29 — Recovered the Q8 queue by its SHA-256 and protected bound queue and approval files from accidental diagnostic overwrites. Seven launch-integration tests passed.
