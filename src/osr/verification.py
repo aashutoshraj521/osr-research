@@ -131,13 +131,67 @@ def check_costarr(detector, artifact, classifier_path, classes):
     return error
 
 
+def check_openmax(detector, artifact, classes):
+    from .openmax import fit_weibull_tail, pair_distances
+
+    opts = detector.config["methods"]["openmax"]
+    arrays = detector.arrays
+    for label in classes:
+        blocks = []
+        for batch in artifact.batches(None, logits=True, label=label):
+            sel = np.asarray([row["label"] == label and row["prediction"] == label for row in batch.rows])
+            if sel.any():
+                blocks.append(batch.logits[sel])
+        if not blocks:
+            raise ValueError(f"No correctly classified OpenMax reference logits for class {label}")
+        values = np.concatenate(blocks, axis=0)
+        mav = values.mean(axis=0)
+        compare(arrays["mavs"][label], mav, "Direct OpenMax MAV")
+        dists = pair_distances(
+            values, mav, distance_metric=str(opts["distance_metric"]), eucos_weight=float(arrays["eucos_weight"][0])
+        )
+        shape, loc, scale, _ = fit_weibull_tail(dists, int(opts["tail_size"]))
+        compare(arrays["weibull_params"][label], [shape, loc, scale], "Direct OpenMax Weibull parameters")
+
+
 def reference_scores(detector, batch):
     method, arrays = detector.method, detector.arrays
     if method == "mls":
         return batch.logits.max(axis=1)
+    if method == "msp":
+        shifted = batch.logits - batch.logits.max(axis=1, keepdims=True)
+        exps = np.exp(shifted)
+        return (exps / exps.sum(axis=1, keepdims=True)).max(axis=1)
     if method == "energy":
         temperature = detector.config["methods"]["energy"]["temperature"]
         return temperature * logsumexp(batch.logits / temperature, axis=1)
+    if method == "openmax":
+        from .openmax import recalibrate_scores
+
+        opts = detector.config["methods"]["openmax"]
+        res = recalibrate_scores(
+            batch.logits, arrays["mavs"], arrays["weibull_params"],
+            alpha=int(arrays["alpha"][0]),
+            distance_metric=str(opts["distance_metric"]),
+            eucos_weight=float(arrays["eucos_weight"][0]),
+        )
+        return res["knownness"]
+    if method == "knn":
+        from .knn import encode_source_digests, similarity_to_neg_l2
+
+        opts = detector.config["methods"]["knn"]
+        k = int(opts["k"])
+        q = unit_rows(batch.values).astype(arrays["gallery_features"].dtype, copy=False)
+        g = arrays["gallery_features"]
+        sims = (q @ g.T).astype(np.float64)
+        if opts.get("exclude_same_source", True):
+            q_sha = encode_source_digests([row["source_image_id"] for row in batch.rows])
+            g_sha = arrays["gallery_source_sha256"]
+            for qi in range(len(q_sha)):
+                matches = np.all(g_sha == q_sha[qi], axis=1)
+                sims[qi, matches] = -np.inf
+        kth_sim = np.sort(sims, axis=1)[:, -k]
+        return similarity_to_neg_l2(kth_sim)
     if method == "costarr":
         result = []
         low, high = arrays["extrema"]
@@ -188,20 +242,32 @@ def verify(authorized, *, classifier_path=None, refit=False, class_limit=3):
         check_gmm(detector, artifact, classes)
     if method == "costarr":
         report["max_logit_reconstruction_error"] = check_costarr(detector, artifact, classifier_path, classes)
+    if method == "openmax":
+        check_openmax(detector, artifact, classes)
     small = copy(artifact)
     small.batch_rows = min(8, artifact.batch_rows)
     first = next(small.batches(input_column(method), logits=True))
     widths = first.values.shape[1] if first.values is not None else 0
-    require_memory(detector.config, 8 * (8 * widths**2 + 8 * len(first.rows) * len(artifact.classes) * widths),
-                   "Independent scoring reference")
+    if method == "knn":
+        g_bytes = detector.arrays["gallery_features"].nbytes
+        require_memory(detector.config, g_bytes + 8 * len(first.rows) * len(detector.arrays["gallery_features"]),
+                       "Independent kNN brute-force reference")
+    else:
+        require_memory(detector.config, 8 * (8 * widths**2 + 8 * len(first.rows) * len(artifact.classes) * widths),
+                       "Independent scoring reference")
     scored = next(detector.score(small))
     expected = reference_scores(detector, first)
-    tolerance = {"atol": 1e-5, "rtol": 1e-6} if method in {"mls", "energy"} else {"atol": ATOL, "rtol": RTOL}
+    tolerance = (
+        {"atol": 1e-5, "rtol": 1e-6}
+        if method in {"mls", "energy", "msp", "knn"}
+        else {"atol": ATOL, "rtol": RTOL}
+    )
     np.testing.assert_allclose(scored.knownness, expected, **tolerance, err_msg="Independent score reference")
     with TemporaryDirectory(prefix="osr-verify-") as directory:
         temporary = Path(directory) / "roundtrip.zip"
         detector.save(temporary)
-        restored = load_detector(temporary)
+        max_bytes = max(512 * 1024**2, detector.config["resources"]["memory_mib"] * 1024**2) if method == "knn" else None
+        restored = load_detector(temporary, max_bytes=max_bytes)
         if restored.identity != detector.identity or restored.training != detector.training:
             raise ValueError("Detector identity changed during serialization")
         for key, value in detector.arrays.items():

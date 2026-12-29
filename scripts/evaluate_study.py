@@ -383,6 +383,8 @@ def build_common_evaluation_plan(
     primary_cells = []
     feature_exports = []
     osr_pipeline = []
+    secondary_ovr_pipeline = []
+    semantic_analyses = []
     diagnostics = []
 
     for entry in study_plan["runs"]:
@@ -577,6 +579,47 @@ def build_common_evaluation_plan(
                 "evaluations": eval_outputs,
             })
 
+        # Secondary frozen-feature One-vs-Rest evaluator (NEVER counted in 660 primary combinations).
+        ovr_out = exp_out / "secondary" / "ovr"
+        secondary_ovr_pipeline.append({
+            "experiment_id": exp_id,
+            "architecture": arch,
+            "evaluator_role": "secondary_frozen_feature_ovr",
+            "counted_in_primary_660": False,
+            "retrains_backbone": False,
+            "train_features": str(fit_pq),
+            "val_features": str(val_pq),
+            "test_features": {
+                view: [str(slice_paths[(view, "known_test")]), str(slice_paths[(view, "unknown_test")])]
+                for view in COMMON_TEST_VIEWS
+            },
+            "siglip2_native_sigmoid_distinct": (arch == "siglip2"),
+            "outputs": {view: str(ovr_out / f"ovr-{view}.json") for view in COMMON_TEST_VIEWS},
+        })
+
+        # Comprehensive semantic representation analysis (retrieval, geometry, rank, unknown sep, PCA+UMAP).
+        sem_out = exp_out / "semantic"
+        semantic_analyses.append({
+            "experiment_id": exp_id,
+            "architecture": arch,
+            "counted_in_primary_660": False,
+            "reference_features": str(fit_pq),
+            "test_features": {
+                view: {
+                    "known_test": str(slice_paths[(view, "known_test")]),
+                    "unknown_test": str(slice_paths[(view, "unknown_test")]),
+                }
+                for view in COMMON_TEST_VIEWS
+            },
+            "metrics_included": [
+                "hit_at_1_5_10", "precision_at_1_5_10", "macro_retrieval", "knn_majority_vote",
+                "feature_geometry_and_silhouette", "effective_rank_and_diversity",
+                "adjacent_unknown_separability", "pca_and_umap_projections",
+            ],
+            "output_json": str(sem_out / "semantic-analysis.json"),
+            "plot_dir": str(sem_out / "plots"),
+        })
+
         diag_cmd: list[str] | None = None
         if probes_path is not None and arch == "siglip2":
             cache_flags = ["--cache-dir", cache_arg] if cache_arg else []
@@ -616,6 +659,7 @@ def build_common_evaluation_plan(
         })
 
     expected_primary = len(study_plan["runs"]) * len(COMMON_TEST_VIEWS)
+    expected_detector_combos = expected_primary * len(OSR_METHODS)
     return {
         "schema": 2,
         "orchestrator": "osr_common_evaluation_v3",
@@ -625,6 +669,9 @@ def build_common_evaluation_plan(
         "primary_combinations": len(primary_cells),
         "expected_primary_combinations": expected_primary,
         "full_study_primary_combinations": 60,
+        "primary_detector_count": len(OSR_METHODS),
+        "primary_detector_combinations": expected_detector_combos,
+        "full_study_primary_detector_combinations": 60 * len(OSR_METHODS),
         "reuses_existing_checkpoints": True,
         "trains_separate_backbones_for_detectors": False,
         "common_bucket_bank_unconditional": True,
@@ -633,6 +680,12 @@ def build_common_evaluation_plan(
         "osr_config_sha256": osr_cfg_sha,
         "architecture_extra_scores": {"siglip2": list(VLM_EXTRA_SCORES)},
         "reported_metrics": list(REPORTED_METRICS),
+        "paired_comparisons_protocol": {
+            "primary_comparison": "E3_vs_E4",
+            "approved_comparisons": ["E1_vs_E2", "E2_vs_E3", "E3_vs_E4", "E4_vs_E5", "E1_vs_E4", "E1_vs_E5"],
+            "scalar_metrics_only_across_checkpoints": True,
+            "analysis_stage": "preliminary_single_seed",
+        },
         "reference_condition_policy": {
             "selection_condition": selection_cond,
             "label_independent": True,
@@ -641,10 +694,13 @@ def build_common_evaluation_plan(
         },
         "inference_only_references": list(INFERENCE_ONLY_REFERENCES.keys()),
         "inference_only_counted_in_60": False,
+        "secondary_ovr_counted_in_660": False,
         "checkpoints": checkpoints,
         "primary_evaluations": primary_cells,
         "feature_exports": feature_exports,
         "osr_detector_pipeline": osr_pipeline,
+        "secondary_ovr_pipeline": secondary_ovr_pipeline,
+        "semantic_analyses": semantic_analyses,
         "diagnostics": diagnostics,
     }
 

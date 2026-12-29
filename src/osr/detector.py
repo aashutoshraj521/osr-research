@@ -15,11 +15,13 @@ from .adapters import check_logits, effective_parameters
 from .config import METHODS
 from .estimators import (Moments, diagonal_logpdf, fit_mahalanobis, fit_mixture, fit_pca,
                          mixture_logpdf, project, require_memory, unit_rows, whiten)
+from .knn import build_source_index, fit_knn_gallery, score_knn_batch
+from .openmax import fit_openmax, recalibrate_scores
 from .serialization import read_package, write_package
 
 
 def input_column(method):
-    if method in {"mls", "energy"}:
+    if method in {"mls", "energy", "msp", "openmax"}:
         return None
     return "classifier_input" if method == "costarr" else "features"
 
@@ -83,18 +85,47 @@ class Detector:
 
         self.check_compatibility(artifact)
         column = input_column(self.method)
-        needs_logits = predictions or self.method in {"mls", "energy", "costarr"}
+        needs_logits = predictions or self.method in {"mls", "energy", "msp", "openmax", "costarr"}
         budget = self.config["resources"]
         width = artifact.width(column) if column else 0
         classes = len(artifact.classes)
-        block = min(classes, budget["class_block"])
-        peak = 8 * budget["batch_rows"] * (6 * width + 4 * classes + 3 * max(block, 8) * width)
-        require_memory(self.config, peak + 3 * sum(x.nbytes for x in self.arrays.values()), "Detector score batch")
+        if self.method == "knn":
+            opts = self.config["methods"]["knn"]
+            itemsize = self.arrays["gallery_features"].dtype.itemsize
+            peak = (
+                sum(x.nbytes for x in self.arrays.values())
+                + opts["query_chunk_rows"] * opts["gallery_chunk_rows"] * itemsize
+                + 8 * budget["batch_rows"] * (4 * width + 2 * classes)
+            )
+            require_memory(self.config, peak, "kNN detector score batch")
+            source_index = build_source_index(self.arrays["gallery_source_sha256"])
+        else:
+            block = min(classes, budget["class_block"])
+            peak = 8 * budget["batch_rows"] * (6 * width + 4 * classes + 3 * max(block, 8) * width)
+            require_memory(self.config, peak + 3 * sum(x.nbytes for x in self.arrays.values()), "Detector score batch")
+            source_index = None
         with threadpool_limits(limits=budget["cpu_threads"]):
             for batch in artifact.batches(column, logits=needs_logits):
                 primary = np.asarray([row["prediction"] for row in batch.rows])
                 values = project(batch.values, self.arrays) if column else None
-                scores, extra = score_batch(self, values, batch.logits, primary)
+                if self.method == "knn":
+                    opts = self.config["methods"]["knn"]
+                    q_sources = [row["source_image_id"] for row in batch.rows]
+                    scores, _sens, stats = score_knn_batch(
+                        values,
+                        self.arrays["gallery_features"],
+                        k=int(opts["k"]),
+                        sensitivity_ks=(),
+                        query_source_ids=q_sources,
+                        source_index=source_index,
+                        exclude_same_source=bool(opts.get("exclude_same_source", True)),
+                        query_chunk_rows=int(opts.get("query_chunk_rows", 256)),
+                        gallery_chunk_rows=int(opts.get("gallery_chunk_rows", 4096)),
+                    )
+                    self.diagnostics["last_score_stats"] = stats
+                    extra = None
+                else:
+                    scores, extra = score_batch(self, values, batch.logits, primary)
                 if not np.isfinite(scores).all():
                     raise FloatingPointError("Detector produced a nonfinite knownness score")
                 rows = batch.rows
@@ -110,19 +141,25 @@ class Detector:
         }, self.arrays)
 
 
-def load_detector(path):
-    info, arrays = read_package(path)
+def load_detector(path, *, max_bytes=None):
+    limit = (512 * 1024**2) if max_bytes is None else int(max_bytes)
+    info, arrays = read_package(path, max_bytes=limit)
     if info.get("kind") != "osr_detector" or info.get("method") not in METHODS:
         raise ValueError("Not a supported fitted OSR detector")
     detector = Detector(info["method"], info["config"], info["identity"], info["training"],
                         arrays, info["diagnostics"])
     expected = {
-        "mls": set(), "energy": set(), "euclidean": {"means"}, "cosine": {"means"},
+        "mls": set(), "energy": set(), "msp": set(),
+        "openmax": {"mavs", "weibull_params", "tail_sizes", "alpha", "eucos_weight"},
+        "knn": {"gallery_features", "gallery_labels", "gallery_source_sha256"},
+        "euclidean": {"means"}, "cosine": {"means"},
         "gaussian": {"means", "variances"}, "mahalanobis": {"means", "factor"},
         "gmm": {"means", "variances", "weights", "components"},
         "costarr": {"weight", "bias", "prototypes", "extrema"},
     }[detector.method]
-    if detector.config["feature_transform"]["pca_dimension"] and detector.method not in {"mls", "energy", "costarr"}:
+    if detector.config["feature_transform"]["pca_dimension"] and detector.method not in {
+        "mls", "energy", "msp", "openmax", "costarr", "knn"
+    }:
         expected |= {"pca_components", "pca_mean", "pca_variance"}
     if arrays.keys() != expected:
         raise ValueError("Detector parameter manifest does not match the fitted method")
@@ -167,6 +204,39 @@ def streaming_moments(artifact, column, method, params, config, classifier, *, k
 
 
 def fit_parameters(method, config, artifact, classifier_path, workspace):
+    if method == "knn":
+        return fit_knn_gallery(artifact, config)
+    if method == "openmax":
+        options = config["methods"]["openmax"]
+        classes = len(artifact.classes)
+        require_memory(
+            config,
+            8 * (3 * artifact.count * classes + classes * classes + config["resources"]["batch_rows"] * classes * 2),
+            "OpenMax logit collection and Weibull fit",
+        )
+        all_logits = np.empty((artifact.count, classes), dtype=np.float64)
+        all_labels = np.empty(artifact.count, dtype=np.int64)
+        offset = 0
+        for batch in artifact.batches(None, logits=True):
+            size = len(batch.rows)
+            all_logits[offset:offset + size] = batch.logits
+            all_labels[offset:offset + size] = labels_of(batch)
+            offset += size
+        if offset != artifact.count:
+            raise ValueError("Row count changed while loading OpenMax fitting logits")
+        arrays, report = fit_openmax(
+            all_logits, all_labels, num_classes=classes,
+            tail_size=int(options["tail_size"]),
+            alpha=int(options["alpha"]),
+            distance_metric=str(options["distance_metric"]),
+            eucos_weight=float(options["eucos_weight"]),
+        )
+        report["class_independent_sources"] = artifact.source_counts
+        if not arrays:
+            raise FitBlocked(
+                f"OpenMax fit failed for classes {sorted(report['failed_classes'])}", report
+            )
+        return arrays, report
     column = input_column(method)
     if column is None:
         counts = np.zeros(len(artifact.classes), dtype=np.int64)
@@ -299,9 +369,18 @@ def fit_gmm(artifact, config, params, counts, width, workspace):
 
 def score_batch(detector, values, logits, primary):
     method, arrays, config = detector.method, detector.arrays, detector.config
-    if method in {"mls", "energy"}:
+    if method in {"mls", "energy", "msp"}:
         temperature = config["methods"][method].get("temperature", 1.0)
         return knownness(torch.from_numpy(logits), mode=method, temperature=temperature).double().numpy(), None
+    if method == "openmax":
+        opts = config["methods"]["openmax"]
+        res = recalibrate_scores(
+            logits, arrays["mavs"], arrays["weibull_params"],
+            alpha=int(arrays["alpha"][0]),
+            distance_metric=str(opts["distance_metric"]),
+            eucos_weight=float(arrays["eucos_weight"][0]),
+        )
+        return res["knownness"], res["native_class"]
     if method == "costarr":
         settings = config["methods"]["costarr"]
         check_logits(values, logits, arrays, atol=settings["logit_atol"], rtol=settings["logit_rtol"])

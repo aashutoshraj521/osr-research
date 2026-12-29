@@ -38,13 +38,26 @@ def main(argv=None):
     parser.add_argument("--reference", required=True, type=Path)
     parser.add_argument("--original", type=Path)
     parser.add_argument("--foreground", type=Path)
-    parser.add_argument("--projection", choices=("pca",))
+    parser.add_argument("--projection", choices=("pca", "umap", "both"))
+    parser.add_argument("--plot-dir", type=Path, help="Optional directory to save labeled projection PNGs")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     if not (args.original or args.foreground) or args.output.exists() or args.output.suffix != ".json":
         parser.error("Provide at least one evaluation artifact and a new JSON output path")
     tests = {name: path for name, path in (("original", args.original), ("foreground", args.foreground)) if path}
-    write_json(args.output, analyze(args.reference, tests, projection=args.projection))
+    result = analyze(args.reference, tests, projection=args.projection)
+    if args.plot_dir is not None and args.projection:
+        from standard_vit.representation import plot_projection
+
+        for view_name, eval_data in result["evaluations"].items():
+            for proj_name, proj in eval_data.get("projections", {}).items():
+                if proj.get("available"):
+                    plot_projection(
+                        proj,
+                        args.plot_dir / f"{view_name}-{proj_name}.png",
+                        title=f"{result['feature_contract'].get('experiment', 'model')} ({view_name}) — {proj_name.upper()}",
+                    )
+    write_json(args.output, result)
 
 
 if __name__ == "__main__":

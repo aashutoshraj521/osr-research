@@ -139,17 +139,54 @@ def feature_report(reference, test, *, projection=None):
         return {"count": len(values), "mean_cosine": sum(values) / len(values) if values else None}
 
     query_groups = [row["source_image_id"] for row in test_rows if row["known"]]
+    from .representation import (
+        dimensionality_and_diversity,
+        extended_feature_geometry,
+        fit_transform_pca,
+        fit_transform_umap,
+        retrieval_metrics,
+        unknown_separability,
+    )
+
+    class_to_wnid = {}
+    for row in gallery_rows:
+        class_to_wnid.setdefault(int(row["label"]), str(row["wnid"]))
+
+    ext_retrieval = None
+    ext_geometry = None
+    ext_diversity = None
+    if known.any():
+        ext_retrieval = retrieval_metrics(
+            queries[known], gallery, targets[known], labels,
+            query_groups, gallery_groups, ks=(1, 5, 10), knn_k=20,
+        )
+        ext_geometry = extended_feature_geometry(queries[known], targets[known])
+        ext_diversity = dimensionality_and_diversity(test["cls"][known])
+    ref_diversity = dimensionality_and_diversity(reference["cls"])
+    unk_sep = unknown_separability(
+        reference["cls"], labels, gallery_groups,
+        test["cls"], test_rows, class_to_wnid=class_to_wnid, knn_k=20,
+    )
+
     result = {
         "normalization": "unit L2 before distances or cosine similarity",
         "feature_dimension": test["feature_dimension"],
         "known_class_geometry": class_geometry(queries[known], targets[known]) if known.any() else
+        {"unavailable": "No known test features"},
+        "extended_feature_geometry": ext_geometry if ext_geometry is not None else
         {"unavailable": "No known test features"},
         "class_identity_retrieval": {
             f"hit_at_{k}": retrieval_accuracy(queries[known], gallery, targets[known], labels,
                                              query_groups, gallery_groups, k=k)
             for k in (1, 5) if len(gallery) >= k and known.any()
         },
+        "extended_retrieval": ext_retrieval if ext_retrieval is not None else
+        {"unavailable": "No known test features"},
         "retrieval_reference": "known_train",
+        "reference_dimensionality_and_diversity": ref_diversity,
+        "test_known_dimensionality_and_diversity": ext_diversity if ext_diversity is not None else
+        {"unavailable": "No known test features"},
+        "unknown_separability": unk_sep,
         "known_distance_to_training_centroid": {
             str(int(label)): float((queries[targets == label] - centroid).square().sum(1).mean())
             for label, centroid in zip(label_order, centres, strict=True) if (targets == label).any()
@@ -161,6 +198,15 @@ def feature_report(reference, test, *, projection=None):
     }
     if projection == "pca":
         result["projection"] = pca(gallery, queries, test_rows)
+        result["projections"] = {"pca": fit_transform_pca(reference["cls"], test["cls"], test_rows)}
+    elif projection == "umap":
+        result["projections"] = {"umap": fit_transform_umap(reference["cls"], test["cls"], test_rows)}
+    elif projection == "both":
+        result["projection"] = pca(gallery, queries, test_rows)
+        result["projections"] = {
+            "pca": fit_transform_pca(reference["cls"], test["cls"], test_rows),
+            "umap": fit_transform_umap(reference["cls"], test["cls"], test_rows),
+        }
     return result
 
 
@@ -244,9 +290,10 @@ def select_donors(samples, spec):
     return chosen
 
 
-def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False):
+def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False, osr_threshold=None):
     """Evaluate native-mask interventions on approved held-out test instances."""
     import pyarrow.parquet as pq
+    from .representation import attribution_metrics
 
     ids = spec["instance_ids"]
     swaps = select_donors(cohort.samples, spec)
@@ -352,20 +399,27 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
             gradient, = torch.autograd.grad(model(normalized)[0, target.label], normalized)
             aligned = letterbox(mask.astype(np.uint8), (224, 224), resample=Image.Resampling.NEAREST)
             valid = letterbox(np.ones(mask.shape, dtype=np.uint8), (224, 224), resample=Image.Resampling.NEAREST)
-            regions = {"foreground": aligned, "background": valid - aligned, "padding": 1 - valid}
-            for name, region in regions.items():
-                mass = foreground_attribution(gradient.abs().sum(1),
-                                              torch.as_tensor(region, device=device).unsqueeze(0)).item()
-                row[f"{name}_gradient_mass"] = mass if np.isfinite(mass) else None
+            attr_map = gradient.abs().sum(1)[0]
+            attr_stats = attribution_metrics(attr_map, aligned.astype(bool), valid.astype(bool))
+            row.update(attr_stats)
         row["views"] = {}
+        orig_accepted = (score >= osr_threshold) if osr_threshold is not None else None
         for name, probe in views.items():
             features, predicted, mls = represent(probe)
-            row["views"][name] = {
+            view_entry = {
                 "prediction": predicted, "mls": mls, "mls_delta": mls - score,
                 "matches_original_prediction": predicted == prediction,
                 "cls_cosine": float(F.cosine_similarity(base, features)),
                 "cls_l2": float(torch.linalg.vector_norm(base - features)),
             }
+            if osr_threshold is not None:
+                probe_accepted = bool(mls >= osr_threshold)
+                view_entry["osr_accepted_original"] = bool(orig_accepted)
+                view_entry["osr_accepted_probe"] = probe_accepted
+                view_entry["osr_acceptance_changed"] = bool(probe_accepted != orig_accepted)
+                view_entry["osr_accept_to_reject"] = bool(orig_accepted and not probe_accepted)
+                view_entry["osr_reject_to_accept"] = bool(not orig_accepted and probe_accepted)
+            row["views"][name] = view_entry
         rows.append(row)
 
     summary = {}
@@ -377,10 +431,44 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
         count = len(entries)
         accuracy = sum(probe["prediction"] == row["label"] for row, probe in entries) / count
         original_accuracy = sum(row["original_prediction"] == row["label"] for row, _ in entries) / count
-        summary[name] = {"count": count, "accuracy": accuracy, "accuracy_delta": accuracy - original_accuracy,
-                         "prediction_consistency": sum(p["matches_original_prediction"] for _, p in entries) / count,
-                         **{f"mean_{key}": sum(p[key] for _, p in entries) / count
-                            for key in ("mls_delta", "cls_cosine", "cls_l2")}}
+        per_class_buckets = defaultdict(list)
+        for row, probe in entries:
+            per_class_buckets[str(row["wnid"])].append((row, probe))
+        per_class_summary = {}
+        for wnid, items in sorted(per_class_buckets.items()):
+            cn = len(items)
+            c_acc = sum(p["prediction"] == r["label"] for r, p in items) / cn
+            c_orig = sum(r["original_prediction"] == r["label"] for r, _ in items) / cn
+            per_class_summary[wnid] = {
+                "count": cn,
+                "accuracy_delta": c_acc - c_orig,
+                "prediction_consistency": sum(p["matches_original_prediction"] for _, p in items) / cn,
+                "mean_cls_cosine": sum(p["cls_cosine"] for _, p in items) / cn,
+                "mean_cls_l2": sum(p["cls_l2"] for _, p in items) / cn,
+                "mean_mls_delta": sum(p["mls_delta"] for _, p in items) / cn,
+            }
+        entry_summary = {
+            "count": count,
+            "accuracy": accuracy,
+            "accuracy_delta": accuracy - original_accuracy,
+            "prediction_consistency": sum(p["matches_original_prediction"] for _, p in entries) / count,
+            **{f"mean_{key}": sum(p[key] for _, p in entries) / count
+               for key in ("mls_delta", "cls_cosine", "cls_l2")},
+            "per_class": per_class_summary,
+        }
+        if osr_threshold is not None:
+            entry_summary["osr_threshold"] = float(osr_threshold)
+            entry_summary["osr_acceptance_change_rate"] = sum(
+                p["osr_acceptance_changed"] for _, p in entries
+            ) / count
+            entry_summary["osr_accept_to_reject_rate"] = sum(
+                p["osr_accept_to_reject"] for _, p in entries
+            ) / count
+            entry_summary["osr_reject_to_accept_rate"] = sum(
+                p["osr_reject_to_accept"] for _, p in entries
+            ) / count
+            entry_summary["osr_rejection_consistency"] = 1.0 - entry_summary["osr_acceptance_change_rate"]
+        summary[name] = entry_summary
     oracle_name = PreprocessMode.DIAGNOSTIC_ORACLE_KNOWN_NOISE.value
     oracle_report = None
     if oracle_name in summary:
@@ -388,8 +476,29 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False)
             {"instance_id": row["instance_id"], "intervention": row["interventions"].pop(oracle_name),
              **row["views"].pop(oracle_name)} for row in rows
         ]}
-    return {"rows": rows, "summary": summary, "oracle_diagnostic": oracle_report, "oracle_excluded_from_primary": True, "swap_seed": spec.get("swap_seed"),
-            "attribution": "absolute target-logit input gradient" if attribution else None}
+    canonical_probes = {
+        "original": "EVAL_ORIGINAL",
+        "foreground_only": "foreground",
+        "matched_natural_crop": "natural_crop",
+        "background_only": "background",
+        "independent_noise": "EVAL_INDEPENDENT_NOISE",
+        "unseen_noise": "EVAL_UNSEEN_NOISE",
+        "swapped_natural_background": "swapped",
+        "swapped_class_noise": "EVAL_SWAPPED_NOISE",
+        "occluded_foreground": "EVAL_OCCLUDED",
+        "silhouette_only": "EVAL_PADDING_SILHOUETTE",
+        "padding_geometry_only": "EVAL_PADDING_ONLY",
+    }
+    return {
+        "rows": rows,
+        "summary": summary,
+        "canonical_probe_mapping": canonical_probes,
+        "oracle_diagnostic": oracle_report,
+        "oracle_excluded_from_primary": True,
+        "swap_seed": spec.get("swap_seed"),
+        "attribution": "absolute target-logit input gradient (common comparison; distinct from causal interventions)" if attribution else None,
+        "osr_threshold": float(osr_threshold) if osr_threshold is not None else None,
+    }
 
 
 def add_probe_arguments(parser):

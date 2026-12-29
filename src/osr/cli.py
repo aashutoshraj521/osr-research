@@ -19,6 +19,15 @@ def parse(argv=None):
     summary.add_argument("--results", type=Path, nargs="+", required=True)
     summary.add_argument("--bootstrap", type=int, default=0, help="Paired source-cluster draws per seed")
     summary.add_argument("--output", type=Path, required=True)
+    ovr = commands.add_parser(
+        "evaluate-ovr",
+        help="Run secondary frozen-feature One-vs-Rest logistic evaluator (not a primary detector)",
+    )
+    ovr.add_argument("--train-features", type=Path, required=True)
+    ovr.add_argument("--val-features", type=Path, required=True)
+    ovr.add_argument("--test-features", type=Path, nargs="+", required=True)
+    ovr.add_argument("--output", type=Path, required=True)
+    ovr.add_argument("--head-output", type=Path, help="Optional path to persist fitted OvR head package")
     descriptions = {
         "inspect-artifacts": "Check authorized artifact provenance, coverage and numerical input integrity",
         "fit": "Fit one approved detector on known-training features",
@@ -108,6 +117,56 @@ def dispatch(args):
                 raise ValueError("Summary output already exists")
             write_json(args.output, result)
         return {"output": str(args.output), "groups": len(result["paired_effects"])}
+    if args.command == "evaluate-ovr":
+        import numpy as np
+        from standard_vit.features import read_features
+        from .ovr import calibrate_ovr, evaluate_ovr, fit_ovr_head
+
+        ovr_cfg = config["secondary_ovr"]
+        if not ovr_cfg["enabled"]:
+            raise PermissionError("Secondary frozen-feature OvR evaluator is disabled in config")
+        tr_contract, tr = read_features(args.train_features, group="reference")
+        va_contract, va = read_features(args.val_features, group="reference")
+        if tr_contract != va_contract:
+            raise ValueError("OvR train and validation features have mismatched contracts")
+        if any(r["partition"] != "known_train" for r in tr["rows"]):
+            raise ValueError("OvR training requires known_train rows only")
+        if any(r["partition"] != "known_validation" for r in va["rows"]):
+            raise ValueError("OvR validation requires known_validation rows only")
+        te_rows, te_vecs = [], []
+        for path in args.test_features:
+            tc, te = read_features(path, group="test")
+            if tc != tr_contract:
+                raise ValueError("OvR test features have mismatched contract")
+            te_rows.extend(te["rows"])
+            te_vecs.append(te["cls"].numpy())
+        num_classes = len(tr_contract["class_to_index"])
+        head = fit_ovr_head(
+            tr["cls"].numpy(),
+            np.asarray([r["label"] for r in tr["rows"]], dtype=np.int64),
+            va["cls"].numpy(),
+            np.asarray([r["label"] for r in va["rows"]], dtype=np.int64),
+            num_classes=num_classes,
+            identity=tr_contract,
+            imbalance_policy=ovr_cfg["imbalance_policy"],
+            l2_normalize=ovr_cfg["l2_normalize"],
+            epochs=int(ovr_cfg["epochs"]),
+            batch_size=int(ovr_cfg["batch_size"]),
+            learning_rate=float(ovr_cfg["learning_rate"]),
+            weight_decay=float(ovr_cfg["weight_decay"]),
+            master_seed=int(config["seed"]),
+        )
+        cal = calibrate_ovr(head, va["cls"].numpy(), va["rows"],
+                            target=float(config["calibration"]["known_acceptance_target"]))
+        report = evaluate_ovr(head, np.concatenate(te_vecs, axis=0), te_rows, cal)
+        report["diagnostics"] = head.diagnostics
+        with exclusive_writer(args.output.with_suffix(args.output.suffix + ".lock")):
+            if args.output.exists():
+                raise ValueError("OvR output already exists")
+            write_json(args.output, report)
+            if args.head_output is not None:
+                head.save(args.head_output)
+        return {"output": str(args.output), "sha256": digest(args.output)}
     from .authorization import authorize
     from .detector import Detector, FitBlocked
     from .evaluation import calibrate, evaluate

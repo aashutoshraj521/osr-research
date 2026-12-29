@@ -27,7 +27,10 @@
     "gmm",
     "costarr",
     "euclidean",
-    "cosine"
+    "cosine",
+    "msp",
+    "openmax",
+    "knn"
   ],
   "architectures": {
     "vit": {
@@ -560,7 +563,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "fixed_224_letterbox_distinct_from_e2",
@@ -639,7 +645,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_bucketed_full_image",
@@ -715,7 +724,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_tight_rect_natural",
@@ -791,7 +803,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_fg_black_matched_to_e3_e5",
@@ -870,7 +885,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_fg_class_noise_atlas",
@@ -946,7 +964,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "fixed_224_letterbox_distinct_from_e2",
@@ -1025,7 +1046,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_bucketed_full_image",
@@ -1101,7 +1125,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_tight_rect_natural",
@@ -1177,7 +1204,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_fg_black_matched_to_e3_e5",
@@ -1256,7 +1286,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_fg_class_noise_atlas",
@@ -1339,7 +1372,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "multicrop_224_distinct_from_e2",
@@ -1424,7 +1460,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_bucketed_multicrop_full_image",
@@ -1507,7 +1546,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_tight_rect_multicrop_natural",
@@ -1590,7 +1632,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_fg_black_multicrop_matched",
@@ -1675,7 +1720,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_fg_class_noise_multicrop_atlas",
@@ -1751,7 +1799,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "bucket_dataset_224_distinct_from_e2",
@@ -1829,7 +1880,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_bucketed_full_image",
@@ -1905,7 +1959,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_tight_rect_natural",
@@ -1981,7 +2038,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_fg_black_matched_to_e3_e5",
@@ -2059,7 +2119,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride32_fg_class_noise_atlas",
@@ -2139,7 +2202,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "fixed_224_letterbox_distinct_from_e2",
@@ -2221,7 +2287,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_bucketed_full_image_pos_interp",
@@ -2301,7 +2370,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_tight_rect_natural_pos_interp",
@@ -2381,7 +2453,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_fg_black_matched_to_e3_e5",
@@ -2463,7 +2538,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_stride16_fg_class_noise_atlas_pos_interp",
@@ -2531,7 +2609,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "conventional_256_center_crop_224_distinct_from_e2",
@@ -2602,7 +2683,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_bucketed_full_image",
@@ -2672,7 +2756,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_tight_rect_natural",
@@ -2742,7 +2829,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_fg_black_matched_to_e3_e5",
@@ -2813,7 +2903,10 @@
         "gmm",
         "costarr",
         "euclidean",
-        "cosine"
+        "cosine",
+        "msp",
+        "openmax",
+        "knn"
       ],
       "preprocessing_status": "implemented_ready_pending_production_data",
       "preprocessing_adapter": "dynamic_fg_class_noise_atlas",

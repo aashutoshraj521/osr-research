@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-29 — Extended shared OSR evaluation from 8 to 11 primary detectors (`S09` MSP, `S10` OpenMax with documented SciPy Weibull MLE, `S11` exhaustive chunked cosine/L2 kNN with SHA-256 source exclusion → `660` primary detector evaluation combinations across `30` runs × `2` views), added separate secondary frozen-feature OvR evaluator (`src/osr/ovr.py`), comprehensive semantic representation analysis (`src/standard_vit/representation.py`: Hit/Precision/macro/kNN vote, geometry/silhouette, effective rank/diversity, adjacent-unknown separability, PCA + graceful UMAP), 11-probe OSR/per-class stability & area-adjusted attribution diagnostics, and 6-comparison scalar paired summary (`E3_vs_E4` priority). Verified `34/34` CPU tests PASS (`test_osr_comprehensive` `7/7`, `test_pretraining_integration` `7/7`, `test_revision_readiness` `5/5`, `test_standard_vit` `15/15`). Logged pre-existing `BUG-051` (`src/models/siglip2.py:52`). Active DINOv3 pilot left undisturbed; zero production training launched.
+
 - 2026-12-29 — Recorded the nine accepted configurations in implementation record 2.8 and added corrected evidence, rate and lineage verification to the Q8 builder. Expanded preflight to check 55 stage bindings and six resource reports. The 24 focused tests passed.
 
 - 2026-12-29 — Recorded corrected DINOv3 pilot authorization, reconciled the 24-hour allowance and added matched masks, per-view parent verification and isolated accounting. Eight focused tests and the dry plan passed.

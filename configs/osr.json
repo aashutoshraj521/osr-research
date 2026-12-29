@@ -66,7 +66,40 @@
     },
     "cosine": {
       "enabled": true
+    },
+    "msp": {
+      "enabled": true
+    },
+    "openmax": {
+      "enabled": true,
+      "tail_size": 20,
+      "alpha": 10,
+      "distance_metric": "eucos",
+      "eucos_weight": 0.005
+    },
+    "knn": {
+      "enabled": true,
+      "k": 20,
+      "sensitivity_ks": [
+        5,
+        10,
+        50,
+        100
+      ],
+      "gallery_dtype": "float32",
+      "gallery_chunk_rows": 4096,
+      "query_chunk_rows": 256,
+      "exclude_same_source": true
     }
+  },
+  "secondary_ovr": {
+    "enabled": true,
+    "imbalance_policy": "class_balanced",
+    "l2_normalize": true,
+    "epochs": 30,
+    "batch_size": 512,
+    "learning_rate": 0.05,
+    "weight_decay": 0.0001
   },
   "calibration": {
     "known_acceptance_target": 0.95

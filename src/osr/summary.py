@@ -139,3 +139,137 @@ def summarize(reports, bootstrap=0):
             "paired_effects": effects, "pretrained_reference": reference,
             **({"dynamic_resnet50_results": dynamic} if dynamic else {}),
             "cross_view_rejection": rejection_consistency(reports)}
+
+
+SIX_COMPARISONS = (
+    ("E1", "E2"),
+    ("E2", "E3"),
+    ("E3", "E4"),  # Primary geometry-matched background-removal comparison.
+    ("E4", "E5"),
+    ("E1", "E4"),
+    ("E1", "E5"),
+)
+
+
+def _extract_condition(identity: dict) -> str | None:
+    """Normalize training condition/experiment to canonical E1-E5 when possible."""
+    tc = str(identity.get("training_condition") or "")
+    exp = str(identity.get("experiment") or "")
+    for candidate in (tc, exp):
+        for cond in ("E1", "E2", "E3", "E4", "E5"):
+            if candidate == cond or candidate.endswith(f"-{cond}") or f"-{cond}-" in candidate:
+                return cond
+    return None
+
+
+def summarize_e1_e5_comparisons(
+    reports: list[dict],
+    *,
+    bootstrap: int = 0,
+    scalar_representation_metrics: dict[tuple[str, str, str, str], dict[str, float | None]] | None = None,
+) -> dict:
+    """Compare all six approved E1-E5 pairs (prioritizing geometry-matched E3 vs E4).
+
+    Strictly matches architecture, seed, test view, and exact instance identities.
+    Compares scalar metrics only — never embedding coordinates or cross-model cosines.
+    """
+    if bootstrap < 0:
+        raise ValueError("Bootstrap iteration count must be nonnegative")
+    grouped: dict[tuple[str, str, str, str, str], dict[str, dict]] = defaultdict(dict)
+    for report in reports:
+        if report.get("kind") != "osr_evaluation" or report.get("schema") != 1:
+            raise ValueError("Expected completed OSR evaluation reports")
+        identity = report["identity"]
+        cond = _extract_condition(identity)
+        if cond is None:
+            continue
+        key = (
+            identity["model_id"],
+            report["method"],
+            report["view"],
+            str(identity["seed_identity"]),
+            report["score_protocol_sha256"],
+        )
+        if cond in grouped[key]:
+            raise ValueError(f"Duplicate condition {cond} for comparison group {key}")
+        grouped[key][cond] = report
+
+    rep_map = scalar_representation_metrics or {}
+    comparisons = []
+    for key, by_cond in sorted(grouped.items()):
+        model_id, method, view, seed_id, proto_sha = key
+        for left_cond, right_cond in SIX_COMPARISONS:
+            if left_cond not in by_cond or right_cond not in by_cond:
+                comparisons.append({
+                    "comparison": f"{left_cond}_vs_{right_cond}",
+                    "priority": "primary_geometry_matched" if (left_cond, right_cond) == ("E3", "E4") else "approved_secondary",
+                    "model_id": model_id,
+                    "method": method,
+                    "test_view": view,
+                    "seed": seed_id,
+                    "score_protocol_sha256": proto_sha,
+                    "status": "incomplete",
+                    "missing_conditions": [c for c in (left_cond, right_cond) if c not in by_cond],
+                })
+                continue
+            left_rep, right_rep = by_cond[left_cond], by_cond[right_cond]
+            matched = match_rows(left_rep, right_rep, same_view=True)
+            known_classes_present = sorted({a["label"] for a, _ in matched if a["label"] >= 0})
+            total_classes = len(left_rep["identity"]["class_to_index"])
+            deltas = {name: right_rep["metrics"][name] - left_rep["metrics"][name] for name in ENDPOINTS}
+            ci95 = (
+                bootstrap_pair(matched, left_rep, right_rep, bootstrap, f"{key}:{left_cond}:{right_cond}")
+                if bootstrap else None
+            )
+
+            # Scalar representation quality delta (NEVER coordinates or cross-model cosine).
+            rep_left = rep_map.get((model_id, left_cond, view, seed_id))
+            rep_right = rep_map.get((model_id, right_cond, view, seed_id))
+            scalar_rep_deltas = None
+            if rep_left is not None and rep_right is not None:
+                scalar_rep_deltas = {
+                    k: (
+                        (rep_right[k] - rep_left[k])
+                        if (isinstance(rep_left.get(k), (int, float)) and isinstance(rep_right.get(k), (int, float)))
+                        else None
+                    )
+                    for k in sorted(set(rep_left) | set(rep_right))
+                }
+
+            comparisons.append({
+                "comparison": f"{left_cond}_vs_{right_cond}",
+                "priority": "primary_geometry_matched" if (left_cond, right_cond) == ("E3", "E4") else "approved_secondary",
+                "model_id": model_id,
+                "method": method,
+                "test_view": view,
+                "seed": seed_id,
+                "score_protocol_sha256": proto_sha,
+                "status": "complete",
+                "matched_instances": len(matched),
+                "class_coverage": {
+                    "known_classes_present": len(known_classes_present),
+                    "total_known_classes": total_classes,
+                    "coverage_fraction": (len(known_classes_present) / total_classes) if total_classes else 0.0,
+                },
+                "left_metrics": {name: left_rep["metrics"][name] for name in ENDPOINTS},
+                "right_metrics": {name: right_rep["metrics"][name] for name in ENDPOINTS},
+                "right_minus_left": deltas,
+                "source_bootstrap_ci95": ci95,
+                "scalar_representation_deltas": scalar_rep_deltas,
+                "coordinate_comparison_prohibited": True,
+                "analysis_stage": "preliminary_single_seed",
+            })
+
+    return {
+        "schema": 1,
+        "primary_endpoint": "auoscr",
+        "primary_comparison": "E3_vs_E4",
+        "approved_comparisons": [f"{a}_vs_{b}" for a, b in SIX_COMPARISONS],
+        "bootstrap_iterations": int(bootstrap),
+        "coordinate_comparison_note": (
+            "Separately trained checkpoints occupy unaligned latent spaces; only scalar "
+            "metrics and scalar representation-quality indicators are compared across conditions."
+        ),
+        "analysis_stage": "preliminary_single_seed",
+        "comparisons": comparisons,
+    }

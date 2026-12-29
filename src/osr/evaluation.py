@@ -108,11 +108,21 @@ def evaluate(authorized, calibration, verification=None):
             raise PermissionError("COSTARR evaluation requires a passing real-feature reconstruction report")
     rows = rows_with_scores(detector, artifact)
     threshold = calibration["threshold"]
+    eval_metrics = metrics(rows, len(artifact.classes), threshold)
+    if detector.method == "openmax":
+        known_rows = [r for r in rows if r["label"] >= 0]
+        unknown_rows = [r for r in rows if r["label"] < 0]
+        eval_metrics["native_openmax_diagnostics"] = {
+            "note": "Primary OSR metrics above use original classifier predictions; native OpenMax argmax decisions are reported separately here.",
+            "known_native_predicted_unknown_rate": float(np.mean([r["detector_class"] == -1 for r in known_rows])) if known_rows else None,
+            "unknown_native_predicted_unknown_rate": float(np.mean([r["detector_class"] == -1 for r in unknown_rows])) if unknown_rows else None,
+            "known_native_top1": float(np.mean([r["detector_class"] == r["label"] for r in known_rows])) if known_rows else None,
+        }
     return {
         "schema": 1, "kind": "osr_evaluation", "method": detector.method, "identity": detector.identity,
         "view": artifact.view, "dataset_sha256": authorized.dataset_sha256,
         "detector_sha256": authorized.detector_sha256, "approval_sha256": authorized.approval_sha256,
         "fit_features": detector.training["sha256"], "test_features": artifact.fingerprints,
         "score_protocol_sha256": json_digest(detector.config), "threshold": threshold,
-        "calibration": calibration, "metrics": metrics(rows, len(artifact.classes), threshold), "rows": rows,
+        "calibration": calibration, "metrics": eval_metrics, "rows": rows,
     }

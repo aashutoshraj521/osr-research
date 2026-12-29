@@ -90,7 +90,8 @@ def authorize(args, config, partitions):
             stages["resnet50"] = f"train:{recognition['profile']}"
         if recognition["model"] in stages and evidence.get("stage") != stages[recognition["model"]]:
             raise ValueError("Recognition approval does not match the completed classifier stage")
-    detector = load_detector(args.detector) if detector_sha else None
+    max_pkg_bytes = max(512 * 1024**2, config["resources"]["memory_mib"] * 1024**2) if getattr(args, "method", None) == "knn" else None
+    detector = load_detector(args.detector, max_bytes=max_pkg_bytes) if detector_sha else None
     if detector:
         detector.check_compatibility(artifact)
         if detector.config != config or detector.method != args.method:

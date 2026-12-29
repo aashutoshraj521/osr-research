@@ -251,8 +251,8 @@ class PretrainingIntegrationTests(unittest.TestCase):
             args = SimpleNamespace(bucket_bank=bank, output_dir=out_dir, repeat=1)
             with patch("evaluate_study._run_step", side_effect=fake_run):
                 res1 = execute_lifecycle(args, plan, full_osr=True)
-            # 6 features + 2 primary + 8 fit + 1 costarr verify + 8 cal + 16 eval = 41 steps!
-            self.assertEqual(len(calls), 6 + 2 + 8 + 1 + 8 + 16)
+            # 6 features + 2 primary + 11 fit + 1 costarr verify + 11 cal + 22 eval = 53 steps!
+            self.assertEqual(len(calls), 6 + 2 + 11 + 1 + 11 + 22)
             self.assertTrue(Path(res1["reports"]["study_report"]).is_file())
             self.assertTrue(res1["plan"]["diagnostics"][0]["oracle_excluded_from_primary"])
             self.assertEqual(res1["plan"]["diagnostics"][0]["oracle_mode_id"], ORACLE_DIAGNOSTIC_ID)

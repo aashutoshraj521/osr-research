@@ -333,6 +333,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 2.9 / 2026-12-29 | Extended post-training shared OSR evaluation from 8 to 11 primary detectors (`S09` MSP, `S10` OpenMax with documented SciPy Weibull backend, `S11` exhaustive chunked cosine/L2 kNN with source-image exclusion), producing `660` primary detector evaluation combinations (`30` runs × `2` views × `11` detectors) without adding training runs or changing preprocessing (`v1.3`, schema `1.3.0`) or training recipes. Added separate secondary frozen-feature OvR evaluator, comprehensive semantic representation analysis (`Hit`/`Precision`/`kNN` vote, extended geometry/silhouette, effective rank/diversity, adjacent-unknown separability, PCA/UMAP with explicit unavailable guard), 11-probe OSR/per-class stability & area-adjusted attribution diagnostics, and 6-comparison scalar paired summary (`E3 vs E4` priority). |
 | 2.8 / 2026-12-29 | Recorded the researcher's nine accepted batch, accumulation and LR settings for Q8. Preprocessing remains v1.3, schema 1.3.0. |
 | 2.7 / 2026-12-29 | Adopted the Q8 early-stopping-only policy for 11 stages, the three loss thresholds, continuation schedules and duration-based queue ordering. Preprocessing remains v1.3, schema 1.3.0. |
 | 2.3 / 2026-12-23 | Recorded researcher-approved class partition methodology and source-role policy (RD-016). Preprocessing remains v1.3, schema 1.3.0. |

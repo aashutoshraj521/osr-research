@@ -47,7 +47,7 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 
 **Six comparisons (within each architecture)**: (1) `E1 vs E2`, (2) `E2 vs E3`, (3) `E3 vs E4`, (4) `E4 vs E5`, (5) `E1 vs E4`, (6) `E1 vs E5`.
 
-**Ten controlled variables**: (1) source-image cohorts, (2) known/unknown class partitions, (3) object geometry across `E3`–`E5` (and aspect-preserving `E2`), (4) multi-instance `source_image_id` grouping, (5) training sample exposure, (6) architecture and initialization, (7) input resolution policy, (8) optimizer and stopping policy, (9) OSR scoring methodology (`S01`–`S08`), and (10) common label-independent evaluation conditions.
+**Ten controlled variables**: (1) source-image cohorts, (2) known/unknown class partitions, (3) object geometry across `E3`–`E5` (and aspect-preserving `E2`), (4) multi-instance `source_image_id` grouping, (5) training sample exposure, (6) architecture and initialization, (7) input resolution policy, (8) optimizer and stopping policy, (9) OSR scoring methodology (`S01`–`S11`), and (10) common label-independent evaluation conditions.
 
 ---
 
@@ -61,9 +61,10 @@ The researcher authorized the corrected DINOv3 comparison on 2026-12-29 within t
 
 ## 5. Evaluation, Leakage Separation & Controlled Diagnostics
 
-- Primary evaluation uses common label-independent views (`original` and `foreground`) via [`scripts/evaluate_study.py`](../scripts/evaluate_study.py) — **`6 × 5 × 2 = 60` primary model-by-view combinations** (`10` per architecture; `SIGLIP2-PRETRAINED` listed separately and excluded from the `60`) — reusing the **single final trained checkpoint** per experiment and `180` reusable feature exports (`6` slices per checkpoint) across all `8` OSR detectors (`mls`, `energy`, `gaussian`, `mahalanobis`, `gmm`, `costarr`, `euclidean`, `cosine`) plus architecture-specific MSP / SigLIP 2 VLM scores (`max cosine`, `max sigmoid`, `MCM`).
+- Primary evaluation uses common label-independent views (`original` and `foreground`) via [`scripts/evaluate_study.py`](../scripts/evaluate_study.py) — **`6 × 5 × 2 = 60` primary model-by-view combinations** (`10` per architecture; `SIGLIP2-PRETRAINED` listed separately and excluded from the `60`) — reusing the **single final trained checkpoint** per experiment and `180` reusable feature exports (`6` slices per checkpoint) across all **`11` primary OSR detectors** (`S01`–`S11`: `mls`, `energy`, `gaussian`, `mahalanobis`, `gmm`, `costarr`, `euclidean`, `cosine`, `msp`, `openmax`, `knn` → **`660` primary detector evaluation combinations**), plus architecture-specific SigLIP 2 VLM scores (`max cosine`, `max sigmoid`, `MCM`).
+- Secondary diagnostic evaluation (never counted in the `30` training runs or `660` primary combinations): independent frozen-feature One-vs-Rest (`OvR`) logistic head ([`src/osr/ovr.py`](../src/osr/ovr.py), distinct from SigLIP 2 native sigmoid), comprehensive semantic representation analysis ([`src/standard_vit/representation.py`](../src/standard_vit/representation.py)), and 6-comparison scalar paired reporting prioritizing geometry-matched `E3 vs E4` ([`src/osr/summary.py`](../src/osr/summary.py)).
 - Detectors fit exclusively on `known_train`; thresholds calibrate exclusively on `known_validation` (`95%` empirical acceptance); `unknown_test` is never used for tuning, calibration, or selection.
-- Mandatory diagnostics: `EVAL_ORIGINAL`, `EVAL_BLACK_BG`, `EVAL_INDEPENDENT_NOISE`, `EVAL_UNSEEN_NOISE`, `EVAL_BACKGROUND_ONLY` (diagnostic-only), `EVAL_SWAPPED_NOISE` (diagnostic-only), `EVAL_OCCLUDED` (diagnostic-only), `EVAL_PADDING_SILHOUETTE` (diagnostic-only), and gated `DIAGNOSTIC_ORACLE_KNOWN_NOISE` (`allow_oracle=True`, `primary_metric=False`).
+- Mandatory diagnostics (11 canonical probes): `EVAL_ORIGINAL`, `foreground` (`EVAL_BLACK_BG`), `natural_crop`, `EVAL_BACKGROUND_ONLY`, `EVAL_INDEPENDENT_NOISE`, `EVAL_UNSEEN_NOISE`, `swapped` (natural donor), `EVAL_SWAPPED_NOISE`, `EVAL_OCCLUDED`, `EVAL_PADDING_SILHOUETTE`, `EVAL_PADDING_ONLY`, plus gated `DIAGNOSTIC_ORACLE_KNOWN_NOISE` (`allow_oracle=True`, `primary_metric=False`).
 
 ## Approved class partition policy
 
