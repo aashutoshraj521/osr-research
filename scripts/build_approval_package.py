@@ -402,6 +402,10 @@ def _summarize_comparison(comparison, throughputs):
         scores = {view: {str(m): stage["runs"][f"{view}:lr_{m}x"]["history"][-1]["val_knn_bal_acc"]
                          for m in stage["spec"]["lr_mults"]} for view in DINO_VIEWS}
         reasons = []
+        ranking = stage["summary"]["lr_selection_knn_scores"]
+        tied = [m for m, score in ranking.items() if score == max(ranking.values())]
+        if len(tied) > 1:
+            reasons.append("Paired k-NN tie at " + ", ".join(tied) + ".")
         if warnings:
             reasons.append("Representation collapse warnings require researcher review.")
         if any(s["16"] < s["4"] for s in batch_scores.values()):
@@ -416,6 +420,14 @@ def _summarize_comparison(comparison, throughputs):
         wt["avg5c_ips"] = 5 / (1 / ips["original"] + 1 / ips["foreground"] + 1 / wt["E2_ips"] + 2 / wt["E3E5_ips"])
         recommendations[key] = {
             "batch_knn": batch_scores, "lr_knn": scores, "collapse_warnings": warnings,
+            "paired_knn_leaders": tied,
+            "validation_intervals": len(rows),
+            "warning_intervals": sum(row["collapse_ref"]["collapse_warning"] or row["collapse_val"]["collapse_warning"]
+                                     for row in rows),
+            "optimizer_updates": sum(row["optimizer_updates"] for row in rows),
+            "clipped_updates": sum(row["clipped_updates"] for row in rows),
+            "max_gradient_norm": max(row["grad_norm_max"] for row in rows),
+            "peak_reserved_fraction": max(row["peak_reserved_bytes"] for row in rows) / comparison["gpu_total_bytes"],
             "recommendation": None if reasons else {"physical_batch_size": 16, "accumulation": 2, "lr_multiplier": selected},
             "review_reasons": reasons, "square_screen_ips": ips,
             "peak_allocated_bytes": max(r["peak_allocated_bytes"] for r in rows),
@@ -427,6 +439,12 @@ def _summarize_comparison(comparison, throughputs):
     shared = choices[0] if choices[0] == choices[1] else None
     comparison.update(findings=recommendations, shared_recommendation=shared,
                       lr_choice="pending_researcher_review", koleo_batch_choice="pending_researcher_review")
+    if len(recommendations["dinov3:ssl"]["paired_knn_leaders"]) > 1:
+        comparison["gram_parent_selection"] = {
+            "rule": "First maximum paired final SSL k-NN score in screen order",
+            "multiplier": comparison["stages"]["dinov3:ssl"]["summary"]["selected_lr_multiplier"],
+            "scope": "Gram pilot only",
+        }
     return shared
 
 
@@ -827,6 +845,10 @@ def main(argv: list[str] | None = None) -> int:
         "known_train_count": KNOWN_TRAIN_COUNT,
         "dinov3_lr_choice": "pending_researcher_review",
         "dinov3_recommendation": recommendation,
+        "dinov3_draft_settings": {"physical_batch_size": d_cfg["runtime"]["micro_batch_size"],
+                                  "accumulation": d_cfg["runtime"]["accumulation"],
+                                  "base_lr": d_base_lr, "effective_peak_lr": d_ssl_ref_lr,
+                                  "status": "pending_researcher_review"},
         "researcher_accepted_configurations": {key: {
             "physical_batch_size": RECOMMENDED_BATCH[key][0],
             "accumulation_schedule": stage_table[key]["accumulation_schedule"],

@@ -73,7 +73,7 @@ All 30 primary runs share the researcher-approved RD-016 700/100/200 class polic
 ## Execution decisions through 2026-12-29
 
 - **Common validation checkpoint selection (`RD-023`, Option B)**: Shared `selection_condition = "foreground"` across all 6 architectures and `E1`–`E5` (no `E5` class noise, no `unknown_test`); final evaluation retains both `original` and `foreground` views.
-- **Sequential single-GPU training queue (not launched)**: `1. SigLIP 2 → 2. ResNet-50 → 3. ViT → 4. Hiera → 5. ConvNeXt V2 → 6. DINOv3` (`E1`–`E5` each, `30` runs, seed `42`, `1` initial repeat, matched seeds within each architecture, automatic resume & best restoration, 8-detector OSR eval).
+- **Sequential single-GPU training queue**. The order is SigLIP 2 → ResNet-50 → ViT → Hiera → ConvNeXt V2 → DINOv3. Each architecture runs E1–E5 at seed 42 for one initial repeat, with matched seeds, automatic resume and best-checkpoint restoration. The queue references the 11 detectors in the current registry.
 - **Initialization confirmed**: Both Hiera-Base and DINOv3 ViT-B/16 train from scratch; SigLIP 2 retains pinned pretrained weights + frozen text cache.
 - **LR calibration (`RD-014`)**: The three-rate pilot matrix uses known training and foreground known validation.
 - **Dimension bucketing & noise atlas**: Measurement-based bucket selection fit strictly on finalized `known_train`, frozen prior to `E5` noise atlas generation and verification.

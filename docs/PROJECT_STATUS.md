@@ -1,5 +1,21 @@
 # Project status
 
+## Corrected DINOv3 pilot evidence and Q8 package (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Phase** Final pre-training readiness.
+- **Approved work** Corrected SSL and Gram pilots, accepted settings, package preparation and no-training preflight.
+- **Implementation** Completed 20 paired arms, verified all 1,822 updates and both SSL parents, and built six recipes, six resource reports, 55 templates and the ordered 30-run queue. The [decision record](RESEARCH_DECISIONS.md#rd-024--corrected-dinov3-results-2026-12-29) contains the results and limitations.
+- **Files** scripts/run_bounded_pilots.py, scripts/build_approval_package.py, scripts/train_queue.py and the bug, decision, status and change records. External pilot evidence and package files are outside Git.
+- **Commands** Project venv `python -B -u scripts/run_bounded_pilots.py --dino-comparison --authorize-pilots --max-gpu-hours 24`, `scripts/build_approval_package.py`, `scripts/run_study.py --validate` and the focused suite in the final verification entry.
+- **Measurements** SSL consumed 3,155.988 seconds and Gram 1,893.221. Total 5,049.209 seconds (1.4026 h), cumulative 32,986.439 seconds (9.1629 h) of 24 hours. The queue estimate is 3,885.51 hours under horizon plus patience.
+- **Verification** Pilot exit 0, builder exit 0, registry validation exit 0, 24 tests passed in 2.302 s with exit 0. Corrected report SHA-256 `8d88fe94bd738f0544b1ab59901a1352f5dab2049e84c7a4bac0137732a755ea`.
+- **Limitations** The SSL rate screen tied at 0.5× and 2×. All three Gram rates tied. Ten SSL intervals triggered collapse warnings. The 0.5× SSL checkpoints supplied Gram parents by the first-maximum rule. The draft retains the reference base rate.
+- **Next action** Run the genuine no-training preflight against the clean checkpoint with the verified receipt.
+- **Review** DINOv3 rate and batch, calibration, resource and stage approvals, Q8 and launch.
+- **Evidence** C:/OSR-Training/pilots/q8-dinov3-corrected-v1/pilot_summary.json, C:/OSR-Training/study/approval_package/APPROVAL_PACKAGE.json.
+- **Git** Runner 89151cb and builder f41c408. The current pilot evidence checkpoint is identifiable via `git log -1 --format=%H -- scripts/run_bounded_pilots.py`.
+
 ## BUG-051 resolution & full common evaluation lifecycle integration (2026-12-29)
 
 - **Last updated** 2026-12-29 IST.

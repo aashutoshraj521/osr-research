@@ -1379,11 +1379,12 @@ def _run_dinov3_stage(
                     diverged = True
                     break
                 (loss / accum).backward()
-                dino_s += float(out.get("dino", 0.0))
-                ibot_s += float(out.get("ibot", 0.0))
-                koleo_s += float(out.get("koleo", 0.0))
-                gram_s += float(out.get("gram", 0.0))
-                tot_s += float(loss.detach().item())
+                scalars = {name: float(value.detach()) for name, value in out.items()}
+                dino_s += scalars.get("dino", 0.0)
+                ibot_s += scalars.get("ibot", 0.0)
+                koleo_s += scalars.get("koleo", 0.0)
+                gram_s += scalars.get("gram", 0.0)
+                tot_s += scalars["total"]
                 n_micro += 1
                 seen += bs_g
                 buf += 1

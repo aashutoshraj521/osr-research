@@ -138,7 +138,8 @@ def _check_order(spec):
     expected = build_queue(architecture_order=order)
     ids = [row["experiment_id"] for row in spec["runs"]]
     if (ids != expected["ordered_experiment_ids"] or spec["ordered_experiment_ids"] != ids
-            or spec["order_sha256"] != json_digest(ids)):
+            or spec["order_sha256"] != json_digest(ids)
+            or spec["osr_evaluation_detectors"] != expected["osr_evaluation_detectors"]):
         raise ValueError("Queue order or digest mismatch")
     for actual, canonical in zip(spec["runs"], expected["runs"], strict=True):
         for k in ("queue_position", "architecture", "condition", "repeat", "master_seed", "stages"):
@@ -268,6 +269,10 @@ def _verify_q8(budget, verified, data_path, recipes_map_path, approval_map_path)
         elif (row["pilot_evidence"]["stage_report_json_sha256"] != json_digest(comparison["stages"][key])
               or row["pilot_evidence"]["findings"] != comparison["findings"][key]):
             raise ValueError(f"Corrected evidence mismatch for {key}")
+        elif budget["dinov3_draft_settings"] != {
+                "physical_batch_size": batch, "accumulation": accum, "effective_peak_lr": rate,
+                "base_lr": recipes[arch]["optimizer"]["lr"], "status": row["configuration_status"]}:
+            raise ValueError(f"DINOv3 recipe differs from the recorded settings for {key}")
         policy = stage_policy(key)
         updates = budget["known_train_count"] // row["effective_batch_size"]
         runtime = planning_monitor(key, recipes[arch], updates)

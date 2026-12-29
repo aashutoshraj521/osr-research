@@ -381,6 +381,38 @@ The former queue followed a fixed architecture list. The revised order uses esti
 
 (See entry below.)
 
+**Under investigation.** The two physical batches change the KoLeo neighborhood even when accumulation holds effective batch at 32. A throughput advantage alone cannot establish representation quality. The corrected protocol uses matched sample order, augmentation seeds, iBOT masks and initialization. The SSL screen uses two 87-update intervals and Gram uses one 43-update interval. The highest paired final SSL score at 16×2 identifies the parent multiplier for the comparison. E1 and E4 supply separate parent checkpoints with verified digests. This selection serves only the bounded Gram comparison. The researcher retains authority over the production LR, physical batch and launch.
+
+### RD-024 · Corrected DINOv3 results (2026-12-29)
+
+**Under investigation.** The 20 FP32 arms ran on the RTX 4000 Ada under the original authorization. Each SSL interval used 2,784 training images and each Gram interval used 1,376 after dropping incomplete groups. Both stages used the same 2,800 foreground known-validation samples from 700 classes. The known-training k-NN references contained four samples per class for SSL and two for Gram. Scores across stages therefore use different reference sets. The 20-neighbor evaluator used temperature 0.07. The historical double-scaled runs remain excluded from this comparison.
+
+| Stage | Physical × accumulation | E1 balanced k-NN | E4 balanced k-NN | E1 / E4 images per second | E1 / E4 KoLeo | E1 / E4 total loss |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| SSL | 4 × 8 | 0.7857% | 0.8214% | 14.46 / 14.74 | 3.4160 / 3.4048 | 12.8220 / 12.8216 |
+| SSL | 16 × 2 | 0.8929% | 0.7857% | 20.98 / 21.08 | 4.0901 / 4.0983 | 12.8861 / 12.8881 |
+| Gram | 4 × 8 | 0.7500% | 0.7857% | 8.92 / 9.20 | −0.5561 / −0.5653 | 12.6945 / 12.6505 |
+| Gram | 16 × 2 | 0.7500% | 0.8214% | 10.53 / 10.66 | −0.1338 / −0.1303 | 12.7327 / 12.6892 |
+
+The table compares one interval at the reference rate. All four SSL arms triggered the feature-spread warning. Gram had no warning. Larger physical batches change the set of neighbors in KoLeo. The 16×2 arms ran 43–45% faster in SSL and 16–18% faster in Gram. SSL favored different batches by view. Gram tied in E1 and favored 16×2 by one correct prediction in E4.
+
+| Stage | Multiplier | Effective peak LR | E1 balanced k-NN | E4 balanced k-NN | Paired mean | Endpoint warning |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| SSL | 0.5× | 0.00008838835 | 0.8571% | 0.8929% | 0.8750% | Both views |
+| SSL | 1× | 0.00017677670 | 0.8214% | 0.7143% | 0.7679% | Neither |
+| SSL | 2× | 0.00035355339 | 0.9286% | 0.8214% | 0.8750% | Neither |
+| Gram | 0.5× | 0.00008838835 | 0.7857% | 0.7857% | 0.7857% | Neither |
+| Gram | 1× | 0.00017677670 | 0.7500% | 0.8214% | 0.7857% | Neither |
+| Gram | 2× | 0.00035355339 | 0.7500% | 0.8214% | 0.7857% | Neither |
+
+The 16×2 screen ran 174 SSL and 43 Gram updates per rate and view. The unscaled rates were 0.0005, 0.001 and 0.002. The schedule and all 30 optimizer groups matched the expected rates for 1,822 updates. The first tied SSL multiplier, 0.5×, supplied separate E1 and E4 parents for Gram. Both SHA-256s verified. This choice limits the Gram evidence to that SSL initialization.
+
+SSL produced warnings in 10 of 16 intervals. The 2× endpoint had mean unit-feature standard deviations of 0.002105 and 0.002280, above the 0.001 warning threshold in both views. The 0.5× endpoints were 0.000807 and 0.000707. The 2× SSL arms needed 37 gradient clips each, compared with 66 and 68 at 0.5×. Across all arms, 488 of 1,392 SSL updates and 17 of 430 Gram updates exceeded the clipping threshold of 3.0. Maximum pre-clip norms reached 392.01 and 10.44. All losses and gradients were finite. Peak reserved CUDA memory reached 3.00 GiB for SSL and 3.99 GiB for Gram.
+
+**Recommendation for review.** Retain 16×2 as the provisional batch for the shared recipe. Gram showed comparable accuracy, no warnings and better throughput. SSL still needs a quality decision. Among the SSL rates, 2× has the strongest combination of paired accuracy, endpoint feature spread and clipping frequency. Gram gives no clear rate preference. The existing optimizer shares a base LR across stages. Keep 0.001 as the reference in the draft and seek researcher review before adopting any shared choice. These short screens establish neither convergence nor downstream OSR performance.
+
+The corrected screens consumed 3,155.988 seconds for SSL and 1,893.221 for Gram. The total across both ledgers is 32,986.439 seconds. The comparison is in `C:/OSR-Training/study/approval_package/dinov3_comparison_report.json`. The [builder](../scripts/build_approval_package.py) uses the measured E1/E4 screen throughput for the two DINOv3 stages and the existing NVMe calibration for E2, E3 and E5. Under horizon plus patience, DINOv3 rises from 2,053.27 to 2,122.10 hours. The 30-run estimate becomes 3,885.51 hours. The halfway scenario gives 3,077.48 hours. The queue order stays the same. These are planning estimates.
+
 ## RD-025 · Comprehensive OSR detection and semantic feature representation evaluation (2026-12-29)
 
 - **Date / status** — `2026-12-29`; **Approved for pre-production implementation; real-data verification pending post-training**.
@@ -400,5 +432,3 @@ The former queue followed a fixed architecture list. The revised order uses esti
 - **Follow-up integration update (`2026-12-29`)**: Resolved `BUG-051` (`SiglipVisionModel.vision_model` rectangular forward + deterministic bicubic gradients), enabled configured `S11` kNN sensitivity calibration & evaluation separately per `k` on `known_validation` (fixed `k=20` reference), reused exact chunked top-k search in semantic retrieval, hardened `fit-ovr`/`evaluate-ovr` CLI with full cohort/receipt/archive/approval checks, wired `--overlay-dir` and `--osr-calibration` across all six runners, and connected secondary OvR, multi-shard semantic analysis, attribution diagnostics, and 6-comparison paired reports (`E3_vs_E4` priority) into `scripts/evaluate_study.py::execute_lifecycle()` (`38/38` CPU tests PASS, incl. 58-step mocked lifecycle & reuse). Post-pilot `umap-learn` pin/install and `sequential_30run_queue.json`/approval-package regeneration wait for active DINOv3 pilot exit.
 
 **Approved.** The researcher accepted the [nine stage configurations](IMPLEMENTATION_RECORD.md#researcher-approved-q8-configurations-2026-12-29) and authorized the corrected DINOv3 pilots within the original 24 GPU-hour allowance. The pilot ledger records 27,937.230 seconds across 112 segments before the comparison. The remaining allowance is 58,462.770 seconds. The [bounded runner](../scripts/run_bounded_pilots.py) records the new arms separately and binds the historical ledger by SHA-256.
-
-**Under investigation.** The two physical batches change the KoLeo neighborhood even when accumulation holds effective batch at 32. A throughput advantage alone cannot establish representation quality. The corrected protocol uses matched sample order, augmentation seeds, iBOT masks and initialization. The SSL screen uses two 87-update intervals and Gram uses one 43-update interval. The highest paired final SSL score at 16×2 identifies the parent multiplier for the comparison. E1 and E4 supply separate parent checkpoints with verified digests. This selection serves only the bounded Gram comparison. The researcher retains authority over the production LR, physical batch and launch.
