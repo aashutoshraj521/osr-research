@@ -151,7 +151,7 @@ class LaunchIntegrationTests(unittest.TestCase):
         tq = _load_train_queue()
         with tempfile.TemporaryDirectory() as td:
             ba = Path(td) / "budget.json"
-            write_json(ba, {"approved": True, "q8_production_budget_finalized": True})
+            write_json(ba, {"approved": True, "q8_production_budget_finalized": True, "launch_authorized": True})
             with self.assertRaisesRegex(PermissionError, "missing required artifact"):
                 tq.main(["--launch", "--budget-approval", str(ba)])
 

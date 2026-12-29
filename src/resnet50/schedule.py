@@ -224,9 +224,23 @@ def reference_step_for_update(epoch_spec, ref_schedule, exposures_before_in_epoc
     return float(epoch_index * ref_u + frac * (ref_u - 1))
 
 
+def epoch_plan(adaptive_plan, index, *, extend=False):
+    """Continue the last batch phase without extending the stored schedule table."""
+    plans = adaptive_plan["epochs"]
+    if index < len(plans):
+        return plans[index]
+    if not extend:
+        raise ValueError("Epoch outside finite schedule")
+    last = plans[-1]
+    start = last["cumulative_updates_end"] + (index - len(plans)) * last["planned_updates"]
+    return {**last, "epoch": index + 1, "is_batch_size_transition": False,
+            "cumulative_updates_start": start, "cumulative_updates_end": start + last["planned_updates"]}
+
+
 def adaptive_lr_values(epoch_spec, ref_schedule, exposures_before_in_epoch, multiplier_fn):
     """Return (ref_step, reference_cos_lr, actual_adaptive_lr) without double scaling."""
     ref_step = reference_step_for_update(epoch_spec, ref_schedule, exposures_before_in_epoch)
+    ref_step = min(ref_step, ref_schedule["steps"] - 1)
     ref_lr = ref_schedule["lr"] * multiplier_fn(ref_step, ref_schedule)
     scale_factor = epoch_spec["effective_batch_size"] / ref_schedule["reference_batch_size"]
     actual_lr = ref_lr * scale_factor
@@ -269,8 +283,9 @@ def advance_scheduler_state(state, epoch_spec, adaptive_plan, ref_schedule, mult
     """Return updated schedule state after a successful optimizer update or epoch completion."""
     completed_epochs = epoch_spec["epoch"] if epoch_completed else epoch_spec["epoch"] - 1
     next_epoch_idx = epoch_spec["epoch"] if epoch_completed else None
-    if next_epoch_idx is not None and next_epoch_idx < len(adaptive_plan["epochs"]):
-        nxt = adaptive_plan["epochs"][next_epoch_idx]
+    extend = ref_schedule.get("extend", False)
+    if next_epoch_idx is not None and (extend or next_epoch_idx < len(adaptive_plan["epochs"])):
+        nxt = epoch_plan(adaptive_plan, next_epoch_idx, extend=extend)
         next_step, next_ref_lr, next_actual_lr = adaptive_lr_values(nxt, ref_schedule, 0, multiplier_fn)
         next_fields = {
             "next_epoch": nxt["epoch"],

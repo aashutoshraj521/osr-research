@@ -130,14 +130,14 @@ class Q8ReadinessTests(unittest.TestCase):
         self.assertEqual(len(ALL_STAGE_KEYS), 11)
         expected = {
             "resnet50:train": ("max", "validation_balanced_accuracy", 15, 0.001),
-            "vit:supcon_stage1": ("min", "validation_loss", 15, 0.0),
+            "vit:supcon_stage1": ("min", "validation_loss", 15, 0.00743),
             "vit:linear_probe": ("max", "validation_balanced_accuracy", 15, 0.001),
-            "hiera:mae_pretrain": ("min", "validation_loss", 20, 0.0),
+            "hiera:mae_pretrain": ("min", "validation_loss", 20, 0.00152),
             "hiera:finetune": ("max", "validation_balanced_accuracy", 15, 0.001),
             "dinov3:ssl": ("max", "validation_knn_balanced_accuracy", 15, 0.001),
             "dinov3:gram": ("max", "validation_knn_balanced_accuracy", 15, 0.001),
             "dinov3:linear_probe": ("max", "validation_balanced_accuracy", 15, 0.001),
-            "convnextv2:fcmae_pretrain": ("min", "validation_loss", 20, 0.0),
+            "convnextv2:fcmae_pretrain": ("min", "validation_loss", 20, 0.00158),
             "convnextv2:finetune": ("max", "validation_balanced_accuracy", 15, 0.001),
             "siglip2:finetune": ("max", "validation_balanced_accuracy", 15, 0.001),
         }
@@ -363,7 +363,7 @@ class Q8ReadinessTests(unittest.TestCase):
         spec.loader.exec_module(tq)
         q = tq.build_queue(repeat=1)
         self.assertEqual(q["total_primary_runs"], 30)
-        self.assertEqual(q["approved_architecture_order"], ["resnet50", "vit", "hiera", "convnextv2", "siglip2", "dinov3"])
+        self.assertEqual(q["approved_architecture_order"], ["siglip2", "resnet50", "vit", "hiera", "convnextv2", "dinov3"])
         self.assertEqual(q["selection_condition"], "foreground")
         with self.assertRaises(PermissionError):
             tq.main(["--launch"])
@@ -387,8 +387,8 @@ class Q8ReadinessTests(unittest.TestCase):
 
             r1 = tq.execute_queue(q, state_path=state_path, run_dir=run_dir, command_builder=_cmd_builder, runner=_fake_runner_fail_on_3)
             self.assertEqual(r1["status"], "failed")
-            self.assertEqual(r1["executed"], ["RESNET-E1", "RESNET-E2"])
-            self.assertEqual(r1["failed_experiment"], "RESNET-E3")
+            self.assertEqual(r1["executed"], ["SIGLIP2-E1", "SIGLIP2-E2"])
+            self.assertEqual(r1["failed_experiment"], "SIGLIP2-E3")
 
             calls2 = []
             def _fake_runner_succeed_rest(cmd):
@@ -400,9 +400,9 @@ class Q8ReadinessTests(unittest.TestCase):
 
             r2 = tq.execute_queue(q, state_path=state_path, run_dir=run_dir, command_builder=_cmd_builder, runner=_fake_runner_succeed_rest)
             self.assertEqual(r2["status"], "complete")
-            self.assertEqual(r2["skipped"], ["RESNET-E1", "RESNET-E2"])
+            self.assertEqual(r2["skipped"], ["SIGLIP2-E1", "SIGLIP2-E2"])
             self.assertEqual(len(calls2), 28)
-            self.assertEqual(calls2[0], "RESNET-E3")
+            self.assertEqual(calls2[0], "SIGLIP2-E3")
             self.assertEqual(calls2[-1], "DINOV3-E5")
 
 

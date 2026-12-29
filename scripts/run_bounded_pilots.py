@@ -46,9 +46,8 @@ from torchvision.transforms import InterpolationMode, v2
 _SCRIPT_ROOT = Path(__file__).resolve().parents[1]
 ROOT = _SCRIPT_ROOT if (_SCRIPT_ROOT / "configs" / "experiment_registry.json").is_file() else Path.cwd()
 SRC = ROOT / "src"
-for _p in (str(_SCRIPT_ROOT), str(SRC)):
-    if _p in sys.path:
-        sys.path.remove(_p)
+if str(SRC) in sys.path:
+    sys.path.remove(str(SRC))
 sys.path.insert(0, str(SRC))
 
 from convnextv2.config import load_config as load_convnextv2_config
@@ -59,6 +58,8 @@ from dinov3.config import load_config as load_dinov3_config
 from dinov3.data import MultiCrop, make_masks
 from dinov3.knn import DINOv3KNNEvaluator, compute_collapse_diagnostics
 from dinov3.trainer import (
+    apply_schedule,
+    reference_lr_scaling_info,
     build_optimizer as build_dinov3_optimizer,
     make_model as make_dinov3_model,
     optimizer_step as dinov3_optimizer_step,
@@ -1133,6 +1134,56 @@ def _run_convnextv2_fcmae_stage(spec: dict[str, Any], train_rows: list[Sample], 
     return results
 
 
+def dino_pilot_config(config, base_lr, physical_batch, accumulation):
+    """The optimizer accepts a reference LR. Only the shared schedule scales it."""
+    if physical_batch * accumulation != 32 or physical_batch < 2:
+        raise ValueError("DINOv3 pilot needs effective batch 32 and KoLeo batch >= 2")
+    result = copy.deepcopy(config)
+    result["runtime"].update(micro_batch_size=physical_batch, accumulation=accumulation)
+    result["optimizer"]["lr"] = base_lr
+    return result
+
+
+def dino_pilot_rates(optimizer, scheduled, step, freeze_steps):
+    apply_schedule(optimizer, scheduled, step, freeze_steps)
+    return {"update": step, "scheduled_lr": scheduled["lr"],
+            "optimizer_group_lrs": [pg["lr"] for pg in optimizer.param_groups]}
+
+
+def dino_comparison_plan(sample_counts, *, validation_count, seed_value=42):
+    config = load_dinov3_config(ROOT / "configs" / "dinov3.json")
+    stages = {}
+    for key in ("dinov3:ssl", "dinov3:gram"):
+        spec = DEFAULT_PILOT_SPECS[key]
+        n = sample_counts[key]
+        updates = n // 32
+        if updates < 1:
+            raise ValueError("DINOv3 comparison needs complete accumulation groups")
+        arms = []
+        for physical, accumulation in ((16, 2), (4, 8)):
+            candidate = dino_pilot_config(config, config["optimizer"]["lr"], physical, accumulation)
+            lr_info = reference_lr_scaling_info(candidate)
+            arms.append({"physical_batch_size": physical, "accumulation": accumulation,
+                         "optimizer_updates": updates, "effective_batch_size": 32,
+                         "base_lr": lr_info["configured_lr"], "effective_peak_lr": lr_info["actual_scaled_lr"],
+                         "warmup_steps": min(candidate["optimizer"]["warmup_steps"], updates - 1)})
+        stages[key] = {
+            "train_samples": n, "dropped_tail": n % 32, "views": ["original", "foreground"],
+            "arms": arms, "reference_per_class": min(4, spec["train_per_class"]),
+            "validation_samples": validation_count, "validation_interval_updates": updates,
+            "initialization": ("shared scratch initialization" if key == "dinov3:ssl" else
+                               "same corrected SSL parent digest for both arms within each view"),
+        }
+    return {"dry_run": True, "approved": False, "pilot_authorized": False, "launch_authorized": False,
+            "master_seed": seed_value, "validation_condition": "foreground", "partition": "known_validation",
+            "validation": {k: config["validation"][k] for k in ("knn_k", "knn_temperature", "batch_size")},
+            "pairing": "same source-grouped subset, sample order and crop seeds within each view",
+            "metrics": ["validation_knn_balanced_accuracy", "collapse_diagnostics", "koleo_loss",
+                        "images_per_second", "scheduled_lr", "optimizer_group_lrs"],
+            "lr_choice": "pending_researcher_review", "koleo_batch_choice": "pending_researcher_review",
+            "stages": stages}
+
+
 def _run_dinov3_stage(
     stage_key: str,
     spec: dict[str, Any],
@@ -1180,15 +1231,17 @@ def _run_dinov3_stage(
     grid_g = cfg["crops"]["global_size"] // DINOV3_PATCH_SIZE
 
     def _run_one(label: str, cond: str, phys_b: int, accum: int, lr: float, eq_epochs: int) -> dict[str, Any]:
-        initialize_rng(f"pilot:{stage_key}:{label}", device)
+        initialize_rng(f"pilot:{stage_key}:{cond}", device)
         model = make_dinov3_model(cfg, gram=gram).to(device)
         model.load_state_dict(torch.load(init_path, map_location="cpu", weights_only=True), strict=True)
-        cfg_local = copy.deepcopy(cfg)
-        cfg_local["optimizer"]["lr"] = lr
+        cfg_local = dino_pilot_config(cfg, lr, phys_b, accum)
+        lr_info = reference_lr_scaling_info(cfg_local)
         opt = build_dinov3_optimizer(model, cfg_local)
-        scaler = torch.amp.GradScaler("cuda", enabled=False)
         ds = PilotDinoSSLDataset(train_rows, condition=cond, crops_cfg=cfg["crops"], anchor_size=anchor_size, run_tag=f"pilot:{stage_key}")
-        total_steps = eq_epochs * max(1, len(ds) // (phys_b * accum))
+        updates_per_epoch = len(ds) // (phys_b * accum)
+        if not updates_per_epoch:
+            raise ValueError("DINOv3 pilot needs at least one full update")
+        total_steps = eq_epochs * updates_per_epoch
         t_start = time.perf_counter()
         torch.cuda.reset_peak_memory_stats()
         hist = []
@@ -1196,7 +1249,10 @@ def _run_dinov3_stage(
         gstep = 0
         for ep in range(1, eq_epochs + 1):
             ds.shared_epoch.set(ep)
-            dl = DataLoader(ds, batch_size=phys_b, shuffle=True, drop_last=True, **_dl_kwargs(4, 2))
+            generator = torch.Generator().manual_seed(seed("pilot_dinov3_order", run=stage_key, epoch=ep))
+            order = torch.randperm(len(ds), generator=generator)[:updates_per_epoch * phys_b * accum].tolist()
+            dl = DataLoader(ds, batch_size=phys_b, sampler=order, drop_last=True, **_dl_kwargs(4, 2))
+            lr_history = []
             model.train()
             t_ep = time.perf_counter()
             dino_s = ibot_s = koleo_s = gram_s = tot_s = 0.0
@@ -1226,10 +1282,8 @@ def _run_dinov3_stage(
                 n_micro += 1
                 seen += bs_g
                 buf += 1
-                if buf == accum or (bi + 1) == len(dl):
-                    for pg in opt.param_groups:
-                        pg["lr"] = sched["lr"] * pg["lr_multiplier"]
-                        pg["weight_decay"] = sched["weight_decay"] * pg["wd_multiplier"]
+                if buf == accum:
+                    rates = dino_pilot_rates(opt, sched, gstep, cfg_local["optimizer"]["freeze_last_steps"])
                     gn = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["optimizer"]["gradient_clip"]).item())
                     gnorms.append(gn)
                     if not math.isfinite(gn):
@@ -1238,17 +1292,22 @@ def _run_dinov3_stage(
                     opt.step()
                     opt.zero_grad(set_to_none=True)
                     model.update_teacher(sched["momentum"])
+                    lr_history.append(rates)
                     buf = 0
                     gstep += 1
             train_s = time.perf_counter() - t_ep
             if diverged:
                 break
             tv = time.perf_counter()
+            if buf or gstep != ep * updates_per_epoch:
+                raise ValueError("DINOv3 pilot update count differs from the matched plan")
             knn = knn_eval.evaluate(model.teacher["backbone"], dtype=None)
             val_s = time.perf_counter() - tv
             alloc, rss = _gpu_peak_and_rss()
             rec = {
                 "eq_epoch": ep,
+                "optimizer_updates": len(lr_history),
+                "lr_history": lr_history,
                 "physical_batch_size": phys_b,
                 "accumulation": accum,
                 "total_loss": round(tot_s / max(1, n_micro), 5),
@@ -1274,14 +1333,16 @@ def _run_dinov3_stage(
         ckpt_saved = None
         if not diverged and hist:
             ckpt_saved = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-        del model, opt, scaler
+        del model, opt
         _reset_gpu()
-        return {"label": label, "condition": cond, "physical_batch_size": phys_b, "accumulation": accum, "lr": lr, "diverged": diverged, "history": hist, "elapsed_seconds": round(elapsed, 3)}, ckpt_saved
+        return {"label": label, "condition": cond, "physical_batch_size": phys_b, "accumulation": accum,
+                "base_lr": lr, "lr": lr_info["actual_scaled_lr"], "effective_peak_lr": lr_info["actual_scaled_lr"],
+                "diverged": diverged, "history": hist, "elapsed_seconds": round(elapsed, 3)}, ckpt_saved
 
     # 1. Explicit KoLeo stability comparison: physical b=4 (a=8) vs b=16 (a=2) at matched B=32!
-    for phys_b, accum in ((4, 8), (16, 2)):
+    for phys_b, accum in ((16, 2), (4, 8)):
         for cond in ("original", "foreground"):
-            r, _ = _run_one(f"koleo_b{phys_b}_{cond}", cond, phys_b, accum, spec["ref_lr"], 1)
+            r, _ = _run_one(f"koleo_b{phys_b}_{cond}", cond, phys_b, accum, cfg["optimizer"]["lr"], 1)
             results["koleo_ab"][f"b{phys_b}_{cond}"] = r
 
     # 2. LR multiplier screening at b=16 (a=2, B=32) on matched E1+E4.
@@ -1289,7 +1350,7 @@ def _run_dinov3_stage(
     best_ckpt: Path | None = None
     for cond in ("original", "foreground"):
         for mult in spec["lr_mults"]:
-            r, state = _run_one(f"{cond}:lr_{mult}x", cond, spec["b"], spec["a"], spec["ref_lr"] * mult, spec["epochs"])
+            r, state = _run_one(f"{cond}:lr_{mult}x", cond, spec["b"], spec["a"], cfg["optimizer"]["lr"] * mult, spec["epochs"])
             results["runs"][f"{cond}:lr_{mult}x"] = r
             if cond == "foreground" and state is not None and r["history"] and r["history"][-1]["val_knn_bal_acc"] > best_knn:
                 best_knn = r["history"][-1]["val_knn_bal_acc"]
@@ -1312,6 +1373,8 @@ def _run_dinov3_stage(
     results["summary"] = {
         "selected_lr_multiplier": sel_mult,
         "selected_lr": spec["ref_lr"] * sel_mult,
+        "selected_base_lr": cfg["optimizer"]["lr"] * sel_mult,
+        "lr_scaling": "sqrt_wrt_1024_once",
         "lr_selection_knn_scores": {f"{k}x": round(v, 6) for k, v in scores.items()},
         "best_foreground_knn_bal_acc": round(best_knn, 6),
         "best_checkpoint": str(best_ckpt) if best_ckpt else None,
@@ -1329,14 +1392,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stages", nargs="+", default=list(ALL_STAGE_KEYS), choices=ALL_STAGE_KEYS)
     parser.add_argument("--siglip2-cache-dir", type=Path, default=ROOT / ".cache" / "batch-calibration" / "siglip2-text-cache")
     parser.add_argument("--dry-run-plan", action="store_true")
+    parser.add_argument("--dino-comparison", action="store_true", help="Plan the corrected SSL/Gram comparison only.")
     parser.add_argument("--authorize-pilots", action="store_true",
                         help="Confirm explicit researcher approval for the selected stages and GPU budget.")
     args = parser.parse_args(argv)
 
+    if args.dino_comparison:
+        if not args.dry_run_plan or args.authorize_pilots:
+            parser.error("--dino-comparison requires --dry-run-plan without pilot authorization")
+        args.stages = ["dinov3:ssl", "dinov3:gram"]
     if not args.dry_run_plan and not args.authorize_pilots:
         parser.error("Pilot execution requires researcher approval and --authorize-pilots")
     if not 0 < args.max_gpu_hours <= 24:
         parser.error("--max-gpu-hours must be positive and at most 24")
+
+    if args.dino_comparison:
+        from standard_vit.study import verified_study_metadata
+        receipt_path = args.data.parent / "../v1.3-c0/dataset-receipt.json"
+        metadata = verified_study_metadata(args.data, receipt_path)
+        classes = len(metadata.classes.classes)
+        counts = {k: classes * DEFAULT_PILOT_SPECS[k]["train_per_class"] for k in args.stages}
+        plan = dino_comparison_plan(counts, validation_count=classes * DEFAULT_PILOT_SPECS["dinov3:ssl"]["val_per_class"])
+        print(json.dumps(plan, indent=2))
+        return 0
 
     print(f"[pilot] Loading verified NVMe cohort from {args.data} ...", flush=True)
     cohort = load_cohort(args.data, paired_options=True)
@@ -1358,6 +1436,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"dry_run": True, "max_gpu_hours": args.max_gpu_hours, "stages": plan}, indent=2))
         return 0
 
+    if any(k in args.stages for k in ("dinov3:ssl", "dinov3:gram")) and (
+            args.output_dir / "pilot_summary.json").exists():
+        previous = read_json(args.output_dir / "pilot_summary.json")
+        if any(v.get("lr_scaling") != "sqrt_wrt_1024_once" for k, v in previous["stages"].items()
+               if k in ("dinov3:ssl", "dinov3:gram")):
+            raise ValueError("Use a fresh output directory for corrected DINOv3 pilots")
     out_dir = _guard_output_dir(args.output_dir)
     ledger = BudgetLedger(out_dir / "budget_ledger.json", max_hours=args.max_gpu_hours)
     device = torch.device("cuda:0")

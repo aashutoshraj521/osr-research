@@ -365,6 +365,9 @@ def _load_stage2_classifier(args, profile: dict, cohort: Cohort):
         raise ValueError("Stage 2 Hiera-MAE checkpoint registry is incomplete or mismatched")
     _s1_path, s1_sha, _s1_state = verify_stage1_artifact(stage1_dir, expected_s1_run, require_complete=True)
     progress = read_json(stage2_dir / "progress.json")
+    from experiments.q8 import completed
+    if not completed(s2_run["recipe"]["stage2"], progress, progress["epoch"], "epochs"):
+        raise ValueError("Incomplete stage 2 checkpoint")
     best_path = stage2_dir / "best.pt"
     best_sha = progress["best_sha256"]
     state = read_checkpoint(best_path, best_sha)

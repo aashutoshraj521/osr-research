@@ -408,7 +408,12 @@ class SupConEngineAndRecoveryTests(unittest.TestCase):
             root = Path(tmp)
             samples = _make_fake_samples(root, class_counts={0: 4, 1: 4})
             ds = SupConTwoViewDataset(samples, {"known_train"}, "original", cfg, run="vit_supcon:scratch:trial-0", size=(16, 16))
-            # Swap transform to tiny 16x16 images for fast CPU test.
+            from dataclasses import replace
+            validation_rows = _make_fake_samples(root / "validation", class_counts={0: 2, 1: 2})
+            validation_rows = [replace(row, partition="known_validation", source_id="val_" + row.source_id,
+                                       instance_id="val_" + row.instance_id) for row in validation_rows]
+            val_s1 = SupConTwoViewDataset(validation_rows, {"known_validation"}, "foreground", cfg,
+                                           run="vit_supcon:scratch:trial-0", size=(16, 16))
             run_s1 = {"paired_run": "vit_supcon:scratch:trial-0", "stage": "stage1_supcon", "recipe": cfg}
 
             torch.manual_seed(42)
@@ -418,11 +423,11 @@ class SupConEngineAndRecoveryTests(unittest.TestCase):
             model_int = ViTSupConEncoder(deepcopy(base_enc), deepcopy(base_proj))
             model_res = ViTSupConEncoder(deepcopy(base_enc), deepcopy(base_proj))
 
-            hist_full = fit_stage1(model_full, ds, cfg, device, run_s1, root / "s1_full")
+            hist_full = fit_stage1(model_full, ds, cfg, device, run_s1, root / "s1_full", validation_dataset=val_s1)
             guard = unittest.mock.Mock(side_effect=[None, InterruptedError("pause")])
             with self.assertRaises(InterruptedError):
-                fit_stage1(model_int, ds, cfg, device, run_s1, root / "s1_int", check_resources=guard)
-            hist_res = fit_stage1(model_res, ds, cfg, device, run_s1, root / "s1_int", resume=True)
+                fit_stage1(model_int, ds, cfg, device, run_s1, root / "s1_int", validation_dataset=val_s1, check_resources=guard)
+            hist_res = fit_stage1(model_res, ds, cfg, device, run_s1, root / "s1_int", validation_dataset=val_s1, resume=True)
 
             self.assertEqual([r["loss"] for r in hist_full], [r["loss"] for r in hist_res])
             self.assertEqual(hist_res[-1]["accumulation_expands_similarity_matrix"], False)

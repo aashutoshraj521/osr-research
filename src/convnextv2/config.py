@@ -43,6 +43,9 @@ def validate_fields(config, template, path="config"):
 
 def load_config(path):
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    from experiments.q8 import validation_view
+    original = config
+    config = validation_view(original, "convnextv2")
     template = json.loads(DEFAULT.read_text(encoding="utf-8"))
     validate_fields(config, template)
     if config["seed"] != 42 or config["model"] != "convnextv2_base":
@@ -99,10 +102,12 @@ def load_config(path):
         if stage["drop_path"] >= 1 or (stage["lr"] is not None and
                                      (stage["lr"] <= 0 or stage["min_lr"] > stage["lr"])):
             raise ValueError(f"Invalid {name} drop path or learning-rate range")
-    return config
+    return original
 
 
 def require_budget(config, stage):
+    from experiments.q8 import validation_view
+    config = validation_view(config, "convnextv2")
     for section, keys in (("runtime", ("micro_batch_size", "accumulation")),
                           (stage, ("steps", "lr", "warmup_steps"))):
         missing = [key for key in keys if config[section][key] is None]

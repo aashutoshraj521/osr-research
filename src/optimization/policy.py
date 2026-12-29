@@ -135,7 +135,7 @@ def warmup_cosine_lr_multiplier(
     if update_index < warmup_updates:
         return (update_index + 1) / warmup_updates
     if total_updates - warmup_updates == 1:
-        return 1.0
+        return 1.0 if update_index < total_updates else floor
     progress = min(1.0, max(0.0, (update_index - warmup_updates) / max(1, total_updates - warmup_updates - 1)))
     return floor + (1.0 - floor) * (1.0 + math.cos(math.pi * progress)) / 2.0
 

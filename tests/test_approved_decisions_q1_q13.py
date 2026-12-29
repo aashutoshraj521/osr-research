@@ -140,11 +140,11 @@ class ApprovedDecisionsTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         q = mod.build_queue(repeat=1)
         self.assertEqual(q["total_primary_runs"], 30)
-        self.assertEqual(q["approved_architecture_order"], ["resnet50", "vit", "hiera", "convnextv2", "siglip2", "dinov3"])
+        self.assertEqual(q["approved_architecture_order"], ["siglip2", "resnet50", "vit", "hiera", "convnextv2", "dinov3"])
         self.assertEqual(q["selection_condition"], "foreground")
         self.assertFalse(q["q8_production_budget_finalized"])
         self.assertFalse(q["launch_authorized"])
-        self.assertEqual([r["architecture"] for r in q["runs"][0:5]], ["resnet50"] * 5)
+        self.assertEqual([r["architecture"] for r in q["runs"][0:5]], ["siglip2"] * 5)
         self.assertEqual([r["architecture"] for r in q["runs"][25:30]], ["dinov3"] * 5)
         with self.assertRaises(PermissionError):
             mod.main(["--launch"])

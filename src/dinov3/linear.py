@@ -5,7 +5,9 @@ import time
 from pathlib import Path
 
 import torch
-from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
+from experiments.checkpointing import classification_validation, publish_checkpoint, recover_best, stage_monitor
+from experiments.q8 import at_limit, completed, early_only, epochs, horizon
+from optimization import warmup_cosine_lr_multiplier
 from torch.nn import functional as F
 
 from models import DinoLinearClassifier, build_dinov3
@@ -85,10 +87,16 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
     if not len(fit) or not len(validation):
         raise ValueError("Linear training requires nonempty known training and validation partitions")
     optimizer = torch.optim.AdamW(model.head.parameters(), lr=opts["lr"], weight_decay=0, foreach=False)
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=opts["epochs"])
+    if early_only(opts):
+        # The probe advances once per epoch. Preserve T_max's inclusive endpoint.
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer, lambda epoch: warmup_cosine_lr_multiplier(
+                epoch, horizon(opts, "epochs") + 1, warmup_updates=0, min_lr_ratio=opts["lr_floor_ratio"]))
+    else:
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=opts["epochs"])
     generator = torch.Generator()
     progress = {"epoch": 0, "best_epoch": 0, "best_top1": -1.0}
-    monitor = CheckpointManager(stage_key="dinov3:linear_probe")
+    monitor = stage_monitor("dinov3:linear_probe", opts)
     best = None
     best_sha = None
     global_step = 0
@@ -103,8 +111,9 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
         progress, best = state["progress"], state["best"]
         monitor.load_state(state["selection"])
         best_sha = state["best_sha256"]
+        recover_best(path.with_name(f"best-{progress['best_epoch']:06}.pt"), path.with_name("best.pt"), best_sha)
         global_step = state["global_step"]
-    for epoch in range(progress["epoch"], opts["epochs"]):
+    for epoch in epochs(opts, progress["epoch"]):
         if monitor.stopped:
             break
         model.train()
@@ -140,7 +149,7 @@ def fit_linear(samples, num_classes, directory, base, source_stage, device, *, r
         accuracy = metrics["validation_top1"]
         progress["epoch"] = epoch + 1
         previous_best_epoch = progress["best_epoch"]
-        if monitor.observe(epoch + 1, {**metrics, "train_loss": train_loss / len(fit)}, limit=epoch + 1 == opts["epochs"]):
+        if monitor.observe(epoch + 1, {**metrics, "train_loss": train_loss / len(fit)}, limit=at_limit(opts, epoch + 1, "epochs")):
             progress.update(best_top1=accuracy, best_epoch=epoch + 1)
             best = {key: value.detach().cpu().clone() for key, value in model.head.state_dict().items()}
             selected = path.with_name(f"best-{epoch + 1:06}.pt")
@@ -166,7 +175,7 @@ def load_probe(num_classes, directory, base, source_stage, device):
     model, identity = classifier_from_ssl(Path(directory), base, source_stage, num_classes)
     path = Path(directory) / "linear" / source_stage / "latest.pt"
     state = read_checkpoint(path, identity)
-    if not state.get("selection", {}).get("stopping_reason") and state["progress"]["epoch"] != base["recipe"]["linear"]["epochs"]:
+    if not completed(base["recipe"]["linear"], state, state["progress"]["epoch"], "epochs"):
         raise ValueError("Complete the linear probe before final test evaluation")
     selected = path.with_name(f"best-{state['progress']['best_epoch']:06}.pt")
     if digest(selected) != state["best_sha256"] or digest(path.with_name("best.pt")) != state["best_sha256"]:

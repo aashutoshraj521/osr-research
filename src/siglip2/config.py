@@ -25,6 +25,9 @@ REFERENCE = "SIGLIP2-PRETRAINED"
 def load_config(path):
     template = json.loads(DEFAULT.read_text(encoding="utf-8"))
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    from experiments.q8 import validation_view
+    original = config
+    config = validation_view(original, "siglip2")
     validate_fields(
         {k: v for k, v in config.items() if k not in OPTIONAL_SECTIONS},
         {k: v for k, v in template.items() if k not in OPTIONAL_SECTIONS},
@@ -49,4 +52,4 @@ def load_config(path):
         raise ValueError("Invalid AdamW or learning-rate schedule settings")
     if any(not 0 < temperature < math.inf for temperature in config["evaluation"].values()):
         raise ValueError("Scoring temperatures must be positive and finite")
-    return config
+    return original

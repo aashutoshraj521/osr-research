@@ -16,7 +16,8 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
-from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
+from experiments.q8 import at_limit, completed, epochs, horizon
+from experiments.checkpointing import recover_best, stage_monitor, classification_validation, publish_checkpoint
 from experiments.dataloader import resolve_prefetch_factor, worker_loader_kwargs
 from standard_vit.engine import optimizer_and_scheduler, precision, read_checkpoint, validation_top1
 from standard_vit.repro import atomic_write, capture_rng, digest, exclusive_writer, make_worker_init_fn, restore_rng, seed, write_json
@@ -113,14 +114,17 @@ def verify_stage1_artifact(stage1_dir: Path, expected_run: dict, *, require_comp
         raise FileNotFoundError(f"Missing Stage 1 progress record: {progress_path}")
     progress = json.loads(progress_path.read_text(encoding="utf-8"))
     history = progress.get("history", [])
-    expected_epochs = expected_run["recipe"]["stage1"]["epochs"]
+    stage = expected_run["recipe"]["stage1"]
+    expected_epochs = horizon(stage, "epochs")
     if not history or [row["epoch"] for row in history] != list(range(1, progress["epoch"] + 1)):
         raise ValueError("Stage 1 progress history is incomplete or malformed")
-    if require_complete and not progress.get("selection", {}).get("stopping_reason") and progress["epoch"] != expected_epochs:
+    if require_complete and not completed(stage, progress, progress["epoch"], "epochs"):
         raise ValueError(
             f"Stage 1 is incomplete ({progress['epoch']}/{expected_epochs} epochs); "
             "Stage 2 requires a completed Stage 1 run"
         )
+    if progress.get("selection") and progress["best_epoch"] != progress["selection"]["best_epoch"]:
+        raise ValueError("Stage 1 best epoch disagrees with selection")
     ckpt_path = stage1_dir / "best.pt"
     ckpt_sha = progress["best_sha256"]
     state = read_checkpoint(ckpt_path, ckpt_sha)
@@ -589,12 +593,12 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
         )
 
     updates_per_epoch = math.ceil(first_epoch_batches / s1["accumulation"])
-    optimizer, scheduler = optimizer_and_scheduler(model, s1, updates_per_epoch * s1["epochs"])
+    optimizer, scheduler = optimizer_and_scheduler(model, s1, updates_per_epoch * horizon(s1, "epochs"))
     dtype, scaler = precision(device, s1["precision"])
     progress_path = stage1_dir / "progress.json"
     history: list[dict] = []
     status: dict = {}
-    monitor = CheckpointManager(stage_key="vit:supcon_stage1", warmup=math.ceil(s1["warmup_updates"] / updates_per_epoch))
+    monitor = stage_monitor("vit:supcon_stage1", s1, warmup=math.ceil(s1["warmup_updates"] / updates_per_epoch))
     if any(r.partition != "known_train" for r in training_dataset.rows):
         raise ValueError("Stage 1 requires known training")
     if validation_dataset is None or any(r.partition != "known_validation" for r in validation_dataset.rows):
@@ -606,6 +610,8 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
     if resume:
         status = json.loads(progress_path.read_text(encoding="utf-8"))
         monitor.load_state(status["selection"])
+        recover_best(stage_epoch_path(progress_path.parent, status["best_epoch"]),
+                     progress_path.parent / "best.pt", status["best_sha256"])
         state = read_checkpoint(stage_epoch_path(stage1_dir, status["epoch"]), status["latest_sha256"])
         history = restore_stage1_checkpoint(
             state, model, optimizer, scheduler, scaler, batch_sampler, torch_gen, device, run
@@ -618,7 +624,8 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
     elif progress_path.exists():
         raise FileExistsError("Existing Stage 1 run requires explicit resume")
 
-    for epoch in range(len(history) + 1, s1["epochs"] + 1):
+    for index in epochs(s1, len(history)):
+        epoch = index + 1
         if monitor.stopped:
             break
         epoch_started = time.perf_counter()
@@ -662,10 +669,10 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
             )
         validation_loss = validate_stage1(model, validation_loader, recipe, device, dtype)
         row.update(epoch_seconds=time.perf_counter() - epoch_started, accumulation=s1["accumulation"], effective_batch_size=validation_size * s1["accumulation"])
-        improved = monitor.observe(epoch, {**row, "validation_loss": validation_loss}, limit=epoch == s1["epochs"])
+        improved = monitor.observe(epoch, {**row, "validation_loss": validation_loss}, limit=at_limit(s1, epoch, "epochs"))
         entry = {
             "validation_loss": validation_loss,
-        "accumulation": s1["accumulation"],
+            "accumulation": s1["accumulation"],
             "selection": {k: v for k, v in monitor.state.items() if k != "history"},
             **row,
             "epoch": epoch,
@@ -691,15 +698,15 @@ def _fit_stage1(model, training_dataset, recipe, device, run, stage1_dir, resume
             "encoder_tensor_sha256": state_dict_digest(model.encoder.state_dict()),
             "history": history,
         }
+        write_json(progress_path, status)
         publish_checkpoint(ckpt, stage1_dir / "last.pt")
         if improved:
             publish_checkpoint(ckpt, stage1_dir / "best.pt")
-        write_json(progress_path, status)
         stale = previous.get("epoch")
         for obsolete in {stale, previous_best} - {None, epoch, status["best_epoch"]}:
             stage_epoch_path(stage1_dir, obsolete).unlink(missing_ok=True)
         print(json.dumps(entry, allow_nan=False), flush=True)
-    publish_checkpoint(stage_epoch_path(stage1_dir, status["best_epoch"]), stage1_dir / "best.pt")
+    recover_best(stage_epoch_path(stage1_dir, status["best_epoch"]), stage1_dir / "best.pt", status["best_sha256"])
     best_state = read_checkpoint(stage1_dir / "best.pt", status["best_sha256"])
     model.encoder.load_state_dict(best_state["encoder"], strict=True)
     model.projection_head.load_state_dict(best_state["projection_head"], strict=True)
@@ -766,21 +773,25 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
 
     # Pass ONLY head parameters to the optimizer; encoder and projection head are excluded.
     head_module = probe.head
-    optimizer, scheduler = optimizer_and_scheduler(head_module, s2, updates_per_epoch * s2["epochs"])
+    optimizer, scheduler = optimizer_and_scheduler(head_module, s2, updates_per_epoch * horizon(s2, "epochs"))
     dtype, scaler = precision(device, s2["precision"])
 
     progress_path = stage2_dir / "progress.json"
     history: list[dict] = []
     status: dict = {}
-    monitor = CheckpointManager(stage_key="vit:linear_probe", warmup=math.ceil(s2["warmup_updates"] / updates_per_epoch))
+    monitor = stage_monitor("vit:linear_probe", s2, warmup=math.ceil(s2["warmup_updates"] / updates_per_epoch))
     if resume:
         status = json.loads(progress_path.read_text(encoding="utf-8"))
         state = read_checkpoint(stage_epoch_path(stage2_dir, status["epoch"]), status["latest_sha256"])
         history = restore_stage2_checkpoint(
             state, probe, optimizer, scheduler, scaler, torch_gen, device, run, parent_stage1
         )
+        if state["selection"] != status["selection"]:
+            raise ValueError("Stage 2 selection state disagrees with checkpoint")
         del state
         monitor.load_state(status["selection"])
+        recover_best(stage_epoch_path(progress_path.parent, status["best_epoch"]),
+                     progress_path.parent / "best.pt", status["best_sha256"])
         selected = monitor.state["best_epoch"]
         if (
             history != status["history"]
@@ -791,7 +802,8 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
     elif progress_path.exists():
         raise FileExistsError("Existing Stage 2 run requires explicit resume")
 
-    for epoch in range(len(history) + 1, s2["epochs"] + 1):
+    for index in epochs(s2, len(history)):
+        epoch = index + 1
         if monitor.stopped:
             break
         epoch_started = time.perf_counter()
@@ -808,7 +820,7 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
         metrics = classification_validation(probe, val_loader, device)
         row.update(epoch_seconds=time.perf_counter() - epoch_started, accumulation=s2["accumulation"], effective_batch_size=s2["micro_batch_size"] * s2["accumulation"])
         previous = status
-        improved = monitor.observe(epoch, {**row, **metrics}, limit=epoch == s2["epochs"])
+        improved = monitor.observe(epoch, {**row, **metrics}, limit=at_limit(s2, epoch, "epochs"))
         entry = {
             **row,
             "epoch": epoch,
@@ -834,15 +846,15 @@ def _fit_stage2(probe, training_dataset, validation_dataset, recipe, device, run
             "best_epoch": epoch if improved else previous["best_epoch"],
             "best_sha256": actual_sha if improved else previous["best_sha256"],
         }
+        write_json(progress_path, status)
         publish_checkpoint(ckpt, stage2_dir / "last.pt")
         if improved:
             publish_checkpoint(ckpt, stage2_dir / "best.pt")
-        write_json(progress_path, status)
         stale = {previous.get("epoch"), previous.get("best_epoch")} - {None, epoch, status["best_epoch"]}
         for obsolete in stale:
             stage_epoch_path(stage2_dir, obsolete).unlink(missing_ok=True)
         print(json.dumps(entry, allow_nan=False), flush=True)
-    publish_checkpoint(stage_epoch_path(stage2_dir, status["best_epoch"]), stage2_dir / "best.pt")
+    recover_best(stage_epoch_path(stage2_dir, status["best_epoch"]), stage2_dir / "best.pt", status["best_sha256"])
     best_state = read_checkpoint(stage2_dir / "best.pt", status["best_sha256"])
     probe.load_state_dict(best_state["model"], strict=True)
     return history

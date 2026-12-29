@@ -17,7 +17,7 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 | 3 | DINOv3 ViT-B/16 | `dinov3_vitb16` | Scratch (matches §09 & code) | `ssl` → `gram` → `linear_probe` (frozen EMA teacher) | `DINOV3-E1`–`DINOV3-E5` | AdamW (ref preserved; no progressive batching) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
 | 4 | ConvNeXt V2-Base | `convnextv2_base` | Scratch | FG-FCMAE (`b=0`, `target_normalization="foreground"`) → `finetune` | `CONVNEXTV2-E1`–`CONVNEXTV2-E5` | AdamW (pilot candidate) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
 | 5 | SigLIP 2 Base/16 | `siglip2_base_patch16_224` | Pretrained `75de2d55...` (`sha256: 61292338...`) | Frozen text cache + image-text sigmoid `finetune` (`SIGLIP2-PRETRAINED` inference-only) | `SIGLIP2-E1`–`SIGLIP2-E5` | AdamW (ref preserved; fixed batch) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
-| 6 | ResNet-50 V1.5 | `resnet50` (`v1_5`) | Scratch | 90-epoch adaptive progressive SGD (`1–5:256, 6–48:256, 49–62:512, 63–90:1024`) | `RESNET-E1`–`RESNET-E5` | SGD (`mom=0.9`, `wd=1e-4`, `ref_lr=0.1`) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
+| 6 | ResNet-50 V1.5 | `resnet50` (`v1_5`) | Scratch | Adaptive progressive SGD with a 90-epoch schedule (`1–5:256, 6–48:256, 49–62:512, 63 onward:1024`) | `RESNET-E1`–`RESNET-E5` | SGD (`mom=0.9`, `wd=1e-4`, `ref_lr=0.1`) | **`E1`–`E5` implemented, CPU-verified** (GPU & data gates pending) |
 
 **Total primary runs (initial seed `42`)**: `6 × 5 = 30` complete primary model-training runs. Intermediate stage checkpoints are pipeline artifacts inside one parent experiment directory, never separate primary experiments. Every experiment is initialized independently (no cross-condition warm-starting); within each architecture, comparable experiments share identical initial weights/buffers (or the exact pinned pretrained checkpoint for SigLIP 2).
 
@@ -47,7 +47,7 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 
 **Six comparisons (within each architecture)**: (1) `E1 vs E2`, (2) `E2 vs E3`, (3) `E3 vs E4`, (4) `E4 vs E5`, (5) `E1 vs E4`, (6) `E1 vs E5`.
 
-**Ten controlled variables**: (1) source-image cohorts, (2) known/unknown class partitions, (3) object geometry across `E3`–`E5` (and aspect-preserving `E2`), (4) multi-instance `source_image_id` grouping, (5) training sample exposure, (6) architecture and initialization, (7) input resolution policy, (8) optimizer and training budget, (9) OSR scoring methodology (`S01`–`S08`), and (10) common label-independent evaluation conditions.
+**Ten controlled variables**: (1) source-image cohorts, (2) known/unknown class partitions, (3) object geometry across `E3`–`E5` (and aspect-preserving `E2`), (4) multi-instance `source_image_id` grouping, (5) training sample exposure, (6) architecture and initialization, (7) input resolution policy, (8) optimizer and stopping policy, (9) OSR scoring methodology (`S01`–`S08`), and (10) common label-independent evaluation conditions.
 
 ---
 
@@ -60,7 +60,7 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 | DINOv3 ViT-B/16 | AdamW | `configs/dinov3.json` | Fixed `B=32` SSL/Gram (`B=16` probe); progressive **disabled** | Existing reference preserved |
 | ConvNeXt V2-Base | AdamW | `configs/recipes/convnextv2_pilot.json` | Fixed initially; optional experimental | Pilot candidate (unverified) |
 | SigLIP 2 Base/16 | AdamW | `configs/siglip2.json` | Fixed `B=32` recommended initial | Existing reference preserved |
-| ResNet-50 V1.5 | SGD (`mom=0.9`) | `configs/resnet50_adaptive.json` | **Sole active**: `adaptive_progressive_cosine_v1` (`1–5:256, 6–48:256, 49–62:512, 63–90:1024`, `b=32`) | Approved policy; software-verified; empirical unverified |
+| ResNet-50 V1.5 | SGD (`mom=0.9`) | `configs/resnet50_adaptive.json` | **Sole active**: `adaptive_progressive_cosine_v1` (`1–5:256, 6–48:256, 49–62:512, 63 onward:1024`, `b=32`) | Approved policy; software-verified; empirical unverified |
 
 ### Internal Training Stages & Optimizer Settings (10 Stage Entries)
 
@@ -91,17 +91,12 @@ Previous two-condition plans (`VIT-E01`/`VIT-E02`, `HIERA-ORIGINAL`/`HIERA-FOREG
 
 All 30 primary runs share the researcher-approved RD-016 700/100/200 class policy at seed 42. The [approved manifest](cand_700k_100uv_200u.json) (`approved: true`, `class_lists_sha256: 46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`) received explicit researcher sign-off on `2026-12-28`. Known training comes from official train; official validation is split by source 50/50 between known validation and known test. Proxy unknown validation is limited to explicitly approved recipe selection and final unknown test classes remain held out. Two equal taxonomic tiers use DAG-safe Wu-Palmer similarity. The six architectures and five conditions retain one initial repeat and 60 primary model/view evaluation cells. Diagnostic probes are inference-only on the final recognition checkpoints.
 
-## Approved `Q1`–`Q7` & `Q9`–`Q13` execution decisions (2026-12-28; `Q8` pending)
+## Execution decisions through 2026-12-29
 
 - **Common validation checkpoint selection (`RD-023`, Option B)**: Shared `selection_condition = "foreground"` across all 6 architectures and `E1`–`E5` (no `E5` class noise, no `unknown_test`); final evaluation retains both `original` and `foreground` views.
-- **Sequential single-GPU training queue (not launched)**: `1. ResNet-50` → `2. ViT` → `3. Hiera` → `4. ConvNeXt V2` → `5. SigLIP 2` → `6. DINOv3` (`E1`–`E5` each, `30` runs, seed `42`, `1` initial repeat, matched seeds within each architecture, automatic resume & best restoration, 8-detector OSR eval).
+- **Sequential single-GPU training queue (not launched)**: `1. SigLIP 2 → 2. ResNet-50 → 3. ViT → 4. Hiera → 5. ConvNeXt V2 → 6. DINOv3` (`E1`–`E5` each, `30` runs, seed `42`, `1` initial repeat, matched seeds within each architecture, automatic resume & best restoration, 8-detector OSR eval).
 - **Initialization confirmed**: Both Hiera-Base and DINOv3 ViT-B/16 train from scratch; SigLIP 2 retains pinned pretrained weights + frozen text cache.
 - **LR calibration (`RD-014`)**: Bounded `0.5× / 1× / 2×` pilot matrix prepared (AdamW except ResNet-50 SGD, fixed effective batch initially, no `unknown_test`).
 - **Dimension bucketing & noise atlas**: Measurement-based bucket selection fit strictly on finalized `known_train`, frozen prior to `E5` noise atlas generation and verification.
-- **`Q8` strategy approved (`2026-12-28`, exact numeric budgets pending measured NVMe pilots)**: Stage-specific maximum budgets with early stopping across all 11 stages (`patience=15` classification / SupCon / DINOv3 k-NN, `patience=20` Hiera MAE / ConvNeXt V2 FG-FCMAE; `min_delta=0.001` classification & k-NN, pilot-calibrated loss `min_delta` for SupCon/MAE/FCMAE; common `foreground` validation view). Exact production max epochs/steps, loss `min_delta`, resolved recipe hashes, post-NVMe final calibration/artifact approvals, and launch authorization remain pending.
-
-## Verified NVMe pre-training artifacts & remaining launch gates (2026-12-28)
-
-- All `Q1`–`Q13` software implementations are integrated on `main` (`46/46` focused tests PASS, `run_study.py --validate` & `optimization_policy.py validate-recipes` valid, launch strictly blocked).
-- Verified `C:/OSR-Training/study/` hashes: `relocation_receipt.json` `c254bb48...`, `class_split.json` `fc6b0160...` (`class_lists_sha256: 46fb70a6...`), `cohort.csv` `88db0e3f...` (`413,868 / 492,330`), `dataset.json` `5f27b884...`, `K=8` `known_train`-only `bucket_bank.json` `51d03205...`, pixel-verified `E5` `noise_atlas/manifest.json` `415571e1...`, final NVMe calibration `1d60223f...` (`approved: false`), Q8 NVMe budget proposal `3349880c...` (`153.19 h` naive full-epoch pilots, `5,684.65 h` zero-early-stopping upper bound), and `sequential_30run_queue.json` `7d562cda...`.
-- The matched dataset receipt is available at `C:/OSR-Training/v1.3-c0/dataset-receipt.json`. Remaining before launching the 30 runs: bounded pilot compute authorization, final Q8 max budgets / loss-scale `min_delta` / DINOv3 KoLeo `b=4 vs 16` / recipe hashes, `approved: true` on NVMe calibration report, and explicit launch authorization.
+- **Q8 revision (2026-12-29)**. All 11 optimization stages use early stopping only. The [implementation record](IMPLEMENTATION_RECORD.md) specifies the approved thresholds, grace periods and scheduler continuation. Each condition can stop independently. Queue order uses the sum of estimated stage times for all five conditions, with ties resolved by architecture ID. The draft assumes the last meaningful improvement at the schedule horizon and full patience afterward. The alternative halfway scenario is a sensitivity check.
+- **Pending review**. Learning rates and batches remain candidates. Corrected DINOv3 SSL/Gram evidence is required for LR and KoLeo batch review. The bounded comparison and production training each require explicit authorization. The calibration, six resource reports, 55 stage approvals and Q8 package require researcher sign-off.

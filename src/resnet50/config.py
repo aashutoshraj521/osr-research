@@ -30,6 +30,9 @@ REFERENCE_INPUT = {
 
 def load_config(path):
     config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    from experiments.q8 import validation_view
+    original = config
+    config = validation_view(original, "resnet50")
     if "batch_schedule" not in config:
         raise ValueError(
             "Only the finalized adaptive progressive batch-size schedule (configs/resnet50_adaptive.json) "
@@ -90,4 +93,4 @@ def load_config(path):
         reference_batch_size=training["reference_batch_size"],
         accumulation=runtime["accumulation"],
     )
-    return config
+    return original

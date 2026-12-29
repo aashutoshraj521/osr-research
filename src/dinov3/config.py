@@ -48,6 +48,9 @@ def check_crop_size(value):
 
 def load_config(path):
     config = read_json(path)
+    from experiments.q8 import validation_view
+    original = config
+    config = validation_view(original, "dinov3")
     check_types(config, read_json(DEFAULT), "recipe")
     model, crops, runtime = (config[name] for name in ("model", "crops", "runtime"))
     loss, opt, gram, validation, linear = (config[name] for name in ("loss", "optimizer", "gram", "validation", "linear"))
@@ -109,4 +112,4 @@ def load_config(path):
             or not 0 < linear["known_acceptance"] <= 1
             or linear["resampling"] not in ("bicubic", "bilinear")):
         raise ValueError("Invalid linear evaluation configuration")
-    return config
+    return original

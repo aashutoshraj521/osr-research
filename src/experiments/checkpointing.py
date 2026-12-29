@@ -10,13 +10,11 @@ from torch.nn import functional as F
 from standard_vit.metrics import classification_from_rankings, unknown_detection
 from standard_vit.repro import digest
 
-_POLICY_PATH = Path(__file__).resolve().parents[2] / "configs/checkpoint_policy.json"
+from .q8 import EARLY_ONLY, early_only, policy_config, stage_options, stage_policy
 
 
 def _load_policy_file() -> dict:
-    # Fallback to cwd configs/ when running from a partial staged overlay.
-    path = _POLICY_PATH if _POLICY_PATH.is_file() else Path.cwd() / "configs/checkpoint_policy.json"
-    return json.loads(path.read_text(encoding="utf-8"))
+    return policy_config()
 
 
 def load_stage_policy(stage_key: str) -> dict:
@@ -41,6 +39,8 @@ class CheckpointManager:
         warmup: int = 0,
         transition_windows: tuple[tuple[int, int], ...] | list[list[int]] = (),
         state: dict | None = None,
+        options: dict | None = None,
+        interval_steps: int | None = None,
     ):
         config = _load_policy_file()
         stage_cfg = None
@@ -78,7 +78,16 @@ class CheckpointManager:
         if self.patience < 1 or self.warmup < 0 or not math.isfinite(self.min_delta) or self.min_delta < 0:
             raise ValueError("Invalid early stopping settings")
         self._policy = self._build_policy_dict()
-        self.state = state if state is not None else {
+        if options is not None and early_only(options):
+            expected = stage_policy(stage_key)
+            if (options.get("checkpoint_policy") != expected
+                    or (self.patience, self.min_delta, self.primary_metric, self.mode)
+                    != (expected["patience"], expected["min_delta"], expected["primary_metric"], expected["mode"])):
+                raise ValueError(f"Stale or inconsistent runtime policy for {stage_key}")
+            schedule = {k: v for k, v in options.items() if k != "checkpoint_policy"}
+            self._policy.update(stopping_mode=EARLY_ONLY, checkpoint_policy=expected,
+                                interval_steps=interval_steps, schedule=schedule)
+        self.state = {
             "best_epoch": None,
             "best_metric": None,
             "best_loss": None,
@@ -91,6 +100,8 @@ class CheckpointManager:
             "stage_key": self.stage_key,
             "policy": dict(self._policy),
         }
+        if state is not None:
+            self.load_state(state)
 
     def _build_policy_dict(self) -> dict:
         policy = {"patience": self.patience, "min_delta": self.min_delta, "warmup": self.warmup}
@@ -115,6 +126,13 @@ class CheckpointManager:
             raise ValueError(
                 f"Checkpoint selection policy changed during resume: expected {self._policy}, got {saved_policy}"
             )
+        if self._policy.get("stopping_mode") == EARLY_ONLY:
+            if (state.get("stage_key") != self.stage_key or state.get("mode") != self.mode
+                    or state.get("primary_metric") != self.primary_metric
+                    or state.get("stopping_reason") not in (None, "early_stopping")
+                    or (state.get("stopping_reason") == "early_stopping") != (state["patience_counter"] == self.patience)
+                    or not 0 <= state["patience_counter"] <= self.patience):
+                raise ValueError("Invalid early-stopping state")
         self.state = state
 
     def observe(self, epoch: int, metrics: dict, *, limit: bool = False) -> bool:
@@ -148,7 +166,7 @@ class CheckpointManager:
             state["patience_counter"] = 0
         if state["patience_counter"] >= self.patience:
             state["stopping_reason"] = "early_stopping"
-        elif limit:
+        elif limit and self._policy.get("stopping_mode") != EARLY_ONLY:
             state["stopping_reason"] = "maximum_budget"
         state["history"].append({"epoch": epoch, **metrics})
         return improved
@@ -156,6 +174,42 @@ class CheckpointManager:
     @property
     def stopped(self) -> bool:
         return self.state["stopping_reason"] is not None
+
+
+def stage_monitor(key, options, *, warmup=0, transition_windows=(), interval_steps=None):
+    # Old finite runs used zero loss deltas. Keep their selection state resumable.
+    legacy_loss = not early_only(options) and load_stage_policy(key)["mode"] == "min"
+    return CheckpointManager(stage_key=key, options=options, warmup=warmup,
+                             transition_windows=transition_windows, interval_steps=interval_steps,
+                             min_delta=0.0 if legacy_loss else None)
+
+
+def planning_monitor(key, recipe, updates_per_epoch):
+    """Resolve the validation policy for a draft using its stated epoch-size assumption."""
+    options = stage_options(recipe, key)
+    warmup = options.get("warmup_epochs", math.ceil(
+        options.get("warmup_updates", options.get("warmup_steps", 0)) / updates_per_epoch))
+    windows = ()
+    interval_steps = None
+    if key == "resnet50:train":
+        warmup = max(warmup, recipe["batch_schedule"]["phases"][-1]["start_epoch"])
+    elif key in {"dinov3:ssl", "dinov3:gram"}:
+        from dinov3.trainer import _ssl_grace_schedule
+
+        interval_steps = recipe["validation"]["interval_steps"] or updates_per_epoch
+        warmup, windows = _ssl_grace_schedule(recipe, interval_steps, options["schedule_steps"],
+                                               gram=key == "dinov3:gram")
+    return stage_monitor(key, options, warmup=warmup, transition_windows=windows,
+                         interval_steps=interval_steps)
+
+
+def recover_best(source, target, sha):
+    """Only republish a verified best referenced by the durable resume record."""
+    source, target = Path(source), Path(target)
+    if not source.is_file() or digest(source) != sha:
+        raise ValueError(f"Missing or corrupt best checkpoint: {source}")
+    if not target.is_file() or digest(target) != sha:
+        publish_checkpoint(source, target)
 
 
 def publish_checkpoint(source, target):

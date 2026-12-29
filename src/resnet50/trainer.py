@@ -7,7 +7,8 @@ import math
 import time
 
 import torch
-from experiments.checkpointing import CheckpointManager, publish_checkpoint
+from experiments.checkpointing import CheckpointManager, publish_checkpoint, recover_best, stage_monitor
+from experiments.q8 import at_limit, completed as stage_completed, early_only, epochs, horizon
 
 from convnextv2.data import epoch_groups, loader
 from convnextv2.trainer import (
@@ -19,7 +20,7 @@ from standard_vit.repro import bind_initialization, capture_rng, digest, initial
 from .buckets import update_groups
 from .schedule import (
     adaptive_lr_values, advance_scheduler_state, build_adaptive_plan,
-    initial_scheduler_state, schedule_identity, validate_batch_schedule,
+    epoch_plan, initial_scheduler_state, schedule_identity, validate_batch_schedule,
 )
 
 CHECKPOINT_FORMAT = "osr-resnet50-v1"
@@ -154,17 +155,17 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         )
     batch_schedule = validate_batch_schedule(
         cfg["batch_schedule"],
-        epochs=options["epochs"],
+        epochs=horizon(options, "epochs"),
         micro_batch_size=runtime["micro_batch_size"],
         reference_batch_size=options["reference_batch_size"],
         accumulation=runtime["accumulation"],
     )
     adaptive_plan = build_adaptive_plan(
-        len(train), batch_schedule, epochs=options["epochs"],
+        len(train), batch_schedule, epochs=horizon(options, "epochs"),
         warmup_epochs=options["warmup_epochs"], reference_lr=options["reference_lr"], dynamic=dynamic,
     )
     ref_schedule = {
-        "epochs": options["epochs"],
+        "epochs": horizon(options, "epochs"),
         "warmup_epochs": options["warmup_epochs"],
         "updates_per_epoch": adaptive_plan["reference_updates_per_epoch"],
         "steps": adaptive_plan["reference_steps"],
@@ -173,6 +174,8 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         "lr": options["reference_lr"],
         "reference_batch_size": batch_schedule["reference_batch_size"],
     }
+    if early_only(options):
+        ref_schedule.update(extend=True, min_lr=options["reference_lr"] * options["lr_floor_ratio"])
     dyn_identity = None
     if dynamic and {"bucket_bank_sha256", "noise_atlas_sha256"} <= set(cfg["dynamic"]):
         dyn_identity = cfg["dynamic"]
@@ -201,8 +204,12 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         "known_validation_samples": sum(row.partition == "known_validation" for row in validation.rows), "unknown_validation_samples": sum(row.partition == "unknown_validation" for row in validation.rows),
         "dynamic": dynamic,
     }
+    if early_only(options):
+        budget.update(stopping_mode=options["stopping_mode"], schedule_epochs=options["schedule_epochs"])
+        budget["schedule_updates"] = budget.pop("planned_total_updates")
+        budget["schedule_exposures"] = budget.pop("planned_sample_exposures")
     transitions = [phase["start_epoch"] for phase in batch_schedule["phases"]]
-    monitor = CheckpointManager(stage_key="resnet50:train", warmup=max(options["warmup_epochs"], max(transitions)))
+    monitor = stage_monitor("resnet50:train", options, warmup=max(options["warmup_epochs"], max(transitions)))
     record = best_record = best_metric = None
     completed = 0
     cumulative_updates = 0
@@ -234,13 +241,14 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         best_record = state["best_checkpoint"]
         best_metric = state["best_metric"]
         monitor.load_state(state["selection"])
+        recover_best(root / "best" / best_record["path"], root / "best.pt", best_record["sha256"])
         del state
 
     report({"budget": budget, "schedule_identity": sched_identity, "provenance": provenance})
-    for epoch in range(completed, options["epochs"]):
+    for epoch in epochs(options, completed):
         if monitor.stopped:
             break
-        epoch_spec = adaptive_plan["epochs"][epoch]
+        epoch_spec = epoch_plan(adaptive_plan, epoch, extend=early_only(options))
         effective = epoch_spec["effective_batch_size"]
         expected_updates = epoch_spec["planned_updates"]
         expected_exposures = epoch_spec["planned_exposures"]
@@ -317,7 +325,7 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         host_memory = _host_memory_snapshot()
         cumulative_exposures += exposures_before
 
-        if monitor.observe(epoch + 1, metrics, limit=epoch + 1 == options["epochs"]):
+        if monitor.observe(epoch + 1, metrics, limit=at_limit(options, epoch + 1, "epochs")):
             best_metric = monitor.state["best_metric"]
             best_record = save_checkpoint(
                 root / "best", base, cumulative_updates, best_record,
@@ -368,8 +376,9 @@ def _fit_adaptive(train, validation, root, base, device, model, fingerprint, dty
         if dynamic:
             metrics["singleton_running_statistics_batches"] = physical_batches[1]
 
-        next_phase = (_phase_metadata(adaptive_plan["epochs"][epoch + 1])
-                      if epoch + 1 < options["epochs"] else None)
+        next_phase = None
+        if not monitor.stopped and not at_limit(options, epoch + 1, "epochs"):
+            next_phase = _phase_metadata(epoch_plan(adaptive_plan, epoch + 1, extend=early_only(options)))
         monitor.state["history"][-1].update(metrics)
         publish_checkpoint(root / "best" / f"state-{best_record['slot']}.pt", root / "best.pt")
         record = save_checkpoint(
@@ -528,7 +537,7 @@ def fit(train, validation, root, base, device, *, resume=False, report=print):
 def load_best(root, base, device):
     fmt = checkpoint_format_for(base["recipe"])
     final, _ = read_checkpoint(root, base, checkpoint_format=fmt)
-    if not final.get("selection", {}).get("stopping_reason") and final["epoch"] != base["recipe"]["training"]["epochs"]:
+    if not stage_completed(base["recipe"]["training"], final, final["epoch"], "epochs"):
         raise ValueError("Complete the configured training budget before using its best checkpoint")
     best_record = final["best_checkpoint"]
     if digest(root / "best.pt") != best_record["sha256"]:

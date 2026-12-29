@@ -13,7 +13,8 @@ from timm.optim import param_groups_weight_decay
 import torch
 from torch.nn import functional as F
 
-from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
+from experiments.q8 import at_limit, completed, early_only, horizon
+from experiments.checkpointing import recover_best, stage_monitor, classification_validation, publish_checkpoint
 from dinov3.trainer import environment, precision
 from models import build_convnextv2_base
 from optimization import warmup_cosine_lr_multiplier
@@ -56,7 +57,7 @@ def read_checkpoint(directory, identity, *, complete=False, checkpoint_format=CH
     state = torch.load(path, map_location="cpu", weights_only=True)
     if state["format"] != checkpoint_format or state["identity"] != identity:
         raise ValueError(f"Checkpoint condition, data, recipe or stage mismatch: {path}")
-    if complete and not state.get("selection", {}).get("stopping_reason") and state["progress"]["optimizer_steps"] != identity["recipe"][identity["stage"]]["steps"]:
+    if complete and not completed(identity["recipe"][identity["stage"]], state, state["progress"]["optimizer_steps"], "steps"):
         raise ValueError(f"Complete {identity['stage']} before using its checkpoint")
     return state, record
 
@@ -206,7 +207,7 @@ def validate(model, dataset, runtime, device, stage, amp_dtype, *, objective=Non
 def learning_rate_multiplier(step, opts):
     return warmup_cosine_lr_multiplier(
         step,
-        opts["steps"],
+        horizon(opts, "steps"),
         warmup_updates=opts["warmup_steps"],
         min_lr_ratio=opts["min_lr"] / opts["lr"],
         endpoint_mode="inclusive_minus_one",
@@ -330,17 +331,21 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
     if not per_epoch:
         raise ValueError("Known training sample count is below the effective batch size")
     budget = {
-        "optimizer_steps": opts["steps"], "updates_per_epoch": per_epoch, "effective_batch_size": effective,
-        "full_epochs": opts["steps"] // per_epoch, "additional_updates": opts["steps"] % per_epoch,
-        "planned_sample_exposures": opts["steps"] * effective, "dropped_tail_per_epoch": len(train) % effective,
+        "updates_per_epoch": per_epoch, "effective_batch_size": effective,
+        "dropped_tail_per_epoch": len(train) % effective,
     }
+    if early_only(opts):
+        budget.update(stopping_mode=opts["stopping_mode"], schedule_steps=opts["schedule_steps"])
+    else:
+        budget.update(optimizer_steps=opts["steps"], full_epochs=opts["steps"] // per_epoch,
+                      additional_updates=opts["steps"] % per_epoch, planned_sample_exposures=opts["steps"] * effective)
     current_environment = {**environment(device), "timm": timm.__version__}
     provenance = {"git_commit": git_head(), "environment": current_environment,
                   "scratch_initialization_sha256": initialization}
     progress = {"optimizer_steps": 0, "epoch": 0, "update_in_epoch": 0, "sample_exposures": 0}
     record = best_record = None
-    monitor = CheckpointManager(
-        stage_key="convnextv2:finetune" if stage == "finetune" else "convnextv2:fcmae_pretrain",
+    monitor = stage_monitor(
+        "convnextv2:finetune" if stage == "finetune" else "convnextv2:fcmae_pretrain", opts,
         warmup=math.ceil(opts["warmup_steps"] / per_epoch),
     )
     if resume:
@@ -360,6 +365,8 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
         progress, transfer, provenance = state["progress"], state["encoder_transfer"], state["provenance"]
         monitor.load_state(state["selection"])
         best_record = state["best_checkpoint"]
+        if best_record is not None:
+            recover_best(directory / "best" / best_record["path"], directory / "best.pt", best_record["sha256"])
         del state
     bind_initialization(root.parent / f"{directory.name}-initialization", initialization)
     report({"stage": stage, "budget": budget, "environment": current_environment, "encoder_transfer": transfer})
@@ -370,7 +377,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
         train_numerator, train_units, train_correct, epoch_seconds, coverage = saved["epoch_accumulators"]
         train_coverage.update(coverage)
         del saved
-    while progress["optimizer_steps"] < opts["steps"] and not monitor.stopped:
+    while not monitor.stopped and not at_limit(opts, progress["optimizer_steps"], "steps"):
         epoch = progress["epoch"]
         train.epoch = epoch
         epoch_plan = epoch_groups(train, runtime, epoch, sampler)[progress["update_in_epoch"]:]
@@ -402,8 +409,8 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
             step = progress["optimizer_steps"]
             if end_epoch:
                 progress.update(epoch=epoch + 1, update_in_epoch=0)
-            if end_epoch or step == opts["steps"] or step % runtime["checkpoint_every"] == 0:
-                boundary = end_epoch or step == opts["steps"]
+            if end_epoch or at_limit(opts, step, "steps") or step % runtime["checkpoint_every"] == 0:
+                boundary = end_epoch or at_limit(opts, step, "steps")
                 metrics = validate(model, validation, runtime, device, stage, amp_dtype, objective=objective) if boundary else {}
                 if stage == "pretrain":
                     metrics.update(**objective, train_reconstruction_denominator=train_units,
@@ -413,7 +420,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
                                train_top1=train_correct / train_units if stage == "finetune" else None,
                                effective_batch_size=effective, accumulation=runtime["accumulation"], epoch_seconds=epoch_seconds)
                 if boundary:
-                    if monitor.observe(epoch + 1, metrics, limit=step == opts["steps"]):
+                    if monitor.observe(epoch + 1, metrics, limit=at_limit(opts, step, "steps")):
                         best_record = save_checkpoint(directory / "best", identity, step, best_record,
                             model=model.state_dict(), metrics=metrics, selection=monitor.state,
                             progress=progress, checkpoint_format=checkpoint_format)
@@ -430,7 +437,7 @@ def fit(train, validation, root, base, stage, device, *, resume=False, report=pr
                 if boundary:
                     train_numerator = train_units = train_correct = epoch_seconds = 0
                     train_coverage.clear()
-            if step == opts["steps"] or monitor.stopped:
+            if at_limit(opts, step, "steps") or monitor.stopped:
                 break
     best_state, _ = read_best(directory, identity)
     model.load_state_dict(best_state["model"], strict=True)

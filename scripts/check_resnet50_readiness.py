@@ -236,7 +236,8 @@ def evaluate_readiness(
                 "config_path": str(config_path),
                 "config_sha256": recipe_sha,
                 "scale_lr": config["training"]["scale_lr"],
-                "epochs": config["training"]["epochs"],
+                "epochs": config["training"].get("epochs"),
+                "schedule_epochs": config["training"].get("schedule_epochs"),
             },
         ))
         initial_repeats = config["repeats"]

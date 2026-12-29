@@ -1,12 +1,7 @@
 """Restartable sequential 30-run single-GPU production training queue (launch-gated).
 
-Approved architecture order (researcher decision 2026-12-28):
-1. ResNet-50: E1-E5
-2. ViT-B/16: E1-E5
-3. Hiera-Base: E1-E5
-4. ConvNeXt V2-Base: E1-E5
-5. SigLIP 2 Base/16: E1-E5
-6. DINOv3 ViT-B/16: E1-E5
+The Q8 draft orders architecture groups by estimated training time across E1-E5.
+Preflight, launch and restart use the recorded order and verify its digest.
 
 Strictly single-GPU, one pipeline at a time, seed 42, initial_repeats=1,
 selection_condition='foreground' (Option B). Automatically skips verified completed runs
@@ -24,6 +19,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -38,31 +34,18 @@ if str(SRC) in sys.path:
 sys.path.insert(0, str(SRC))
 
 from experiments.study_registry import CONDITIONS, load_registry
-from standard_vit.repro import atomic_write, exclusive_writer
+from standard_vit.repro import atomic_write, exclusive_writer, json_digest
+from experiments.q8 import EARLY_ONLY, STAGES, early_only, stage_options, stage_policy
+from experiments.checkpointing import planning_monitor
 
 APPROVED_QUEUE_ORDER: tuple[str, ...] = (
+    "siglip2",
     "resnet50",
     "vit",
     "hiera",
     "convnextv2",
-    "siglip2",
     "dinov3",
 )
-
-PROVISIONAL_CALIBRATION_CANDIDATES: dict[str, dict[str, Any]] = {
-    "resnet50:train": {"b": 32, "a": "8/16/32", "B": "256/512/1024", "note": "Adaptive progressive SGD preserved"},
-    "vit:supcon_stage1": {"b": 32, "a": 4, "B": 128, "note": "8 classes x 4 samples preserved"},
-    "vit:linear_probe": {"b": 64, "a": 2, "B": 128, "note": "NVMe recommended; within 5% of b=128"},
-    "hiera:mae_pretrain": {"b": 64, "a": 2, "B": 128, "note": "NVMe 4-bucket fastest & >66% VRAM headroom"},
-    "hiera:finetune": {"b": 64, "a": 2, "B": 128, "note": "NVMe 4-bucket fastest & >51% VRAM headroom"},
-    "convnextv2:fcmae_pretrain": {"b": 16, "a": 8, "B": 128, "note": "Matches finetune shared runtime keys; avoids spillover"},
-    "convnextv2:finetune": {"b": 16, "a": 8, "B": 128, "note": "Matches pretrain shared runtime keys"},
-    "siglip2:finetune": {"b": 16, "a": 2, "B": 32, "note": "NVMe recommended; within 5% of b=32 (32x1 alt)"},
-    "dinov3:ssl": {"b": 16, "a": 2, "B": 32, "note": "KoLeo b=4 vs b=16 stability compared in bounded pilot"},
-    "dinov3:gram": {"b": 16, "a": 2, "B": 32, "note": "KoLeo b=4 vs b=16 stability compared in bounded pilot"},
-    "dinov3:linear_probe": {"b": 16, "a": 1, "B": 16, "note": "No accumulation in current linear loop"},
-}
-
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -78,12 +61,23 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     atomic_write(path, lambda stream: stream.write(text))
 
 
-def build_queue(*, repeat: int = 1, budget_finalized: bool = False, launch_authorized: bool = False) -> dict[str, Any]:
+def order_by_duration(hours):
+    if set(hours) != set(APPROVED_QUEUE_ORDER):
+        raise ValueError("Expected estimates for six architectures")
+    if any(not math.isfinite(value) or value <= 0 for value in hours.values()):
+        raise ValueError("Invalid architecture estimate")
+    return sorted(hours, key=lambda arch: (hours[arch], arch))
+
+
+def build_queue(*, repeat: int = 1, budget_finalized: bool = False, launch_authorized: bool = False,
+                architecture_order=APPROVED_QUEUE_ORDER) -> dict[str, Any]:
+    if repeat != 1 or sorted(architecture_order) != sorted(APPROVED_QUEUE_ORDER):
+        raise ValueError("Expected one initial run for all six architectures")
     reg = load_registry()
     exps = reg["experiments"]
     queue: list[dict[str, Any]] = []
     pos = 1
-    for arch in APPROVED_QUEUE_ORDER:
+    for arch in architecture_order:
         arch_meta = reg["architectures"][arch]
         for cond in CONDITIONS:
             matches = [e for e in exps.values() if e["architecture"] == arch and e["condition"] == cond]
@@ -121,9 +115,13 @@ def build_queue(*, repeat: int = 1, budget_finalized: bool = False, launch_autho
     if len(queue) != 30:
         raise ValueError(f"Expected 30 primary runs, got {len(queue)}")
     return {
-        "schema": 2,
+        "schema": 3,
+        "approved": bool(budget_finalized),
+        "pilot_authorized": False,
+        "ordered_experiment_ids": [row["experiment_id"] for row in queue],
+        "order_sha256": json_digest([row["experiment_id"] for row in queue]),
         "queue_policy": "sequential_single_gpu_one_pipeline_at_a_time_restartable",
-        "approved_architecture_order": list(APPROVED_QUEUE_ORDER),
+        "approved_architecture_order": list(architecture_order),
         "total_primary_runs": len(queue),
         "master_seed": 42,
         "initial_repeats": 1,
@@ -131,9 +129,73 @@ def build_queue(*, repeat: int = 1, budget_finalized: bool = False, launch_autho
         "osr_evaluation_detectors": reg["osr_methods"],
         "q8_production_budget_finalized": bool(budget_finalized),
         "launch_authorized": bool(launch_authorized),
-        "provisional_calibration_candidates": PROVISIONAL_CALIBRATION_CANDIDATES,
         "runs": queue,
     }
+
+
+def _check_order(spec):
+    order = spec["approved_architecture_order"]
+    expected = build_queue(architecture_order=order)
+    ids = [row["experiment_id"] for row in spec["runs"]]
+    if (ids != expected["ordered_experiment_ids"] or spec["ordered_experiment_ids"] != ids
+            or spec["order_sha256"] != json_digest(ids)):
+        raise ValueError("Queue order or digest mismatch")
+    for actual, canonical in zip(spec["runs"], expected["runs"], strict=True):
+        for k in ("queue_position", "architecture", "condition", "repeat", "master_seed", "stages"):
+            if actual[k] != canonical[k]:
+                raise ValueError(f"Queue {k} mismatch")
+    return ids
+
+
+def _verify_q8(budget, verified, data_path, recipes_map_path):
+    """Bind the approved queue and all eleven effective policies to live recipe content."""
+    bindings = budget["bindings"]
+    if budget.get("stopping_mode") != EARLY_ONLY or budget.get("selection_condition") != "foreground":
+        raise ValueError("Q8 requires foreground early stopping only")
+    if set(budget["stages"]) != set(STAGES):
+        raise ValueError("Incomplete Q8 stage table")
+    if bindings["checkpoint_policy_sha256"] != _sha256(ROOT / "configs/checkpoint_policy.json"):
+        raise ValueError("Checkpoint policy file changed")
+    package = recipes_map_path.parent
+    for field, file in (("queue_sha256", "sequential_30run_queue.json"),
+                        ("comparison_plan_sha256", "dinov3_comparison_plan.json")):
+        if bindings[field] != _sha256(package / file):
+            raise ValueError(f"Q8 {field} changed")
+    if bindings["calibration_report_sha256"] != _sha256(data_path.parent / "final_nvme_batch_calibration_report.json"):
+        raise ValueError("Calibration report changed")
+    if bindings["class_split_sha256"] != verified.get("class_split_sha256"):
+        raise ValueError("Class split changed")
+    mapping = json.loads(recipes_map_path.read_text(encoding="utf-8"))
+    recipes = {arch: json.loads((recipes_map_path.parent / path).read_text(encoding="utf-8"))
+               for arch, path in mapping.items()}
+    if set(recipes) != set(APPROVED_QUEUE_ORDER):
+        raise ValueError("Q8 needs six production recipes")
+    for arch, recipe in recipes.items():
+        if json_digest(recipe) != bindings["resolved_recipes"][arch]:
+            raise ValueError(f"Recipe hash changed for {arch}")
+    for key in STAGES:
+        arch = key.split(":")[0]
+        options = stage_options(recipes[arch], key)
+        row = budget["stages"][key]
+        policy = stage_policy(key)
+        updates = budget["known_train_count"] // row["effective_batch_size"]
+        runtime = planning_monitor(key, recipes[arch], updates)
+        if (row["assumed_updates_per_epoch"] != updates or row["runtime_selection"] != runtime.state["policy"]
+                or row["stopping_mode"] != EARLY_ONLY or not early_only(options) or options["checkpoint_policy"] != policy
+                or row["policy"] != policy or row["stage_options_sha256"] != json_digest(options)
+                or any(row[field] != policy[field] for field in ("min_delta", "patience", "primary_metric"))):
+            raise ValueError(f"Resolved stage policy mismatch for {key}")
+    if budget["ordering_scenario"] != "horizon_plus_patience":
+        raise ValueError("Unexpected Q8 ordering scenario")
+    saved = json.loads((package / "sequential_30run_queue.json").read_text(encoding="utf-8"))
+    _check_order(saved)
+    order = order_by_duration(budget["architecture_hours"]["horizon_plus_patience"])
+    queue = build_queue(architecture_order=order)
+    if (saved["approved_architecture_order"] != order or saved["architecture_hours"] != budget["architecture_hours"]
+            or budget["approved_architecture_order"] != order
+            or budget["ordered_experiment_ids"] != queue["ordered_experiment_ids"]
+            or bindings["queue_order_sha256"] != queue["order_sha256"]):
+        raise ValueError("Q8 order does not match the recorded estimates")
 
 
 def _verify_budget_bindings(
@@ -188,6 +250,17 @@ def _verify_budget_bindings(
             errors.append(f"budget_approval.bindings.resolved_recipes.{arch} mismatch (expected={b_recipes.get(arch)!r}, actual={rec_sha!r})")
         if not rep_sha or b_reports.get(arch) != rep_sha:
             errors.append(f"budget_approval.bindings.resource_reports.{arch} mismatch (expected={b_reports.get(arch)!r}, actual={rep_sha!r})")
+    if budget.get("schema") == 3:
+        try:
+            proof = json.loads(receipt_path.read_text(encoding="utf-8"))
+            if budget["known_train_count"] != proof["exposures"]["samples"]["known_train"]:
+                raise ValueError("Q8 training count differs from receipt")
+            _verify_q8(budget, verified_preflight, data_path, recipes_map_path)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            errors.append(f"Q8 binding error: {exc}")
+        if (budget.get("koleo_batch_choice") in (None, "pending_researcher_review")
+                or budget.get("dinov3_lr_choice") in (None, "pending_researcher_review")):
+            errors.append("DINOv3 LR and KoLeo batch review pending")
     sig_assets = verified_preflight.get("siglip2_assets") or {}
     if "text_cache_fingerprint" in sig_assets:
         if bindings.get("siglip2_text_cache_fingerprint") != sig_assets["text_cache_fingerprint"]:
@@ -197,10 +270,9 @@ def _verify_budget_bindings(
     return errors
 
 
-def run_preflight(args, *, allow_dirty_repo: bool = False) -> dict[str, Any]:
+def run_preflight(args, *, allow_dirty_repo: bool = False, reuse_verified_receipt: bool = False) -> dict[str, Any]:
     """Execute a genuine no-training preflight across ALL 30 runs (never prints fake pass)."""
     import argparse as _ap
-    import importlib.util
 
     scripts_dir = str(ROOT / "scripts")
     if scripts_dir not in sys.path:
@@ -209,7 +281,11 @@ def run_preflight(args, *, allow_dirty_repo: bool = False) -> dict[str, Any]:
 
     reg = load_registry()
     entries = []
-    for arch in APPROVED_QUEUE_ORDER:
+    order = list(APPROVED_QUEUE_ORDER)
+    if args.budget_approval and Path(args.budget_approval).is_file():
+        budget = json.loads(Path(args.budget_approval).read_text(encoding="utf-8"))
+        order = budget.get("approved_architecture_order", order)
+    for arch in order:
         for cond in CONDITIONS:
             matches = [e for e in reg["experiments"].values() if e["architecture"] == arch and e["condition"] == cond]
             entries.extend(matches)
@@ -232,7 +308,8 @@ def run_preflight(args, *, allow_dirty_repo: bool = False) -> dict[str, Any]:
         class_mapping=Path(args.class_mapping) if args.class_mapping else None,
         config=None,
     )
-    pf = _rs.preflight_selection(ns, entries, allow_dirty_repo=allow_dirty_repo)
+    pf = _rs.preflight_selection(ns, entries, allow_dirty_repo=allow_dirty_repo,
+                                 reuse_verified_receipt=reuse_verified_receipt)
     blockers = list(pf["blockers"])
 
     budget_errors: list[str] = []
@@ -264,7 +341,8 @@ def run_preflight(args, *, allow_dirty_repo: bool = False) -> dict[str, Any]:
     return {
         "schema": 2,
         "mode": "no_training_preflight",
-        "approved_architecture_order": list(APPROVED_QUEUE_ORDER),
+        "receipt_reused": reuse_verified_receipt,
+        "approved_architecture_order": list(order),
         "checked_run_count": len(entries),
         "checked_experiments": [e["experiment_id"] for e in entries],
         "passed": not blockers,
@@ -282,9 +360,10 @@ def validate_launch_gate(args) -> dict[str, Any]:
             "Production queue launch is BLOCKED: missing --budget-approval JSON proving measured NVMe pilot budgets are approved."
         )
     budget = json.loads(Path(args.budget_approval).read_text(encoding="utf-8"))
-    if budget.get("approved") is not True or budget.get("q8_production_budget_finalized") is not True:
+    if (budget.get("approved") is not True or budget.get("q8_production_budget_finalized") is not True
+            or budget.get("launch_authorized") is not True):
         raise PermissionError(
-            "Production queue launch is BLOCKED: budget approval lacks approved=true and q8_production_budget_finalized=true."
+            "Production queue launch is BLOCKED: budget approval lacks approved=true, q8_production_budget_finalized=true or launch_authorized=true."
         )
     required_files = (
         "data", "receipt", "bucket_bank", "noise_atlas", "approval_map",
@@ -301,6 +380,12 @@ def validate_launch_gate(args) -> dict[str, Any]:
         missing.append("run_dir")
     if missing:
         raise PermissionError(f"Production queue launch is BLOCKED: missing required artifact(s): {missing}")
+    if budget.get("schema") != 3 or budget.get("stopping_mode") != EARLY_ONLY:
+        raise PermissionError("Production queue launch is BLOCKED: revised Q8 approval required")
+    from experiments.calibration import validate_for_production_approval
+
+    calibration = Path(args.data).parent / "final_nvme_batch_calibration_report.json"
+    validate_for_production_approval(json.loads(calibration.read_text(encoding="utf-8")))
     pf = run_preflight(args, allow_dirty_repo=False)
     if not pf["passed"]:
         raise PermissionError(
@@ -321,7 +406,11 @@ def _verify_registry_completed(state_entry: dict[str, Any]) -> bool:
         reg = json.loads(reg_path.read_text(encoding="utf-8"))
         if reg.get("completed_verified") is not True:
             return False
+        if reg.get("experiment_id", state_entry["experiment_id"]) != state_entry["experiment_id"]:
+            return False
         exp_sha = state_entry.get("final_checkpoint_sha256")
+        if reg.get("final_checkpoint") and _sha256(Path(reg["final_checkpoint"])) != exp_sha:
+            return False
         if exp_sha and reg.get("final_checkpoint_sha256") != exp_sha:
             return False
         return True
@@ -343,17 +432,26 @@ def execute_queue(
     Skips verified completed runs without re-executing them and stops cleanly on the
     first failure so operators can inspect and re-invoke with the same ``--state``.
     """
+    ids = _check_order(queue_spec)
     runner = runner or (lambda cmd: subprocess.run(cmd, check=False).returncode)
     run_dir.mkdir(parents=True, exist_ok=True)
     state_path.parent.mkdir(parents=True, exist_ok=True)
     with exclusive_writer(state_path.with_suffix(".lock")):
         if state_path.is_file():
             state = json.loads(state_path.read_text(encoding="utf-8"))
-            if state.get("approved_architecture_order") != queue_spec["approved_architecture_order"]:
+            if (state.get("approved_architecture_order") != queue_spec["approved_architecture_order"]
+                    or state.get("ordered_experiment_ids") != ids
+                    or state.get("order_sha256") != queue_spec["order_sha256"]
+                    or state.get("budget_approval_sha256") != queue_spec.get("budget_approval_sha256")
+                    or set(state["runs"]) != set(ids)
+                    or any(state["runs"][eid]["queue_position"] != i for i, eid in enumerate(ids, 1))):
                 raise ValueError("Existing queue_state.json order disagrees with approved queue order")
         else:
             state = {
-                "schema": 2,
+                "schema": 3,
+                "ordered_experiment_ids": ids,
+                "order_sha256": queue_spec["order_sha256"],
+                "budget_approval_sha256": queue_spec.get("budget_approval_sha256"),
                 "approved_architecture_order": list(queue_spec["approved_architecture_order"]),
                 "selection_condition": "foreground",
                 "created_at": _now_iso(),
@@ -396,7 +494,14 @@ def execute_queue(
             rec["last_error"] = None
             state["updated_at"] = _now_iso()
             _write_json_atomic(state_path, state)
-            rc = int(runner(cmd))
+            try:
+                rc = int(runner(cmd))
+            except (Exception, KeyboardInterrupt) as exc:
+                rec.update(status="PAUSED" if isinstance(exc, KeyboardInterrupt) else "FAILED",
+                           finished_at=_now_iso(), last_error=str(exc) or type(exc).__name__)
+                state["updated_at"] = _now_iso()
+                _write_json_atomic(state_path, state)
+                raise
             if rc != 0:
                 rec["status"] = "FAILED"
                 rec["finished_at"] = _now_iso()
@@ -443,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preflight", action="store_true", help="Run genuine no-training preflight across all 30 runs.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--allow-dirty-repo", action="store_true", help="Diagnostic preflight only (never allowed with --launch).")
+    parser.add_argument("--reuse-verified-receipt", action="store_true",
+                        help="Draft preflight only. Verify live metadata against the receipt without re-decoding images.")
     parser.add_argument("--budget-approval", type=Path, default=None)
     parser.add_argument("--data", type=Path, default=None)
     parser.add_argument("--receipt", type=Path, default=None)
@@ -460,19 +567,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args(argv)
 
+    if args.reuse_verified_receipt and (not args.preflight or args.launch):
+        parser.error("--reuse-verified-receipt requires --preflight without --launch")
     if args.preflight:
-        res = run_preflight(args, allow_dirty_repo=bool(args.allow_dirty_repo))
+        res = run_preflight(args, allow_dirty_repo=bool(args.allow_dirty_repo),
+                            reuse_verified_receipt=args.reuse_verified_receipt)
         text = json.dumps(res, indent=2) + "\n"
         if args.output is not None:
             args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(text, encoding="utf-8")
+            _write_json_atomic(args.output, res)
         else:
             print(text, end="")
         return 0 if res["passed"] else 1
 
     if args.launch:
         gate = validate_launch_gate(args)
-        queue_spec = build_queue(repeat=1, budget_finalized=True, launch_authorized=True)
+        queue_spec = build_queue(repeat=1, budget_finalized=True, launch_authorized=True,
+                                 architecture_order=gate["preflight"]["approved_architecture_order"])
         queue_spec["budget_approval_sha256"] = gate["budget_approval_sha256"]
         recipes_map = json.loads(Path(args.recipes_map).read_text(encoding="utf-8"))
         res_map = json.loads(Path(args.resource_reports_map).read_text(encoding="utf-8"))
@@ -514,7 +625,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": result["status"], "executed": len(result["executed"]), "skipped": len(result["skipped"])}, indent=2))
         return 0 if result["status"] in {"complete", "dry_run"} else 1
 
-    data = build_queue(repeat=1)
+    order = APPROVED_QUEUE_ORDER
+    if args.budget_approval:
+        order = json.loads(args.budget_approval.read_text(encoding="utf-8"))["approved_architecture_order"]
+    data = build_queue(repeat=1, architecture_order=order)
     text = json.dumps(data, indent=2) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)

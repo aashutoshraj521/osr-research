@@ -94,6 +94,15 @@ def relocated_acquisition_config(production, acquisition_root):
 
 
 def load_cohort(path, *, paired_options=False):
+    return _load_study(path, paired_options=paired_options, receipt=None)
+
+
+def verified_study_metadata(path, receipt):
+    """Inspect a receipt-bound study for planning only, without creating a training cohort."""
+    return _load_study(path, paired_options=True, receipt=receipt)
+
+
+def _load_study(path, *, paired_options, receipt):
     path = Path(path)
     spec = read_json(path)
     keys = {"bbox_root", "foreground_root", "class_split", "cohort", "production_config"}
@@ -213,7 +222,7 @@ def load_cohort(path, *, paired_options=False):
         with ParquetFile(table) as parquet:
             if parquet.metadata.num_rows != count or not parquet.schema_arrow.equals(schema):
                 raise ValueError(f"Production audit table count or schema differs: {table}")
-    if schema_version == "1.3.0":
+    if schema_version == "1.3.0" and receipt is None:
         _validate_v13_metadata_invariants(manifest)
     identity = {
         "manifest": digest(manifest), "cohort": digest(paths["cohort"]),
@@ -245,6 +254,18 @@ def load_cohort(path, *, paired_options=False):
 
         validate_partition_manifest(split_spec, require_approved=True, canonical_wnids=list(class_mapping))
     identity["dataset_class_mapping"] = json_digest(class_mapping)
+    if receipt is not None:
+        from collections import Counter
+        from .data import cohort_assignments
+
+        proof = read_json(receipt)
+        if (proof.get("schema") != 1 or proof.get("verified") is not True or proof.get("dataset") != identity
+                or proof.get("checked_images", 0) <= 0 or identity.get("selection_condition") != "foreground"):
+            raise ValueError("Verified planning receipt does not match the current NVMe study")
+        counts = Counter(cohort_assignments(paths["cohort"]).values())
+        if counts != proof["exposures"]["samples"]:
+            raise ValueError("Cohort counts differ from the verified receipt")
+        return Cohort(classes, [], identity, manifest, fg, archives)
     samples = paired_samples(manifest, paths["cohort"], classes, paths["bbox_root"], fg,
                              active=active)
     return Cohort(classes, samples, identity, manifest, fg, archives)

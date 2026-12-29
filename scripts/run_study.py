@@ -32,6 +32,7 @@ sys.path.insert(0, str(SRC))
 
 from convnextv2.config import load_config as load_convnextv2_config
 from dinov3.config import load_config as load_dinov3_config
+from experiments.q8 import completed, early_only, horizon, stage_options
 from experiments.study_registry import (
     ARCHITECTURES,
     CONDITIONS,
@@ -128,9 +129,11 @@ def inspect_resnet50_completion(run_dir: Path, profile: str, repeat: int, config
                 "found": state.get("format"),
                 "expected": expected_fmt,
             }
+        if state.get("identity", {}).get("recipe", config) != config:
+            raise ValueError("Checkpoint recipe mismatch")
         epoch = int(state["epoch"])
-        target_epochs = int(config["training"]["epochs"])
-        if epoch == target_epochs or state.get("selection", {}).get("stopping_reason") == "early_stopping":
+        options = config["training"]
+        if completed(options, state, epoch, "epochs"):
             best_latest = profile_dir / "best" / "latest.json"
             if not best_latest.is_file():
                 return {"action": "error", "status": "missing_best_checkpoint", "profile_dir": str(profile_dir)}
@@ -148,7 +151,7 @@ def inspect_resnet50_completion(run_dir: Path, profile: str, repeat: int, config
                 "selection": selection_summary(state, profile_dir),
                 "final_checkpoint": str(best_path),
             }
-        if 0 < epoch < target_epochs:
+        if epoch > 0 and (early_only(options) or epoch < options["epochs"]):
             return {
                 "action": "resume",
                 "status": "in_progress_resumable",
@@ -272,6 +275,10 @@ def _inspect_registry_stage(
                     "found": run_rec.get("recipe_sha256"),
                 }
             if reg.get("status") in {"completed", "experimentally_verified"}:
+                section = "stage1" if expected_stage.startswith("stage1") else "stage2"
+                options = run_rec.get("recipe", {}).get(section)
+                if options and early_only(options) and not completed(options, prog, epoch, "epochs"):
+                    raise ValueError("Incomplete early-stopping stage marked completed")
                 if reg.get("progress_sha256") != digest(prog_path):
                     return {"action": "error", "status": "progress_hash_mismatch", "stage_dir": str(stage_dir)}
                 out: dict[str, Any] = {
@@ -335,6 +342,8 @@ def _inspect_dinov3_stage(
         identity = state.get("identity") or {}
         if config is not None:
             expected_cfg_sha = json_digest(config)
+            if "recipe" in identity and json_digest(identity["recipe"]) != expected_cfg_sha:
+                raise ValueError("Checkpoint recipe mismatch")
             found_cfg_sha = identity.get("config_sha256") or identity.get("recipe_sha256")
             if found_cfg_sha is not None and found_cfg_sha != expected_cfg_sha:
                 return {
@@ -356,12 +365,9 @@ def _inspect_dinov3_stage(
         if config is None:
             return {"action": "resume", "status": "in_progress_config_unverified", "stage_dir": str(stage_dir), "progress": progress}
         if stage_id in {"ssl", "gram"}:
-            target = int(config["gram"]["steps"] if stage_id == "gram" else config["optimizer"]["steps"])
-            stopping = (state.get("selection") or {}).get("stopping_reason")
-            done = int(progress["step"]) == target or stopping in {"early_stopping", "maximum_budget"}
+            done = completed(stage_options(config, "dinov3:" + stage_id), state, progress["step"], "steps")
         else:
-            target = int(config["linear"]["epochs"])
-            done = int(progress["epoch"]) == target or state.get("selection", {}).get("stopping_reason") == "early_stopping"
+            done = completed(config["linear"], state, progress["epoch"], "epochs")
         sha = digest(ckpt_path)
         if done:
             selected = stage_dir / "best.pt"
@@ -414,6 +420,8 @@ def _inspect_convnextv2_stage(
         identity = state.get("identity") or {}
         if config is not None:
             expected_cfg_sha = json_digest(config)
+            if "recipe" in identity and json_digest(identity["recipe"]) != expected_cfg_sha:
+                raise ValueError("Checkpoint recipe mismatch")
             found_cfg_sha = identity.get("config_sha256")
             if found_cfg_sha is not None and found_cfg_sha != expected_cfg_sha:
                 return {
@@ -432,9 +440,8 @@ def _inspect_convnextv2_stage(
                 "found": identity.get("parent_sha256"),
             }
         key = "pretrain" if stage_id == "fcmae_pretrain" else "finetune"
-        target_steps = None if config is None else config[key]["steps"]
         done_steps = int(state["progress"]["optimizer_steps"])
-        if target_steps is not None and (done_steps == int(target_steps) or state.get("selection", {}).get("stopping_reason") == "early_stopping"):
+        if config is not None and completed(config[key], state, done_steps, "steps"):
             best = state["best_checkpoint"]
             best_path = stage_dir / "best.pt"
             if not best_path.is_file() or digest(best_path) != best["sha256"]:
@@ -484,9 +491,10 @@ def _inspect_siglip2_stage(exp_dir: Path, config: dict[str, Any]) -> dict[str, A
         state = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         if state.get("format") != "osr-siglip2-v1":
             return {"action": "error", "status": "incompatible_checkpoint_format", "stage_dir": str(exp_dir)}
+        if state.get("identity", {}).get("recipe", config) != config:
+            raise ValueError("Checkpoint recipe mismatch")
         epoch = int(state["epoch"])
-        target = int(config["training"]["epochs"])
-        if epoch == target or state.get("selection", {}).get("stopping_reason") == "early_stopping":
+        if completed(config["training"], state, epoch, "epochs"):
             best_ptr = exp_dir / "best" / "latest.json"
             if not best_ptr.is_file():
                 return {"action": "error", "status": "missing_best_checkpoint", "stage_dir": str(exp_dir)}
@@ -571,11 +579,11 @@ def inspect_experiment_completion(
         s1 = _inspect_dinov3_stage(exp_dir / "ssl", "ssl", cfg)
         s2 = _inspect_dinov3_stage(
             exp_dir / "gram", "gram", cfg,
-            expected_parent_sha256=s1.get("latest_sha256") if s1["action"] == "skip" else None,
+            expected_parent_sha256=s1.get("best_sha256") if s1["action"] == "skip" else None,
         )
         s3 = _inspect_dinov3_stage(
             exp_dir / "linear" / "gram", "linear_probe", cfg,
-            expected_parent_sha256=s2.get("latest_sha256") if s2["action"] == "skip" else None,
+            expected_parent_sha256=s2.get("best_sha256") if s2["action"] == "skip" else None,
         )
         stages = {"ssl": s1, "gram": s2, "linear_probe": s3}
         overall = "error" if any(s["action"] == "error" for s in stages.values()) else (
@@ -824,7 +832,8 @@ def build_resnet50_execution_plan(
     if not 1 <= repeat <= max_repeats:
         raise ValueError(f"repeat {repeat} outside supported range 1..{max_repeats}")
     approval_map = read_json(approval_map_path) if (approval_map_path and approval_map_path.is_file()) else {}
-    epochs_per_run = int(config["training"]["epochs"])
+    options = config["training"]
+    epochs_per_run = None if early_only(options) else options["epochs"]
     init_path = Path(run_dir) / f"repeat-{repeat}" / "initialization.json"
     init_sha = read_json(init_path).get("sha256") if init_path.is_file() else None
 
@@ -853,7 +862,8 @@ def build_resnet50_execution_plan(
             cmd.append("--resume")
         jobs.append({
             "order": len(jobs) + 1, "profile": profile, "condition": DYNAMIC_PROFILES[profile],
-            "repeat": repeat, "epochs": epochs_per_run, "stage_approval_id": f"train:{profile}",
+            "repeat": repeat, "epochs": epochs_per_run, "schedule_epochs": horizon(options, "epochs"),
+            "stopping_mode": options.get("stopping_mode", "finite"), "stage_approval_id": f"train:{profile}",
             "completion": completion, "command": cmd,
         })
 
@@ -862,7 +872,8 @@ def build_resnet50_execution_plan(
         "execution_mode": "sequential_single_gpu", "concurrent_gpu_jobs_allowed": False,
         "primary_conditions": len(ORDERED_RESNET_PROFILES), "repeat": repeat,
         "initial_repeats_policy": config["repeats"], "planned_runs": len(jobs),
-        "epochs_per_run": epochs_per_run, "total_model_epochs_for_repeat": len(jobs) * epochs_per_run,
+        "epochs_per_run": epochs_per_run, "total_model_epochs_for_repeat": (
+            len(jobs) * epochs_per_run if epochs_per_run is not None else None),
         "seed_policy": repeat_policy(repeat, run_prefix="resnet50-dynamic-v2"),
         "shared_initialization_sha256": init_sha, "config_sha256": json_digest(config),
         "checkpoint_format": checkpoint_format_for(config), "jobs": jobs,
@@ -1094,8 +1105,8 @@ def _verify_resource_report(path: Path | None, cfg: dict[str, Any], arch: str, e
     if path is None or not path.is_file():
         raise ValueError(f"{exp_id}: missing approved resource report JSON for architecture {arch!r}")
     data = read_json(path)
-    if not isinstance(data, dict) or data.get("approved") is not True:
-        raise ValueError(f"{exp_id}: resource report lacks approved=true: {path}")
+    if not isinstance(data, dict):
+        raise ValueError(f"{exp_id}: invalid resource report: {path}")
     expected_sha = json_digest(cfg)
     actual_sha = data.get("recipe_sha256")
     if actual_sha != expected_sha:
@@ -1103,6 +1114,8 @@ def _verify_resource_report(path: Path | None, cfg: dict[str, Any], arch: str, e
             f"{exp_id}: resource report recipe_sha256 ({actual_sha}) disagrees with "
             f"resolved {arch} recipe ({expected_sha})"
         )
+    if data.get("approved") is not True:
+        raise ValueError(f"{exp_id}: resource report lacks approved=true: {path}")
     if arch == "resnet50":
         from check_resnet50_readiness import _check_hardware_budget
 
@@ -1112,13 +1125,14 @@ def _verify_resource_report(path: Path | None, cfg: dict[str, Any], arch: str, e
     return digest(path)
 
 
-def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo: bool = False) -> dict[str, Any]:
+def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo: bool = False,
+                        reuse_verified_receipt: bool = False) -> dict[str, Any]:
     """Fail-closed full preflight across ALL selected experiments before launching ANY training."""
     from experiments.adapters import load_atlas_for_bank, load_bucket_bank_dict
     from experiments.partition import validate_partition_manifest
     from resnet50.buckets import load_bank as load_resnet_bank, validate_bank_training_budget
     from standard_vit.evidence import git_commit, validate_approval
-    from standard_vit.study import check_receipt, load_cohort
+    from standard_vit.study import check_receipt, load_cohort, verified_study_metadata
 
     blockers: list[str] = []
     verified: dict[str, Any] = {"experiments": {}}
@@ -1161,7 +1175,11 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
             except Exception as exc:
                 blockers.append(f"Class partition check failed: {exc}")
         try:
-            cohort = load_cohort(args.data, paired_options=True)
+            if reuse_verified_receipt:
+                cohort = verified_study_metadata(args.data, args.receipt)
+                verified["receipt_check"] = "verified_receipt_and_live_metadata"
+            else:
+                cohort = load_cohort(args.data, paired_options=True)
             verified["dataset_identity_sha256"] = json_digest(cohort.identity)
             if "relocated_dataset_root" in cohort.identity:
                 verified["relocated_dataset_root"] = cohort.identity["relocated_dataset_root"]
@@ -1170,7 +1188,8 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
             blockers.append(f"Dataset/relocation gate failed: {exc}")
         if cohort is not None and args.receipt and args.receipt.is_file():
             try:
-                check_receipt(cohort, args.receipt)
+                if not reuse_verified_receipt:
+                    check_receipt(cohort, args.receipt)
                 receipt_sha = digest(args.receipt)
                 verified["dataset_receipt_sha256"] = receipt_sha
             except Exception as exc:
@@ -1205,6 +1224,7 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
     verified["resource_reports"] = {}
     siglip2_checked: dict[str, Any] | None = None
     bank_cache: dict[str, dict[str, Any]] = {}
+    atlas_checks = set()
     for entry in entries:
         exp_id = entry["experiment_id"]
         arch = entry["architecture"]
@@ -1221,6 +1241,8 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
             cfg_path, cfg = _load_architecture_config(entry, cfg_path)
             exp_info["recipe_path"] = str(cfg_path.resolve())
             exp_info["recipe_sha256"] = json_digest(cfg)
+            if cohort is not None and cohort.identity.get("selection_condition") != "foreground":
+                raise ValueError("Study selection requires foreground validation")
             verified["resolved_recipes"][arch] = {
                 "path": str(cfg_path.resolve()),
                 "recipe_sha256": exp_info["recipe_sha256"],
@@ -1257,13 +1279,12 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
                     if arch == "resnet50" and cfg is not None:
                         if digest(args.noise_atlas) != cfg["dynamic"]["noise_atlas_sha256"]:
                             raise ValueError("Noise atlas SHA-256 differs from recipe dynamic.noise_atlas_sha256")
-                    load_atlas_for_bank(
-                        args.noise_atlas,
-                        args.bucket_bank,
-                        bank_cache[arch],
-                        cohort.classes.classes,
-                        cohort.manifest.parent / "class_mapping.json",
-                    )
+                    bank = bank_cache[arch]
+                    atlas_key = (digest(args.noise_atlas), json_digest(bank))
+                    if atlas_key not in atlas_checks:
+                        load_atlas_for_bank(args.noise_atlas, args.bucket_bank, bank,
+                                            cohort.classes.classes, cohort.manifest.parent / "class_mapping.json")
+                        atlas_checks.add(atlas_key)
                     exp_info["noise_atlas_sha256"] = digest(args.noise_atlas)
                 except Exception as exc:
                     blockers.append(f"{exp_id}: noise atlas verification failed: {exc}")
@@ -1281,6 +1302,11 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
                     }
             except Exception as exc:
                 blockers.append(str(exc))
+                if res_report_path and res_report_path.is_file():
+                    verified["resource_reports"][arch] = {
+                        "path": str(res_report_path.resolve()), "sha256": digest(res_report_path),
+                        "recipe_sha256": exp_info["recipe_sha256"], "approved": False,
+                    }
 
         if arch == "siglip2" and cfg is not None:
             if siglip2_checked is None:
@@ -1326,6 +1352,16 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
                 blockers.append(f"{exp_id}:{sid}: missing approval entry in --approval-map")
                 continue
             appr_file = Path(resolved["path"])
+            if cfg is not None and early_only(stage_options(cfg, f"{arch}:{sid}")):
+                approval = approval_map[key]
+                if (approval.get("recipe_sha256") != json_digest(cfg)
+                        or approval.get("stage_options_sha256") != json_digest(stage_options(cfg, f"{arch}:{sid}"))
+                        or approval.get("checkpoint_policy_sha256") != digest(ROOT / "configs/checkpoint_policy.json")):
+                    blockers.append(f"{exp_id}:{sid}: stale stage approval policy binding")
+                    continue
+                if approval.get("approved") is not True and appr_file.is_file():
+                    blockers.append(f"{exp_id}:{sid}: stage approval lacks approved=true")
+                    continue
             if not appr_file.is_file():
                 blockers.append(f"{exp_id}:{sid}: approval file does not exist: {appr_file}")
                 continue

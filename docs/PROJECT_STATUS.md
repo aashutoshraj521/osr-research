@@ -1,5 +1,21 @@
 # Project status
 
+## Revised Q8 draft and no-training verification (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Current phase** Pre-training readiness. Stopped at the researcher approval boundary.
+- **Approved work** Implement the revised Q8 stopping policy, correct pilot scaling, test, prepare the comparison and refresh the unapproved draft.
+- **Completed implementation** Eleven stages use early stopping with positive continuation LR, verified best-weight transfer and resume checks. The queue binds the 30 experiment IDs in estimated duration order. The [implementation record](IMPLEMENTATION_RECORD.md) and [experiment plan](EXPERIMENT_PLAN.md) govern the policy.
+- **Files** Updated the six trainer and recipe paths, shared Q8 policy, stage verification, pilot, queue and approval tools and focused tests. The external package contains six recipes, six resource reports, 55 stage entries, the queue and the DINOv3 comparison.
+- **Commands** Project venv with PYTHONPATH set to the root, src, tests and scripts. Ran python -B -m unittest test_q8_early_only test_q8_readiness test_checkpoint_policy test_bounded_pilots test_approval_package test_launch_integration test_approved_decisions_q1_q13 test_optimization_policy test_resnet50_adaptive test_dinov3 test_convnextv2 test_siglip2 test_vit_supcon test_hiera_mae test_batch_calibration test_revision_readiness test_pretraining_integration test_resnet50_dynamic test_resnet50 test_production_approval -v, scripts/run_study.py --validate, scripts/optimization_policy.py validate-recipes, scripts/run_bounded_pilots.py --dry-run-plan --dino-comparison, scripts/build_approval_package.py and scripts/train_queue.py --preflight --reuse-verified-receipt with the NVMe study and package bindings.
+- **Results** The draft reuses the verified 906,198-image receipt and 412,580 known training samples. The horizon-plus-patience scenario gives 3,816.67 hours. The halfway scenario gives 3,018.08 hours. Order in the first scenario is SigLIP 2 (118.56 h), ResNet-50 (144.06 h), ViT (315.96 h), Hiera (321.30 h), ConvNeXt V2 (863.52 h), DINOv3 (2,053.27 h). The [decision record](RESEARCH_DECISIONS.md) explains the assumptions.
+- **Verification** 135 focused tests passed in 142.748 seconds with exit code 0. Registry, reference recipes, dry plan, package builder and hash checks passed. Diagnostic preflight checked 30 runs with zero non-approval blockers. The 89 blockers comprise 55 unsigned stages, 30 resource checks, three Q8 flags and pending DINOv3 review. The draft diagnostic checks live metadata against the receipt. Full image verification remains part of the launch gate.
+- **Limitations** Timing scenarios assume convergence and checkpoint overhead. The old DINOv3 pilot rates were double-scaled. The corrected comparison is a plan only. See [defects](BUG_TRACKER.md).
+- **Pending work** Await explicit authorization before any corrected comparison. The current phase ends with the unapproved draft. No training or pilot launched.
+- **Decisions requiring review** DINOv3 LR and KoLeo batch, draft candidates, calibration, resource reports, signed stage approvals, Q8 approval and explicit launch.
+- **Supporting files** C:/OSR-Training/study/approval_package/APPROVAL_PACKAGE.json, q8_production_budget_approval.json, sequential_30run_queue.json, dinov3_comparison_plan.json and preflight_diagnostic_unapproved.json. The verified dataset receipt is C:/OSR-Training/v1.3-c0/dataset-receipt.json.
+- **Git** Baseline e0a40d0. Locate the implementation commit with git log -1 --format=%H -- src/experiments/q8.py.
+
 ## Final 11-stage pilots, approval package & 30-run preflight gate (2026-12-28)
 
 - **Last updated** 2026-12-28 IST.

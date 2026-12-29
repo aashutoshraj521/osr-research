@@ -6,7 +6,8 @@ from hashlib import sha256
 from pathlib import Path
 
 import torch
-from experiments.checkpointing import CheckpointManager, classification_validation, publish_checkpoint
+from experiments.q8 import at_limit, completed as stage_completed, early_only, epochs, horizon
+from experiments.checkpointing import recover_best, stage_monitor, classification_validation, publish_checkpoint
 from timm.optim import param_groups_weight_decay
 
 from convnextv2.data import epoch_groups, loader
@@ -92,18 +93,23 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
     updates, dropped = divmod(len(train), effective)
     if not updates:
         raise ValueError("Known training sample count is below the effective batch size")
-    schedule = {**training, "steps": updates * training["epochs"],
+    schedule = {**training, "schedule_steps" if early_only(training) else "steps": updates * horizon(training, "epochs"),
                 "warmup_steps": updates * training["warmup_epochs"]}
     optimizer = torch.optim.AdamW(param_groups_weight_decay(model, training["weight_decay"]),
                                   lr=training["lr"], foreach=False)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: learning_rate_multiplier(step, schedule))
     scaler = torch.amp.GradScaler(device.type, enabled=dtype == torch.float16)
     sampler = torch.Generator()
-    budget = {"effective_batch_size": effective, "updates_per_epoch": updates, "epochs": training["epochs"],
+    budget = {"effective_batch_size": effective, "updates_per_epoch": updates,
               "training_samples": len(train), "known_validation_samples": sum(row.partition == "known_validation" for row in validation.rows), "unknown_validation_samples": sum(row.partition == "unknown_validation" for row in validation.rows),
-              "planned_optimizer_steps": schedule["steps"], "dropped_tail_per_epoch": dropped,
-              "planned_sample_exposures": schedule["steps"] * effective}
-    monitor = CheckpointManager(stage_key="siglip2:finetune", warmup=training["warmup_epochs"])
+              "dropped_tail_per_epoch": dropped}
+    if early_only(training):
+        budget.update(stopping_mode=training["stopping_mode"], schedule_epochs=training["schedule_epochs"],
+                      schedule_steps=schedule["schedule_steps"])
+    else:
+        budget.update(epochs=training["epochs"], planned_optimizer_steps=schedule["steps"],
+                      planned_sample_exposures=schedule["steps"] * effective)
+    monitor = stage_monitor("siglip2:finetune", training, warmup=training["warmup_epochs"])
     record = best_record = best_metric = None
     completed = 0
     if resume:
@@ -120,9 +126,10 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
         if record["optimizer_steps"] != completed * updates or state["global_step"] != completed * updates:
             raise ValueError("Stored optimizer progress disagrees with the epoch boundary")
         monitor.load_state(state["selection"])
+        recover_best(root / "best" / best_record["path"], root / "best.pt", best_record["sha256"])
         del state
     report({"budget": budget, "provenance": provenance})
-    for epoch in range(completed, training["epochs"]):
+    for epoch in epochs(training, completed):
         if monitor.stopped:
             break
         started = time.perf_counter()
@@ -137,7 +144,7 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
             scheduler.step()
         metrics = validate(model, validation, base, device)
         step = (epoch + 1) * updates
-        if monitor.observe(epoch + 1, metrics, limit=epoch + 1 == training["epochs"]):
+        if monitor.observe(epoch + 1, metrics, limit=at_limit(training, epoch + 1, "epochs")):
             best_metric = monitor.state["best_metric"]
             best_record = save_checkpoint(root / "best", base, step, best_record,
                                           checkpoint_format=CHECKPOINT_FORMAT, model=model.state_dict(),
@@ -166,7 +173,7 @@ def fit(model, train, validation, root, base, device, *, resume=False, report=pr
 
 def restore_best(model, root, base):
     final, _ = read_checkpoint(root, base, checkpoint_format=CHECKPOINT_FORMAT)
-    if not final.get("selection", {}).get("stopping_reason") and final["epoch"] != base["recipe"]["training"]["epochs"]:
+    if not stage_completed(base["recipe"]["training"], final, final["epoch"], "epochs"):
         raise ValueError("Complete the configured run before evaluating its best checkpoint")
     best_record = final["best_checkpoint"]
     if digest(root / "best.pt") != best_record["sha256"]:

@@ -234,7 +234,8 @@ class DynamicPreprocessingTests(unittest.TestCase):
 
             def __getitem__(self, index):
                 row = self.rows[index]
-                return {"image": torch.ones((2, *self.shapes[index])) * (index + 1), "label": row.label}
+                return {"image": torch.ones((2, *self.shapes[index])) * (index + 1), "label": row.label,
+                        "partition": row.partition}
 
             def batch_sampler(self, size):
                 return BucketBatchSampler(self.shapes, size, epoch=self.epoch, run_id=self.seed_run,

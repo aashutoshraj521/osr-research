@@ -125,6 +125,9 @@ def validate_recipe(path_or_dict: Path | str | dict) -> dict:
     if not isinstance(settings, dict):
         raise ValueError("Hiera-MAE recipe must be a JSON object")
 
+    from experiments.q8 import validation_view
+    original = settings
+    settings = validation_view(original, "hiera")
     expected_top = {
         "backbone",
         "official_reference_commit",
@@ -247,7 +250,7 @@ def validate_recipe(path_or_dict: Path | str | dict) -> dict:
     et = _require_finite(settings, "energy_temperature")
     if not 0 < ka <= 1 or et <= 0:
         raise ValueError("known_acceptance must be in (0, 1] and energy_temperature > 0")
-    return settings
+    return original
 
 
 def require_training_authorization(profile: dict, authorized: bool) -> None:

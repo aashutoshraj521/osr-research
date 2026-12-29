@@ -85,7 +85,7 @@ class _Inputs:
         row = self.rows[index]
         # Distinct deterministic tensors per sample so ordering, batching, and scaling matter.
         value = torch.arange(1, 3, dtype=torch.float32).view(2, 1, 1) * (index + 1) / len(self.rows)
-        return {"image": value.expand(2, *self.shapes[index]).clone(), "label": row.label}
+        return {"image": value.expand(2, *self.shapes[index]).clone(), "label": row.label, "partition": row.partition}
 
     def batch_sampler(self, size):
         return BucketBatchSampler(
