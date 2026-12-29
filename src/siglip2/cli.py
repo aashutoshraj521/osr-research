@@ -73,6 +73,8 @@ def parse_args(argv):
         if name == "diagnostics":
             command.add_argument("--probes", type=Path, required=True)
             command.add_argument("--attribution", action="store_true")
+            command.add_argument("--overlay-dir", type=Path)
+            command.add_argument("--osr-calibration", type=Path)
         if name == "predict":
             command.add_argument("--image", type=Path, nargs="+", required=True)
     args = parser.parse_args(argv)
@@ -273,8 +275,13 @@ def main(argv=None):
                                provenance, args.scores, reference=reference, retrieval=args.retrieval)
             write_json(args.output, {**provenance, **results})
         elif args.action == "diagnostics":
-            results = diagnostic_report(model, cohort, settings, device, read_json(args.probes),
-                                        attribution=args.attribution)
+            from standard_vit.semantic import resolve_mls_threshold
+
+            mls_thr = resolve_mls_threshold(args.osr_calibration, expected_checkpoint_sha256=checkpoint["sha256"])
+            results = diagnostic_report(
+                model, cohort, settings, device, read_json(args.probes),
+                attribution=args.attribution, osr_threshold=mls_thr, overlay_dir=args.overlay_dir,
+            )
             write_json(args.output, {**provenance, "probes_sha256": digest(args.probes),
                                      "feature_representation": "unit_normalized_native_pool", **results})
         else:

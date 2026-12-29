@@ -48,8 +48,9 @@ class Siglip2Classifier(nn.Module):
         interpolate = hw != (self.input_size, self.input_size)
         if not interpolate:
             return self.vision(pixel_values=images, interpolate_pos_encoding=False).pooler_output
-        # Differentiable deterministic bicubic pos_embed interpolation (BUG-025 Option A).
-        emb = self.vision.embeddings
+        # Differentiable deterministic bicubic pos_embed interpolation (BUG-025 Option A / BUG-051).
+        vm = self.vision.vision_model if hasattr(self.vision, "vision_model") else self.vision
+        emb = vm.embeddings
         target_dtype = emb.patch_embedding.weight.dtype
         patch_embeds = emb.patch_embedding(images.to(dtype=target_dtype))
         hidden_states = patch_embeds.flatten(2).transpose(1, 2)
@@ -63,9 +64,9 @@ class Siglip2Classifier(nn.Module):
         )
         patch_pos_embed = patch_pos_embed.permute(0, 2, 3, 1).view(1, -1, dim).to(hidden_states.dtype)
         hidden_states = hidden_states + patch_pos_embed
-        encoder_outputs = self.vision.encoder(inputs_embeds=hidden_states)
-        last_hidden_state = self.vision.post_layernorm(encoder_outputs.last_hidden_state)
-        return self.vision.head(last_hidden_state) if self.vision.use_head else last_hidden_state
+        encoder_outputs = vm.encoder(inputs_embeds=hidden_states)
+        last_hidden_state = vm.post_layernorm(encoder_outputs.last_hidden_state)
+        return vm.head(last_hidden_state) if vm.use_head else last_hidden_state
 
     def matching(self, pooled):
         with torch.autocast(pooled.device.type, enabled=False):

@@ -581,24 +581,86 @@ def build_common_evaluation_plan(
 
         # Secondary frozen-feature One-vs-Rest evaluator (NEVER counted in 660 primary combinations).
         ovr_out = exp_out / "secondary" / "ovr"
+        ovr_head = ovr_out / "ovr-head.zip"
+        ovr_cal = ovr_out / "ovr-calibration.json"
+        ovr_fit_appr, ovr_fit_key = _resolve_osr_approval(
+            osr_apprs, osr_approval_map_path, [f"{exp_id}:fit:secondary_ovr"]
+        )
+        ovr_fit_cmd = [
+            python_exe, "-B", str(ROOT / "scripts" / "osr.py"), "--config", str(osr_config_path), "fit-ovr",
+            "--data", data_arg, "--receipt", receipt_arg,
+            "--approval", (ovr_fit_appr["path"] if ovr_fit_appr else f"<APPROVAL_{ovr_fit_key}>"),
+            "--approval-sha256", (ovr_fit_appr["sha256"] if ovr_fit_appr else f"<SHA256_{ovr_fit_key}>"),
+            "--checkpoint", ckpt_arg,
+            "--train-features", str(fit_pq),
+            "--val-features", str(val_pq),
+            "--view", cal_ref_view,
+            "--head-output", str(ovr_head),
+            "--calibration-output", str(ovr_cal),
+        ]
+        if rec_appr_arg:
+            ovr_fit_cmd.extend(["--recognition-approval", rec_appr_arg])
+        ovr_eval_entries: dict[str, dict[str, Any]] = {}
+        for view in COMMON_TEST_VIEWS:
+            ovr_ev_appr, ovr_ev_key = _resolve_osr_approval(
+                osr_apprs, osr_approval_map_path, [f"{exp_id}:evaluate:secondary_ovr:{view}"]
+            )
+            ovr_ev_out = ovr_out / f"ovr-{view}.json"
+            ovr_ev_cmd = [
+                python_exe, "-B", str(ROOT / "scripts" / "osr.py"), "--config", str(osr_config_path), "evaluate-ovr",
+                "--data", data_arg, "--receipt", receipt_arg,
+                "--approval", (ovr_ev_appr["path"] if ovr_ev_appr else f"<APPROVAL_{ovr_ev_key}>"),
+                "--approval-sha256", (ovr_ev_appr["sha256"] if ovr_ev_appr else f"<SHA256_{ovr_ev_key}>"),
+                "--checkpoint", ckpt_arg,
+                "--features", str(slice_paths[(view, "known_test")]), str(slice_paths[(view, "unknown_test")]),
+                "--view", view,
+                "--head", str(ovr_head),
+                "--calibration", str(ovr_cal),
+                "--output", str(ovr_ev_out),
+            ]
+            if rec_appr_arg:
+                ovr_ev_cmd.extend(["--recognition-approval", rec_appr_arg])
+            ovr_eval_entries[view] = {
+                "output_json": str(ovr_ev_out),
+                "approval_key": ovr_ev_key,
+                "command": ovr_ev_cmd,
+            }
         secondary_ovr_pipeline.append({
             "experiment_id": exp_id,
             "architecture": arch,
             "evaluator_role": "secondary_frozen_feature_ovr",
             "counted_in_primary_660": False,
             "retrains_backbone": False,
+            "osr_config_sha256": osr_cfg_sha,
+            "fit_view": cal_ref_view,
             "train_features": str(fit_pq),
             "val_features": str(val_pq),
+            "head_path": str(ovr_head),
+            "calibration_path": str(ovr_cal),
+            "fit_approval_key": ovr_fit_key,
+            "fit_command": ovr_fit_cmd,
             "test_features": {
                 view: [str(slice_paths[(view, "known_test")]), str(slice_paths[(view, "unknown_test")])]
                 for view in COMMON_TEST_VIEWS
             },
             "siglip2_native_sigmoid_distinct": (arch == "siglip2"),
-            "outputs": {view: str(ovr_out / f"ovr-{view}.json") for view in COMMON_TEST_VIEWS},
+            "evaluations": ovr_eval_entries,
+            "outputs": {view: info["output_json"] for view, info in ovr_eval_entries.items()},
         })
 
         # Comprehensive semantic representation analysis (retrieval, geometry, rank, unknown sep, PCA+UMAP).
         sem_out = exp_out / "semantic"
+        sem_json = sem_out / "semantic-analysis.json"
+        sem_plots = sem_out / "plots"
+        sem_cmd = [
+            python_exe, "-B", str(ROOT / "scripts" / "semantic_analysis.py"),
+            "--reference", str(fit_pq),
+            "--original", str(slice_paths[("original", "known_test")]), str(slice_paths[("original", "unknown_test")]),
+            "--foreground", str(slice_paths[("foreground", "known_test")]), str(slice_paths[("foreground", "unknown_test")]),
+            "--projection", "both",
+            "--plot-dir", str(sem_plots),
+            "--output", str(sem_json),
+        ]
         semantic_analyses.append({
             "experiment_id": exp_id,
             "architecture": arch,
@@ -616,10 +678,13 @@ def build_common_evaluation_plan(
                 "feature_geometry_and_silhouette", "effective_rank_and_diversity",
                 "adjacent_unknown_separability", "pca_and_umap_projections",
             ],
-            "output_json": str(sem_out / "semantic-analysis.json"),
-            "plot_dir": str(sem_out / "plots"),
+            "output_json": str(sem_json),
+            "plot_dir": str(sem_plots),
+            "command": sem_cmd,
         })
 
+        mls_cal_path = osr_dir / "mls-calibration.json"
+        overlay_dir = exp_out / "diagnostics" / "overlays"
         diag_cmd: list[str] | None = None
         if probes_path is not None and arch == "siglip2":
             cache_flags = ["--cache-dir", cache_arg] if cache_arg else []
@@ -628,6 +693,8 @@ def build_common_evaluation_plan(
                 "--config", cfg_arg, *cache_flags, "--profile", exp_id, "--repeat", str(repeat),
                 "--data", data_arg, "--run-dir", str(run_root / "siglip2"),
                 "--device", device, "--bucket-bank", bank_arg, "--probes", str(probes_path),
+                "--attribution", "--overlay-dir", str(overlay_dir),
+                "--osr-calibration", str(mls_cal_path),
                 "--output", str(exp_out / "diagnostics" / "probes.json"),
             ]
         elif probes_path is not None:
@@ -637,7 +704,13 @@ def build_common_evaluation_plan(
                 stem=exp_out / "diagnostics" / "probes", bank_arg=bank_arg,
                 cfg_arg=cfg_arg, device=device, cache_dir_arg=cache_arg,
             )
-            diag_cmd.extend(["--probes", str(probes_path)])
+            attr_flag = "--input-gradient" if arch in {"vit", "hiera"} else "--attribution"
+            diag_cmd.extend([
+                "--probes", str(probes_path),
+                attr_flag,
+                "--overlay-dir", str(overlay_dir),
+                "--osr-calibration", str(mls_cal_path),
+            ])
         if probes_path is not None:
             if allow_oracle_diagnostic != (read_json(probes_path).get("allow_oracle") is True):
                 raise ValueError("Oracle diagnostic requires matching explicit flag and probe specification")
@@ -649,6 +722,9 @@ def build_common_evaluation_plan(
             "diagnostic_modes": ["EVAL_ORIGINAL", "EVAL_BLACK_BG", *PRIMARY_DIAGNOSTICS, "EVAL_PADDING_ONLY"],
             "status": "planned" if diag_cmd else "deferred_no_probes",
             "output_json": str(diag_output) if diag_cmd else None,
+            "overlay_dir": str(overlay_dir) if diag_cmd else None,
+            "mls_calibration_path": str(mls_cal_path) if diag_cmd else None,
+            "attribution_enabled": bool(diag_cmd),
             "probes_path": str(probes_path) if probes_path else None,
             "probes_sha256": digest(probes_path) if probes_path else None,
             "diagnostic_command": diag_cmd,
@@ -748,9 +824,18 @@ def _execute_verified_step(
     }
 
 
-def _aggregate_reports(plan: dict[str, Any], output_dir: Path, repeat: int, execution_log: list[dict[str, Any]]) -> dict[str, Any]:
+def _aggregate_reports(
+    plan: dict[str, Any],
+    output_dir: Path,
+    repeat: int,
+    execution_log: list[dict[str, Any]],
+    *,
+    paired_comparisons: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     by_exp: dict[str, dict[str, Any]] = {}
     by_arch: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    ovr_by_exp = {o["experiment_id"]: o for o in plan.get("secondary_ovr_pipeline", [])}
+    sem_by_exp = {s["experiment_id"]: s for s in plan.get("semantic_analyses", [])}
 
     for ckpt in plan["checkpoints"]:
         exp_id = ckpt["experiment_id"]
@@ -760,25 +845,65 @@ def _aggregate_reports(plan: dict[str, Any], output_dir: Path, repeat: int, exec
             for c in plan["primary_evaluations"] if c["experiment_id"] == exp_id
         ]
         dets = []
+        knn_sens_summary = {}
         for d in plan["osr_detector_pipeline"]:
             if d["experiment_id"] != exp_id:
                 continue
             ev_summary = {}
             for view, info in d["evaluations"].items():
                 p = Path(info["output_json"])
+                m = read_json(p).get("metrics") if p.is_file() else None
                 ev_summary[view] = {
                     "output_json": str(p),
                     "sha256": digest(p) if p.is_file() else None,
-                    "metrics": read_json(p).get("metrics") if p.is_file() else None,
+                    "metrics": m,
                 }
+                if d["method"] == "knn" and isinstance(m, dict) and m.get("knn_sensitivity"):
+                    knn_sens_summary[view] = m["knn_sensitivity"]
             dets.append({
                 "method": d["method"],
                 "detector_path": d["detector_path"],
                 "calibration_path": d["calibration_path"],
                 "evaluations": ev_summary,
             })
+
+        ovr_info = ovr_by_exp.get(exp_id)
+        ovr_summary = None
+        if ovr_info is not None:
+            hp = Path(ovr_info["head_path"])
+            cp = Path(ovr_info["calibration_path"])
+            ovr_evals = {}
+            for view, ev_info in ovr_info["evaluations"].items():
+                ep = Path(ev_info["output_json"])
+                ovr_evals[view] = {
+                    "output_json": str(ep),
+                    "sha256": digest(ep) if ep.is_file() else None,
+                }
+            ovr_summary = {
+                "evaluator_role": "secondary_frozen_feature_ovr",
+                "counted_in_primary_660": False,
+                "siglip2_native_sigmoid_distinct": ovr_info["siglip2_native_sigmoid_distinct"],
+                "head_path": str(hp),
+                "head_sha256": digest(hp) if hp.is_file() else None,
+                "calibration_path": str(cp),
+                "calibration_sha256": digest(cp) if cp.is_file() else None,
+                "evaluations": ovr_evals,
+            }
+
+        sem_info = sem_by_exp.get(exp_id)
+        sem_summary = None
+        if sem_info is not None:
+            sp = Path(sem_info["output_json"])
+            sem_data = read_json(sp) if sp.is_file() else None
+            sem_summary = {
+                "output_json": str(sp),
+                "sha256": digest(sp) if sp.is_file() else None,
+                "plot_dir": sem_info["plot_dir"],
+                "scalar_representation_summary": (sem_data or {}).get("scalar_representation_summary"),
+            }
+
         exp_report = {
-            "schema": 1,
+            "schema": 2,
             "experiment_id": exp_id,
             "architecture": arch,
             "condition": ckpt["condition"],
@@ -789,6 +914,9 @@ def _aggregate_reports(plan: dict[str, Any], output_dir: Path, repeat: int, exec
             "calibration_reference_view": ckpt["calibration_reference_view"],
             "primary_evaluations": prim,
             "osr_detectors": dets,
+            "knn_sensitivity": knn_sens_summary or None,
+            "secondary_ovr": ovr_summary,
+            "semantic_analysis": sem_summary,
             "diagnostics": [step for step in execution_log if step["step"] == f"diag:{exp_id}"],
             "oracle_excluded_from_primary": True,
         }
@@ -800,32 +928,57 @@ def _aggregate_reports(plan: dict[str, Any], output_dir: Path, repeat: int, exec
     arch_reports: dict[str, str] = {}
     for arch, items in sorted(by_arch.items()):
         ap = output_dir / f"repeat-{repeat}" / arch / "architecture-report.json"
+        arch_comps = None
+        if paired_comparisons and paired_comparisons.get("comparisons"):
+            arch_comps = [
+                c for c in paired_comparisons["comparisons"]
+                if c.get("model_id") == arch or c.get("architecture") == arch
+            ]
         write_json(ap, {
-            "schema": 1,
+            "schema": 2,
             "architecture": arch,
             "repeat": repeat,
             "experiment_count": len(items),
             "experiments": [i["experiment_id"] for i in items],
             "primary_combinations": sum(len(i["primary_evaluations"]) for i in items),
+            "primary_detector_combinations": sum(
+                sum(len(d["evaluations"]) for d in i["osr_detectors"]) for i in items
+            ),
+            "secondary_ovr_counted_in_660": False,
+            "paired_comparisons": arch_comps,
             "oracle_excluded_from_primary": True,
             "results": items,
         })
         arch_reports[arch] = str(ap)
 
+    paired_path = None
+    if paired_comparisons is not None:
+        paired_path = output_dir / f"repeat-{repeat}" / "paired-comparisons.json"
+        write_json(paired_path, paired_comparisons)
+
     study_report_path = output_dir / f"repeat-{repeat}" / "study-report.json"
     study_report = {
-        "schema": 1,
+        "schema": 2,
         "repeat": repeat,
         "architecture_count": len(by_arch),
         "checkpoint_count": len(by_exp),
         "primary_combinations": plan["primary_combinations"],
+        "primary_detector_count": plan.get("primary_detector_count", len(OSR_METHODS)),
+        "primary_detector_combinations": plan.get("primary_detector_combinations", plan["primary_combinations"] * len(OSR_METHODS)),
+        "secondary_ovr_counted_in_660": False,
         "architecture_reports": arch_reports,
+        "paired_comparisons_path": str(paired_path) if paired_path else None,
+        "paired_comparisons_sha256": digest(paired_path) if paired_path else None,
         "execution_steps": len(execution_log),
         "oracle_excluded_from_primary": True,
         "inference_only_excluded_from_60": True,
     }
     write_json(study_report_path, study_report)
-    return {"study_report": str(study_report_path), "architecture_reports": arch_reports}
+    return {
+        "study_report": str(study_report_path),
+        "architecture_reports": arch_reports,
+        "paired_comparisons": str(paired_path) if paired_path else None,
+    }
 
 
 def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str, Any]:
@@ -887,6 +1040,7 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
         logs.append(_execute_verified_step(Path(cell["output_json"]), meta, cell["command"], f"primary:{cell['experiment_id']}:{cell['test_view']}"))
 
     # Steps 6-8: OSR detector fit, COSTARR verify, calibrate, evaluate on both views.
+    paired_comparisons = None
     if full_osr:
         for det in plan["osr_detector_pipeline"]:
             ckpt = ckpt_by_exp[det["experiment_id"]]
@@ -927,24 +1081,122 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
                 }
                 logs.append(_execute_verified_step(ev_path, ev_meta, ev["command"], f"eval:{det['experiment_id']}:{det['method']}:{view}"))
 
+        # Secondary frozen-feature OvR pipeline (fit once, calibrate once, evaluate both views).
+        for ovr in plan.get("secondary_ovr_pipeline", []):
+            exp_id = ovr["experiment_id"]
+            ckpt = ckpt_by_exp[exp_id]
+            fit_tokens = ovr["fit_command"]
+            eval_tokens = [tok for info in ovr["evaluations"].values() for tok in info["command"]]
+            if any(str(t).startswith("<APPROVAL_") for t in (*fit_tokens, *eval_tokens)):
+                logs.append({"step": f"ovr:{exp_id}", "status": "deferred_missing_ovr_approval"})
+                continue
+            head_path = Path(ovr["head_path"])
+            cal_path = Path(ovr["calibration_path"])
+            ovr_meta = {
+                "kind": "secondary_ovr_fit",
+                "experiment_id": exp_id,
+                "checkpoint_sha256": ckpt["checkpoint_sha256"],
+                "recipe_sha256": ckpt["recipe_sha256"],
+                "osr_config_sha256": ovr["osr_config_sha256"],
+                "fit_view": ovr["fit_view"],
+            }
+            head_state = check_reusable_artifact(head_path, ovr_meta)
+            cal_state = check_reusable_artifact(cal_path, {**ovr_meta, "kind": "secondary_ovr_calibration"})
+            if head_state == "verified_reuse" and cal_state == "verified_reuse":
+                head_sha = digest(head_path)
+                cal_sha = digest(cal_path)
+                logs.append({"step": f"ovr_fit:{exp_id}", "status": "reused_verified", "artifact": str(head_path), "sha256": head_sha})
+            else:
+                head_path.parent.mkdir(parents=True, exist_ok=True)
+                _run_step(ovr["fit_command"], f"ovr_fit:{exp_id}")
+                if not head_path.is_file() or not cal_path.is_file():
+                    raise RuntimeError(f"OvR fit exited 0 but head or calibration output missing for {exp_id}")
+                _write_artifact_provenance(head_path, ovr_meta)
+                _write_artifact_provenance(cal_path, {**ovr_meta, "kind": "secondary_ovr_calibration"})
+                head_sha = digest(head_path)
+                cal_sha = digest(cal_path)
+                logs.append({"step": f"ovr_fit:{exp_id}", "status": "executed_verified", "artifact": str(head_path), "sha256": head_sha})
+            for view, ev in ovr["evaluations"].items():
+                ev_path = Path(ev["output_json"])
+                ev_meta = {
+                    **ovr_meta, "kind": "secondary_ovr_evaluate",
+                    "head_sha256": head_sha, "calibration_sha256": cal_sha, "test_view": view,
+                }
+                logs.append(_execute_verified_step(ev_path, ev_meta, ev["command"], f"ovr_eval:{exp_id}:{view}"))
+
+        # Comprehensive semantic representation analysis (reusing exported shards).
+        scalar_rep_map: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        for sem in plan.get("semantic_analyses", []):
+            exp_id = sem["experiment_id"]
+            ckpt = ckpt_by_exp[exp_id]
+            sem_out = Path(sem["output_json"])
+            sem_meta = {
+                "kind": "semantic_analysis",
+                "experiment_id": exp_id,
+                "checkpoint_sha256": ckpt["checkpoint_sha256"],
+                "recipe_sha256": ckpt["recipe_sha256"],
+                "dataset_sha256": next(
+                    (c["dataset_sha256"] for c in plan["primary_evaluations"] if c["experiment_id"] == exp_id),
+                    None,
+                ),
+            }
+            res = _execute_verified_step(sem_out, sem_meta, sem["command"], f"semantic:{exp_id}")
+            logs.append(res)
+            if sem_out.is_file():
+                sem_data = read_json(sem_out)
+                summaries = sem_data.get("scalar_representation_summary") or {}
+                model_id = (sem_data.get("feature_contract") or {}).get("model_id") or ckpt["architecture"]
+                seed_id = str((sem_data.get("feature_contract") or {}).get("seed_identity") or args.repeat)
+                for view_name, metrics_dict in summaries.items():
+                    if isinstance(metrics_dict, dict):
+                        scalar_rep_map[(model_id, ckpt["condition"], view_name, seed_id)] = metrics_dict
+
         # Step 9: optional approved diagnostic probes (oracle stays gated and excluded from primary).
         for diag in plan["diagnostics"]:
             if diag["diagnostic_command"] is not None:
                 out_p = Path(diag["output_json"])
                 if digest(Path(diag["probes_path"])) != diag["probes_sha256"]:
                     raise ValueError("Diagnostic probe specification changed after planning")
+                mls_cal_p = Path(diag["mls_calibration_path"]) if diag.get("mls_calibration_path") else None
                 d_meta = {
                     "kind": "diagnostic_probes",
                     "experiment_id": diag["experiment_id"],
                     "checkpoint_sha256": ckpt_by_exp[diag["experiment_id"]]["checkpoint_sha256"],
                     "oracle_enabled": diag["oracle_enabled"],
                     "probes_sha256": diag["probes_sha256"],
+                    "attribution_enabled": bool(diag.get("attribution_enabled")),
+                    "mls_calibration_sha256": digest(mls_cal_p) if (mls_cal_p and mls_cal_p.is_file()) else None,
                 }
                 logs.append(_execute_verified_step(out_p, d_meta, diag["diagnostic_command"], f"diag:{diag['experiment_id']}"))
             else:
                 logs.append({"step": f"diag:{diag['experiment_id']}", "status": diag["status"]})
 
-    agg = _aggregate_reports(plan, args.output_dir, args.repeat, logs)
+        # Step 10: six-comparison paired report (E3_vs_E4 priority, scalar metrics only).
+        eval_reports = []
+        for det in plan["osr_detector_pipeline"]:
+            for view, info in det["evaluations"].items():
+                ep = Path(info["output_json"])
+                if ep.is_file():
+                    rep = read_json(ep)
+                    if rep.get("kind") == "osr_evaluation" and rep.get("schema") == 1 and "rows" in rep:
+                        eval_reports.append(rep)
+        if eval_reports:
+            from osr.summary import summarize_e1_e5_comparisons
+
+            paired_comparisons = summarize_e1_e5_comparisons(
+                eval_reports,
+                bootstrap=int(getattr(args, "bootstrap", 0) or 0),
+                scalar_representation_metrics=scalar_rep_map,
+            )
+        else:
+            paired_comparisons = {
+                "schema": 1,
+                "primary_comparison": "E3_vs_E4",
+                "status": "deferred_no_row_level_osr_reports",
+                "comparisons": [],
+            }
+
+    agg = _aggregate_reports(plan, args.output_dir, args.repeat, logs, paired_comparisons=paired_comparisons)
     return {"plan": plan, "executed": logs, "reports": agg}
 
 
@@ -967,6 +1219,7 @@ def main(argv=None) -> None:
     parser.add_argument("--recognition-approval-map", type=Path)
     parser.add_argument("--probes", type=Path)
     parser.add_argument("--allow-oracle-diagnostic", action="store_true")
+    parser.add_argument("--bootstrap", type=int, default=0, help="Paired source-cluster bootstrap draws for 6-comparison report")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--execute-primary", action="store_true")

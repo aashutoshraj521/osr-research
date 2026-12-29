@@ -197,6 +197,7 @@ def _eval_batches(dataset, runtime, device, batch_size):
 
 def evaluate(samples, num_classes, directory, base, source_stage, device, *,
              test_condition, score="mls", probes=None, study_path=None, attribution=False,
+             overlay_dir=None, osr_calibration=None,
              manifest=None, geometry=None, bank=None):
     model, provenance = load_probe(num_classes, directory, base, source_stage, device)
     settings = base["recipe"]
@@ -226,8 +227,13 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
         **metrics, "by_difficulty": by_difficulty,
     }
     if probes is not None:
-        result["background_probes"] = study_diagnostics(model, samples, study_path, linear_input(settings), device,
-                                                        probes, attribution=attribution)
+        result["background_probes"] = study_diagnostics(
+            model, samples, study_path, linear_input(settings), device, probes,
+            attribution=attribution,
+            overlay_dir=overlay_dir,
+            osr_calibration=osr_calibration,
+            expected_checkpoint_sha256=provenance.get("checkpoint_sha256"),
+        )
     return result
 
 

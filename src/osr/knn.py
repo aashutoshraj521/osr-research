@@ -151,20 +151,23 @@ def knn_topk_similarities(
         raise ValueError(f"max_k must be >= 1, got {max_k}")
     if query_chunk_rows < 1 or gallery_chunk_rows < 1:
         raise ValueError("Chunk sizes must be positive integers")
-    q_norm = unit_rows(np.asarray(queries, dtype=np.float64))
-    g_arr = np.asarray(gallery)
-    if g_arr.ndim != 2 or q_norm.shape[1] != g_arr.shape[1]:
-        raise ValueError(f"Query dim {q_norm.shape} does not match gallery dim {g_arr.shape}")
-    if len(g_arr) < max_k:
-        raise ValueError(f"Gallery size ({len(g_arr)}) is smaller than requested max_k={max_k}")
     if exclude_same_source:
         if query_source_ids is None or source_index is None:
             raise ValueError("exclude_same_source=True requires query_source_ids and source_index")
-        if len(query_source_ids) != len(q_norm):
+        if len(query_source_ids) != len(queries):
             raise ValueError("query_source_ids length must match query row count")
 
+    q_arr = np.asarray(queries)
+    g_arr = np.asarray(gallery)
+    if q_arr.ndim != 2 or not len(q_arr) or not np.isfinite(q_arr).all():
+        raise ValueError(f"Expected nonempty finite 2-D queries, got {q_arr.shape}")
+    if g_arr.ndim != 2 or q_arr.shape[1] != g_arr.shape[1]:
+        raise ValueError(f"Query dim {q_arr.shape} does not match gallery dim {g_arr.shape}")
+    if len(g_arr) < max_k:
+        raise ValueError(f"Gallery size ({len(g_arr)}) is smaller than requested max_k={max_k}")
+
     compute_dtype = np.float64 if g_arr.dtype == np.float64 else np.float32
-    n_query = len(q_norm)
+    n_query = len(q_arr)
     n_gallery = len(g_arr)
     eff_q = min(query_chunk_rows, n_query)
     eff_g = min(gallery_chunk_rows, n_gallery)
@@ -176,7 +179,7 @@ def knn_topk_similarities(
 
     for q_start in range(0, n_query, eff_q):
         q_stop = min(q_start + eff_q, n_query)
-        q_block = q_norm[q_start:q_stop].astype(compute_dtype, copy=False)
+        q_block = unit_rows(np.asarray(q_arr[q_start:q_stop], dtype=np.float64)).astype(compute_dtype, copy=False)
         q_len = q_stop - q_start
         cur_sim = np.full((q_len, max_k), -np.inf, dtype=np.float64)
         cur_idx = np.full((q_len, max_k), -1, dtype=np.int64) if return_indices else None

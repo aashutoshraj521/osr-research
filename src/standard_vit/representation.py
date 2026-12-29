@@ -100,51 +100,45 @@ def retrieval_metrics(
     eff_knn_k = min(int(knn_k), len(g))
     max_k = max([*valid_ks, eff_knn_k]) if valid_ks else eff_knn_k
 
-    # Pre-index gallery source IDs for O(1) exact same-source exclusion.
-    g_by_source: dict[str, list[int]] = defaultdict(list)
-    for idx, sid in enumerate(gallery_groups):
-        g_by_source[str(sid)].append(idx)
+    # Reuse the shared exact chunked top-k search (no full [N_q, N_g] matrix or full argsort).
+    from osr.knn import build_source_index, encode_source_digests, knn_topk_similarities
+
+    source_index = build_source_index(encode_source_digests([str(s) for s in gallery_groups]))
+    top_sims, top_indices, _stats = knn_topk_similarities(
+        q,
+        g,
+        max_k=max_k,
+        query_source_ids=[str(s) for s in query_groups],
+        source_index=source_index,
+        exclude_same_source=True,
+        query_chunk_rows=chunk_size,
+        gallery_chunk_rows=max(1024, chunk_size * 8),
+        return_indices=True,
+    )
+    assert top_indices is not None
+    top_labels = gl[top_indices]
 
     n_query = len(q)
-    hit_per_q: dict[int, np.ndarray] = {k: np.zeros(n_query, dtype=np.float64) for k in valid_ks}
-    prec_per_q: dict[int, np.ndarray] = {k: np.zeros(n_query, dtype=np.float64) for k in valid_ks}
-    knn_preds = np.empty(n_query, dtype=np.int64)
+    hit_per_q: dict[int, np.ndarray] = {}
+    prec_per_q: dict[int, np.ndarray] = {}
+    for k in valid_ks:
+        matches = (top_labels[:, :k] == ql[:, None])
+        hit_per_q[k] = matches.any(axis=1).astype(np.float64)
+        prec_per_q[k] = matches.mean(axis=1)
 
-    for start in range(0, n_query, chunk_size):
-        stop = min(start + chunk_size, n_query)
-        sim = q[start:stop] @ g.T
-        for local_i, sid in enumerate(query_groups[start:stop]):
-            hits = g_by_source.get(str(sid))
-            if hits:
-                sim[local_i, hits] = -np.inf
-        allowed_counts = np.isfinite(sim).sum(axis=1)
-        if np.any(allowed_counts < max_k):
-            raise ValueError(
-                f"Too few gallery examples (min={int(allowed_counts.min())}) after excluding same-source exposures for k={max_k}"
-            )
-        # Deterministic top-max_k selection by descending similarity, then ascending gallery index.
-        order = np.argsort(-sim, axis=1, kind="stable")[:, :max_k]
-        top_labels = gl[order]
-        top_sims = np.take_along_axis(sim, order, axis=1)
-        q_lbl = ql[start:stop]
-        for k in valid_ks:
-            matches = (top_labels[:, :k] == q_lbl[:, None])
-            hit_per_q[k][start:stop] = matches.any(axis=1).astype(np.float64)
-            prec_per_q[k][start:stop] = matches.mean(axis=1)
-        # Majority vote over top eff_knn_k (tie-break: higher total similarity, then smaller label id).
-        for local_i in range(stop - start):
-            neigh_lbls = top_labels[local_i, :eff_knn_k]
-            neigh_sims = top_sims[local_i, :eff_knn_k]
-            vote_counts: dict[int, int] = defaultdict(int)
-            vote_sim_sum: dict[int, float] = defaultdict(float)
-            for lbl, sc in zip(neigh_lbls.tolist(), neigh_sims.tolist(), strict=True):
-                vote_counts[lbl] += 1
-                vote_sim_sum[lbl] += sc
-            winner = min(
-                vote_counts.keys(),
-                key=lambda c: (-vote_counts[c], -vote_sim_sum[c], c),
-            )
-            knn_preds[start + local_i] = winner
+    knn_preds = np.empty(n_query, dtype=np.int64)
+    for qi in range(n_query):
+        neigh_lbls = top_labels[qi, :eff_knn_k]
+        neigh_sims = top_sims[qi, :eff_knn_k]
+        vote_counts: dict[int, int] = defaultdict(int)
+        vote_sim_sum: dict[int, float] = defaultdict(float)
+        for lbl, sc in zip(neigh_lbls.tolist(), neigh_sims.tolist(), strict=True):
+            vote_counts[lbl] += 1
+            vote_sim_sum[lbl] += sc
+        knn_preds[qi] = min(
+            vote_counts.keys(),
+            key=lambda c: (-vote_counts[c], -vote_sim_sum[c], c),
+        )
 
     present_classes = sorted(int(c) for c in np.unique(ql))
     num_classes = int(max(ql.max(), gl.max()) + 1)

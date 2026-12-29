@@ -1,5 +1,27 @@
 # Project status
 
+## BUG-051 resolution & full common evaluation lifecycle integration (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Current research phase** Pre-production evaluation integration complete on `main` (waiting for active DINOv3 pilot exit before post-pilot `umap-learn` install and queue/approval-package regeneration; zero production training launched).
+- **Approved tasks** Fix `BUG-051` in SigLIP 2, connect secondary OvR/semantic analysis/6-comparison reports/diagnostics/overlays/MLS threshold into `scripts/evaluate_study.py::execute_lifecycle()`, harden standalone OvR CLI with full provenance/cohort/split verification, enable configured kNN sensitivity calibration/evaluation independently on `known_validation`, reuse exact chunked top-k in retrieval, verify cleanly on CPU, and update docs.
+- **Completed implementation**
+  - Resolved `BUG-051` in `src/models/siglip2.py` (`vm = self.vision.vision_model if hasattr(self.vision, "vision_model") else self.vision`), preserving deterministic bicubic `pos_embed` interpolation, square-input behavior, pretrained params, and backward gradients.
+  - Enabled configured `S11` kNN `sensitivity_ks` during scoring (`src/osr/detector.py`), independent per-`k` `known_validation` calibration and separate non-selected evaluation reporting (`src/osr/evaluation.py`), per-chunk query normalization & save-time memory check (`src/osr/knn.py`, `src/osr/detector.py`), and reused `knn_topk_similarities` inside `representation.py::retrieval_metrics()` / removed duplicate retrieval scan in `semantic.py::feature_report()`.
+  - Hardened `fit-ovr` and `evaluate-ovr` in `src/osr/cli.py` with full cohort, receipt, archive, clean-commit, SHA-256, and researcher-approval verification (split-disjoint `known_train`/`known_validation` vs `known_test`/`unknown_test`, reusing one fitted head & calibration across both views).
+  - Added `resolve_mls_threshold()`, `--overlay-dir`, and `--osr-calibration` across `src/standard_vit/semantic.py` and all six architecture CLIs/evaluators (`convnextv2`, `resnet50`, `dinov3`, `siglip2`, `vit_supcon`, `hiera_mae`).
+  - Extended `scripts/semantic_analysis.py` to combine separate `known_test` + `unknown_test` shards without duplicate feature extraction and emit `scalar_representation_summary`.
+  - Connected `secondary_ovr_pipeline`, `semantic_analyses`, attribution/overlay/MLS-calibrated diagnostics, `knn_sensitivity`, and `paired-comparisons.json` (`E3_vs_E4` priority) into `scripts/evaluate_study.py::execute_lifecycle()` and `_aggregate_reports()` (schema `2`, `30` runs / `60` model-views / `180` feature exports / `660` primary detector combinations; OvR & diagnostics excluded from `660`).
+- **Files created or modified** `src/models/siglip2.py`, `src/osr/{knn,detector,evaluation,cli}.py`, `src/standard_vit/{representation,semantic}.py`, `src/{convnextv2,resnet50,dinov3,siglip2,vit_supcon,hiera_mae}/cli.py`, `src/dinov3/linear.py`, `src/{vit_supcon,hiera_mae}/study.py`, `scripts/{semantic_analysis,evaluate_study}.py`, `tests/{test_osr_comprehensive,test_pretraining_integration}.py`, and docs.
+- **Commands executed** `CUDA_VISIBLE_DEVICES=""` `unittest test_osr_comprehensive test_e1_e5_adapters test_pretraining_integration test_standard_vit -v`; active DINOv3 pilot read-only ledger check.
+- **Actual measured results** **`38/38` CPU tests PASS** (`44.585 s`, exit `0`): `test_osr_comprehensive` `9/9`, `test_e1_e5_adapters` `7/7` (`BUG-051` verified resolved), `test_pretraining_integration` `7/7` (58-step mocked lifecycle + zero-rerun reuse verified), `test_standard_vit` `15/15`. Active DINOv3 pilot reached `16/20` ledger entries (`4,314.091 s` / `1.1984 h`, `dinov3:gram:original:lr_1.0x` completed).
+- **Software verification status** All targeted CPU checks PASS (`38/38`).
+- **Known errors and limitations** Active DINOv3 pilot still running (`4` Gram LR arms remaining), so `.venv` `umap-learn` installation and `sequential_30run_queue.json`/approval-package regeneration are held until pilot exit.
+- **Pending implementation tasks** Install & pin compatible `umap-learn` + verify real UMAP projection once pilot exits; regenerate queue and approval-package bindings for 11 detectors once pilot finishes.
+- **Research decisions requiring approval** Final Q8 approval package signature and production training launch authorization.
+- **Paths to supporting files** [`docs/BUG_TRACKER.md`](BUG_TRACKER.md) (`BUG-051`), [`docs/RESEARCH_DECISIONS.md`](RESEARCH_DECISIONS.md) (`RD-025`), [`docs/models/OSR_SCORING.md`](models/OSR_SCORING.md), [`docs/SEMANTIC_ANALYSIS.md`](SEMANTIC_ANALYSIS.md).
+- **Relevant Git commit identifiers** Pre-task baseline `4bea512` (`main` == `origin/main`).
+
 ## Comprehensive OSR detection & semantic representation evaluation implementation (2026-12-29)
 
 - **Last updated** 2026-12-29 IST.

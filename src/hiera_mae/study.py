@@ -540,8 +540,15 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
                 measured["semantic"] = feature_report(train_feats, feature_sets[cond], projection=args.projection)
                 measured["semantic"]["matched_input_stability"] = stability
             if args.probes and cond == "original":
+                from standard_vit.semantic import resolve_mls_threshold
+
+                mls_thr = resolve_mls_threshold(
+                    getattr(args, "osr_calibration", None), expected_checkpoint_sha256=sha
+                )
                 measured["background_probes"] = diagnostic_report(
-                    clf, cohort, img_cfg, device, read_json(args.probes), attribution=args.input_gradient
+                    clf, cohort, img_cfg, device, read_json(args.probes),
+                    attribution=args.input_gradient, osr_threshold=mls_thr,
+                    overlay_dir=getattr(args, "overlay_dir", None),
                 )
             out = Path(args.output) / args.profile / f"trial-{args.trial:03}" / cond / "evaluation.json"
             write_json(

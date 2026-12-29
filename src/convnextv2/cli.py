@@ -250,8 +250,13 @@ def main(argv=None):
             metadata = {"osr": json.dumps(provenance)}
             probes = {}
             if args.probes:
-                probes["background_probes"] = study_diagnostics(model, samples, args.data, settings, device,
-                                                                args.probes, attribution=args.attribution)
+                probes["background_probes"] = study_diagnostics(
+                    model, samples, args.data, settings, device, args.probes,
+                    attribution=args.attribution,
+                    overlay_dir=args.overlay_dir,
+                    osr_calibration=args.osr_calibration,
+                    expected_checkpoint_sha256=checkpoint["sha256"],
+                )
             metrics = evaluate(model, validation, test, base, device, args.artifacts, metadata)
             write_json(args.output, {**provenance, "calibration_condition": cal_condition, **metrics, **probes})
         elif action == "features":

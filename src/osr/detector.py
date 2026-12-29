@@ -42,6 +42,7 @@ class Scores:
     classifier_prediction: np.ndarray
     detector_class: np.ndarray | None
     rows: list[dict]
+    sensitivity_scores: dict[str, np.ndarray] | None = None
 
 
 @dataclass
@@ -108,14 +109,15 @@ class Detector:
             for batch in artifact.batches(column, logits=needs_logits):
                 primary = np.asarray([row["prediction"] for row in batch.rows])
                 values = project(batch.values, self.arrays) if column else None
+                sens = None
                 if self.method == "knn":
                     opts = self.config["methods"]["knn"]
                     q_sources = [row["source_image_id"] for row in batch.rows]
-                    scores, _sens, stats = score_knn_batch(
+                    scores, sens, stats = score_knn_batch(
                         values,
                         self.arrays["gallery_features"],
                         k=int(opts["k"]),
-                        sensitivity_ks=(),
+                        sensitivity_ks=tuple(int(x) for x in opts.get("sensitivity_ks", ())),
                         query_source_ids=q_sources,
                         source_index=source_index,
                         exclude_same_source=bool(opts.get("exclude_same_source", True)),
@@ -132,9 +134,12 @@ class Detector:
                 if predictions:
                     rankings = np.argsort(-batch.logits, axis=1, kind="stable")[:, :5]
                     rows = [{**row, "top_classes": ranking.tolist()} for row, ranking in zip(rows, rankings, strict=True)]
-                yield Scores(scores, primary, extra, rows)
+                yield Scores(scores, primary, extra, rows, sens)
 
     def save(self, path):
+        if self.method == "knn":
+            pkg_bytes = sum(x.nbytes for x in self.arrays.values()) + 1024**2
+            require_memory(self.config, pkg_bytes, "kNN detector package serialization")
         write_package(path, {
             "kind": "osr_detector", "method": self.method, "config": self.config,
             "identity": self.identity, "training": self.training, "diagnostics": self.diagnostics,

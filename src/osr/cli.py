@@ -19,15 +19,33 @@ def parse(argv=None):
     summary.add_argument("--results", type=Path, nargs="+", required=True)
     summary.add_argument("--bootstrap", type=int, default=0, help="Paired source-cluster draws per seed")
     summary.add_argument("--output", type=Path, required=True)
+    fit_ovr = commands.add_parser(
+        "fit-ovr",
+        help="Fit and calibrate secondary frozen-feature OvR head with full provenance checks",
+    )
+    for field in ("data", "receipt", "approval", "checkpoint"):
+        fit_ovr.add_argument(f"--{field}", type=Path, required=True)
+    fit_ovr.add_argument("--approval-sha256", required=True)
+    fit_ovr.add_argument("--recognition-approval", type=Path)
+    fit_ovr.add_argument("--train-features", type=Path, nargs="+", required=True)
+    fit_ovr.add_argument("--val-features", type=Path, nargs="+", required=True)
+    fit_ovr.add_argument("--view", required=True, choices=("original", "foreground"))
+    fit_ovr.add_argument("--head-output", type=Path, required=True)
+    fit_ovr.add_argument("--calibration-output", type=Path, required=True)
+
     ovr = commands.add_parser(
         "evaluate-ovr",
-        help="Run secondary frozen-feature One-vs-Rest logistic evaluator (not a primary detector)",
+        help="Evaluate a fitted frozen-feature OvR head with full provenance, cohort and split verification",
     )
-    ovr.add_argument("--train-features", type=Path, required=True)
-    ovr.add_argument("--val-features", type=Path, required=True)
-    ovr.add_argument("--test-features", type=Path, nargs="+", required=True)
+    for field in ("data", "receipt", "approval", "checkpoint"):
+        ovr.add_argument(f"--{field}", type=Path, required=True)
+    ovr.add_argument("--approval-sha256", required=True)
+    ovr.add_argument("--recognition-approval", type=Path)
+    ovr.add_argument("--features", type=Path, nargs="+", required=True)
+    ovr.add_argument("--view", required=True, choices=("original", "foreground"))
+    ovr.add_argument("--head", type=Path, required=True)
+    ovr.add_argument("--calibration", type=Path, required=True)
     ovr.add_argument("--output", type=Path, required=True)
-    ovr.add_argument("--head-output", type=Path, help="Optional path to persist fitted OvR head package")
     descriptions = {
         "inspect-artifacts": "Check authorized artifact provenance, coverage and numerical input integrity",
         "fit": "Fit one approved detector on known-training features",
@@ -117,55 +135,143 @@ def dispatch(args):
                 raise ValueError("Summary output already exists")
             write_json(args.output, result)
         return {"output": str(args.output), "groups": len(result["paired_effects"])}
-    if args.command == "evaluate-ovr":
+    if args.command in {"fit-ovr", "evaluate-ovr"}:
         import numpy as np
-        from standard_vit.features import read_features
-        from .ovr import calibrate_ovr, evaluate_ovr, fit_ovr_head
+        from standard_vit.evidence import git_commit, validate_approval, verify_archives
+        from standard_vit.study import check_receipt, load_cohort
+        from .artifacts import Features, is_sha
+        from .ovr import calibrate_ovr, evaluate_ovr, fit_ovr_head, load_ovr_head
 
         ovr_cfg = config["secondary_ovr"]
         if not ovr_cfg["enabled"]:
             raise PermissionError("Secondary frozen-feature OvR evaluator is disabled in config")
-        tr_contract, tr = read_features(args.train_features, group="reference")
-        va_contract, va = read_features(args.val_features, group="reference")
-        if tr_contract != va_contract:
-            raise ValueError("OvR train and validation features have mismatched contracts")
-        if any(r["partition"] != "known_train" for r in tr["rows"]):
-            raise ValueError("OvR training requires known_train rows only")
-        if any(r["partition"] != "known_validation" for r in va["rows"]):
-            raise ValueError("OvR validation requires known_validation rows only")
-        te_rows, te_vecs = [], []
-        for path in args.test_features:
-            tc, te = read_features(path, group="test")
-            if tc != tr_contract:
-                raise ValueError("OvR test features have mismatched contract")
-            te_rows.extend(te["rows"])
-            te_vecs.append(te["cls"].numpy())
-        num_classes = len(tr_contract["class_to_index"])
-        head = fit_ovr_head(
-            tr["cls"].numpy(),
-            np.asarray([r["label"] for r in tr["rows"]], dtype=np.int64),
-            va["cls"].numpy(),
-            np.asarray([r["label"] for r in va["rows"]], dtype=np.int64),
-            num_classes=num_classes,
-            identity=tr_contract,
-            imbalance_policy=ovr_cfg["imbalance_policy"],
-            l2_normalize=ovr_cfg["l2_normalize"],
-            epochs=int(ovr_cfg["epochs"]),
-            batch_size=int(ovr_cfg["batch_size"]),
-            learning_rate=float(ovr_cfg["learning_rate"]),
-            weight_decay=float(ovr_cfg["weight_decay"]),
-            master_seed=int(config["seed"]),
+        if not is_sha(args.approval_sha256) or digest(args.approval) != args.approval_sha256:
+            raise PermissionError("Provide the exact OSR approval SHA-256 from the researcher")
+        approval = read_json(args.approval)
+        if not isinstance(approval, dict) or not isinstance(approval.get("inputs"), dict):
+            raise ValueError("Malformed OSR production approval or missing input evidence")
+        spec = read_json(args.data)
+        paired = "selection_condition" in spec or "sampling" in spec
+        cohort = load_cohort(args.data, paired_options=paired)
+        receipt_sha = digest(args.receipt)
+        checkpoint_sha = digest(args.checkpoint)
+        training_sha = digest(args.recognition_approval) if args.recognition_approval else None
+        raw_paths = (
+            [*args.train_features, *args.val_features]
+            if args.command == "fit-ovr"
+            else list(args.features)
         )
-        cal = calibrate_ovr(head, va["cls"].numpy(), va["rows"],
-                            target=float(config["calibration"]["known_acceptance_target"]))
-        report = evaluate_ovr(head, np.concatenate(te_vecs, axis=0), te_rows, cal)
+        paths = [Path(p).resolve() for p in raw_paths]
+        hashes = approval["inputs"].get("features_sha256", [])
+        if not isinstance(hashes, list) or len(paths) != len(hashes) or not all(map(is_sha, hashes)):
+            raise ValueError("Approval must list one trusted SHA-256 per feature shard in argument order")
+        head_sha = digest(args.head) if args.command == "evaluate-ovr" else None
+        cal_sha = digest(args.calibration) if args.command == "evaluate-ovr" else None
+        expected = {
+            "schema": 1,
+            "operation": args.command,
+            "method": "secondary_ovr",
+            "repository_commit": git_commit(require_clean=True),
+            "scoring_config_sha256": json_digest(config),
+            "dataset": cohort.identity,
+            "dataset_receipt_sha256": receipt_sha,
+            "partitions": (["known_train", "known_validation"] if args.command == "fit-ovr"
+                           else ["known_test", "unknown_test"]),
+            "view": args.view,
+            "inputs": {
+                "checkpoint_sha256": checkpoint_sha,
+                "features_sha256": hashes,
+                "ovr_head_sha256": head_sha,
+                "ovr_calibration_sha256": cal_sha,
+                "recognition_approval_sha256": training_sha,
+            },
+        }
+        validate_approval(args.approval, args.approval_sha256, expected)
+        check_receipt(cohort, args.receipt)
+        verify_archives(cohort.archives, cohort.identity)
+
+        def _load_matrix(artifact):
+            vecs, rows = [], []
+            for batch in artifact.batches("features", logits=False):
+                vecs.append(batch.values)
+                rows.extend(batch.rows)
+            return np.concatenate(vecs, axis=0), rows
+
+        if args.command == "fit-ovr":
+            tr_paths = [Path(p).resolve() for p in args.train_features]
+            va_paths = [Path(p).resolve() for p in args.val_features]
+            n_tr = len(tr_paths)
+            tr_art = Features(
+                tr_paths, dict(zip(map(str, tr_paths), hashes[:n_tr], strict=True)),
+                cohort, {"known_train"}, args.view, config["resources"]["batch_rows"],
+            )
+            va_art = Features(
+                va_paths, dict(zip(map(str, va_paths), hashes[n_tr:], strict=True)),
+                cohort, {"known_validation"}, args.view, config["resources"]["batch_rows"],
+            )
+            if tr_art.identity != va_art.identity or tr_art.identity["checkpoint_sha256"] != checkpoint_sha:
+                raise ValueError("OvR train/val provenance or checkpoint digest mismatch")
+            x_tr, tr_rows = _load_matrix(tr_art)
+            x_va, va_rows = _load_matrix(va_art)
+            head = fit_ovr_head(
+                x_tr, np.asarray([r["label"] for r in tr_rows], dtype=np.int64),
+                x_va, np.asarray([r["label"] for r in va_rows], dtype=np.int64),
+                num_classes=len(tr_art.classes), identity=tr_art.identity,
+                imbalance_policy=ovr_cfg["imbalance_policy"],
+                l2_normalize=ovr_cfg["l2_normalize"],
+                epochs=int(ovr_cfg["epochs"]), batch_size=int(ovr_cfg["batch_size"]),
+                learning_rate=float(ovr_cfg["learning_rate"]),
+                weight_decay=float(ovr_cfg["weight_decay"]),
+                master_seed=int(config["seed"]),
+            )
+            cal = calibrate_ovr(
+                head, x_va, va_rows,
+                target=float(config["calibration"]["known_acceptance_target"]),
+            )
+            cal["identity"] = tr_art.identity
+            cal["view"] = args.view
+            cal["config_sha256"] = json_digest(config)
+            cal["dataset_sha256"] = json_digest(cohort.identity)
+            with exclusive_writer(args.head_output.with_suffix(args.head_output.suffix + ".lock")):
+                if args.head_output.exists() or args.calibration_output.exists():
+                    raise ValueError("OvR head or calibration output already exists")
+                head.save(args.head_output)
+                cal["ovr_head_sha256"] = digest(args.head_output)
+                write_json(args.calibration_output, cal)
+            tr_art.verify_unchanged()
+            va_art.verify_unchanged()
+            return {
+                "head_output": str(args.head_output),
+                "head_sha256": digest(args.head_output),
+                "calibration_output": str(args.calibration_output),
+                "calibration_sha256": digest(args.calibration_output),
+            }
+
+        te_art = Features(
+            paths, dict(zip(map(str, paths), hashes, strict=True)),
+            cohort, {"known_test", "unknown_test"}, args.view, config["resources"]["batch_rows"],
+        )
+        head = load_ovr_head(args.head)
+        cal = read_json(args.calibration)
+        if (head.identity != te_art.identity or head.identity.get("checkpoint_sha256") != checkpoint_sha
+                or cal.get("identity") != te_art.identity
+                or cal.get("ovr_head_sha256") != head_sha
+                or cal.get("dataset_sha256") != json_digest(cohort.identity)
+                or cal.get("config_sha256") != json_digest(config)):
+            raise ValueError("OvR head or calibration provenance disagrees with test features or checkpoint")
+        x_te, te_rows = _load_matrix(te_art)
+        prim = np.asarray([int(r["prediction"]) for r in te_rows], dtype=np.int64)
+        report = evaluate_ovr(head, x_te, te_rows, cal, primary_predictions=prim)
         report["diagnostics"] = head.diagnostics
+        report["identity"] = te_art.identity
+        report["view"] = args.view
+        report["dataset_sha256"] = json_digest(cohort.identity)
+        report["approval_sha256"] = args.approval_sha256
         with exclusive_writer(args.output.with_suffix(args.output.suffix + ".lock")):
             if args.output.exists():
                 raise ValueError("OvR output already exists")
             write_json(args.output, report)
-            if args.head_output is not None:
-                head.save(args.head_output)
+        te_art.verify_unchanged()
         return {"output": str(args.output), "sha256": digest(args.output)}
     from .authorization import authorize
     from .detector import Detector, FitBlocked

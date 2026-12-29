@@ -183,8 +183,13 @@ def main(argv=None):
             metadata = {"osr": json.dumps({**provenance, "partitions": sorted(partitions)})}
             probes = {}
             if args.probes:
-                probes["background_probes"] = study_diagnostics(model, samples, args.data, settings, device,
-                                                                args.probes, attribution=args.attribution)
+                probes["background_probes"] = study_diagnostics(
+                    model, samples, args.data, settings, device, args.probes,
+                    attribution=args.attribution,
+                    overlay_dir=args.overlay_dir,
+                    osr_calibration=args.osr_calibration,
+                    expected_checkpoint_sha256=checkpoint["sha256"],
+                )
             if args.dynamic_probes:
                 from .evaluate import dynamic_probes
 

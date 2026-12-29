@@ -156,6 +156,7 @@ def main(argv=None):
             result = evaluate(samples, len(classes.classes), args.run_dir, base, args.source_stage, device,
                               test_condition=args.test_condition or condition, score=args.score,
                               probes=args.probes, study_path=args.data, attribution=args.attribution,
+                              overlay_dir=args.overlay_dir, osr_calibration=args.osr_calibration,
                               manifest=manifest if dynamic else None, geometry=dyn_geom, bank=dyn_bank)
             write_json(args.output, result)
             report({"evaluation": str(args.output), "profile": args.profile, "score": args.score})

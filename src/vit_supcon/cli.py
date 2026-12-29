@@ -96,6 +96,8 @@ def parse_args(argv=None):
             sub.add_argument("--projection", choices=("pca",))
             sub.add_argument("--probes", type=Path)
             sub.add_argument("--input-gradient", action="store_true")
+            sub.add_argument("--overlay-dir", type=Path)
+            sub.add_argument("--osr-calibration", type=Path)
 
     return parser, parser.parse_args(argv)
 

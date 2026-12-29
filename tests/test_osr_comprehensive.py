@@ -403,9 +403,20 @@ class OSRComprehensiveTests(unittest.TestCase):
             "--view", "original", "--method", "knn", "--output", "k.zip",
         ])
         parse_osr_cli([
-            "evaluate-ovr", "--train-features", "tr.parquet", "--val-features", "va.parquet",
-            "--test-features", "te.parquet", "--output", "ovr.json",
+            "fit-ovr", "--data", "d.json", "--receipt", "r.json", "--approval", "a.json",
+            "--approval-sha256", "0" * 64, "--checkpoint", "c.pt",
+            "--train-features", "tr.parquet", "--val-features", "va.parquet",
+            "--view", "original", "--head-output", "ovr.zip", "--calibration-output", "ovr-cal.json",
         ])
+        parse_osr_cli([
+            "evaluate-ovr", "--data", "d.json", "--receipt", "r.json", "--approval", "a.json",
+            "--approval-sha256", "0" * 64, "--checkpoint", "c.pt",
+            "--features", "kt.parquet", "ut.parquet", "--view", "original",
+            "--head", "ovr.zip", "--calibration", "ovr-cal.json", "--output", "ovr.json",
+        ])
+        # Missing required provenance flags MUST be rejected by CLI parser.
+        with self.assertRaises(SystemExit):
+            parse_osr_cli(["evaluate-ovr", "--features", "te.parquet", "--output", "ovr.json"])
 
         # Exact 30-run / 60-model-view / 660-detector-combo / 180-feature-export plan.
         plan = build_common_evaluation_plan(repeat=1)
@@ -467,6 +478,123 @@ class OSRComprehensiveTests(unittest.TestCase):
         self.assertEqual(e34["priority"], "primary_geometry_matched")
         self.assertAlmostEqual(e34["right_minus_left"]["auoscr"], 0.1)
         self.assertTrue(e34["coordinate_comparison_prohibited"])
+
+    def test_08_siglip2_bug051_square_and_rectangular_forward_backward(self):
+        from models.siglip2 import build_siglip2
+        from transformers import SiglipVisionConfig, SiglipVisionModel
+
+        torch.manual_seed(42)
+        v_cfg = SiglipVisionConfig(
+            hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+            num_attention_heads=4, image_size=224, patch_size=16,
+        )
+        vis = SiglipVisionModel(v_cfg)
+        txt = torch.nn.functional.normalize(torch.randn(3, 32), dim=-1)
+        model = build_siglip2(
+            3, vision=vis, text_embeddings=txt,
+            logit_scale=torch.tensor(0.0), logit_bias=torch.tensor(0.0),
+            allow_rectangular=True,
+        )
+        # Square input matches direct vision forward and propagates gradients.
+        x_sq = torch.randn(1, 3, 224, 224, requires_grad=True)
+        logits_sq, feats_sq = model.forward_with_features(x_sq)
+        self.assertEqual((tuple(logits_sq.shape), tuple(feats_sq.shape)), ((1, 3), (1, 32)))
+        logits_sq.sum().backward()
+        self.assertIsNotNone(x_sq.grad)
+        self.assertTrue(torch.isfinite(x_sq.grad).all())
+
+        # Rectangular input succeeds with deterministic bicubic pos_embed interpolation + gradients.
+        model.zero_grad(set_to_none=True)
+        x_rect = torch.randn(1, 3, 192, 256, requires_grad=True)
+        logits_r1, feats_r1 = model.forward_with_features(x_rect)
+        self.assertEqual((tuple(logits_r1.shape), tuple(feats_r1.shape)), ((1, 3), (1, 32)))
+        logits_r1.sum().backward()
+        self.assertIsNotNone(x_rect.grad)
+        self.assertTrue(torch.isfinite(x_rect.grad).all())
+        pos_grad = vis.vision_model.embeddings.position_embedding.weight.grad
+        self.assertIsNotNone(pos_grad)
+        self.assertGreater(float(pos_grad.abs().sum()), 0.0)
+
+        with torch.inference_mode():
+            logits_r2, _ = model.eval().forward_with_features(x_rect.detach())
+            logits_r3, _ = model.forward_with_features(x_rect.detach())
+        torch.testing.assert_close(logits_r2, logits_r3, atol=0.0, rtol=0.0)
+
+    def test_09_knn_sensitivity_independent_calibration_and_semantic_shard_combine(self):
+        from types import SimpleNamespace
+        from osr.detector import Detector
+        from osr.evaluation import calibrate, evaluate
+        from osr.knn import encode_source_digests
+        from semantic_analysis import combine_test_shards, extract_scalar_representation_summary
+
+        rng = np.random.default_rng(11)
+        cfg = load_config(DEFAULT_CONFIG)
+        cfg["methods"]["knn"]["k"] = 5
+        cfg["methods"]["knn"]["sensitivity_ks"] = [3, 7]
+        gallery = rng.normal(size=(20, 8))
+        gallery = (gallery / np.linalg.norm(gallery, axis=1, keepdims=True)).astype(np.float32)
+        g_sources = [f"tr_{i}" for i in range(20)]
+        g_labels = np.array([i % 2 for i in range(20)], dtype=np.int64)
+        det = Detector(
+            method="knn", config=cfg,
+            identity={"model_id": "resnet50", "checkpoint_sha256": "a" * 64, "training_condition": "E4", "reference_condition": "foreground"},
+            training={"view": "foreground", "sha256": ["b" * 64]},
+            arrays={
+                "gallery_features": gallery,
+                "gallery_labels": g_labels,
+                "gallery_source_sha256": encode_source_digests(g_sources),
+            },
+            diagnostics={},
+        )
+
+        def _fake_artifact(rows, feats, logits, partitions, view):
+            return SimpleNamespace(
+                partitions=frozenset(partitions), view=view, reference_view="foreground",
+                classes={"a": 0, "b": 1}, count=len(rows), fingerprints=["f" * 64],
+                identity=det.identity, parameter_sha=None,
+                width=lambda col: feats.shape[1],
+                verify_unchanged=lambda: None,
+                batches=lambda col, logits=False: iter([
+                    SimpleNamespace(rows=rows, values=feats, logits=np.asarray(logits_mat))
+                ]),
+            )
+
+        val_rows = [{"instance_id": f"v{i}", "source_image_id": f"sv{i}", "partition": "known_validation", "label": i % 2, "prediction": i % 2, "difficulty": ""} for i in range(10)]
+        val_feats = rng.normal(size=(10, 8))
+        logits_mat = np.tile(np.array([[2.0, -1.0]]), (10, 1))
+        va_art = _fake_artifact(val_rows, val_feats, logits_mat, {"known_validation"}, "foreground")
+        auth_cal = SimpleNamespace(detector=det, features=va_art, detector_sha256="d" * 64, approval_sha256="e" * 64)
+        cal = calibrate(auth_cal)
+        self.assertIn("sensitivity_calibrations", cal)
+        self.assertEqual(set(cal["sensitivity_calibrations"].keys()), {"3", "7"})
+        self.assertEqual(cal["primary_k"], 5)
+
+        test_rows = [
+            {"instance_id": f"k{i}", "source_image_id": f"sk{i}", "partition": "known_test", "label": i % 2, "prediction": i % 2, "difficulty": ""}
+            for i in range(6)
+        ] + [
+            {"instance_id": f"u{i}", "source_image_id": f"su{i}", "partition": "unknown_test", "label": -1, "prediction": 0, "difficulty": "hard"}
+            for i in range(4)
+        ]
+        te_feats = rng.normal(size=(10, 8))
+        te_art = _fake_artifact(test_rows, te_feats, logits_mat, {"known_test", "unknown_test"}, "original")
+        auth_ev = SimpleNamespace(detector=det, features=te_art, detector_sha256="d" * 64, approval_sha256="e" * 64, dataset_sha256="c" * 64)
+        ev = evaluate(auth_ev, cal)
+        self.assertIn("knn_sensitivity", ev["metrics"])
+        self.assertEqual(ev["metrics"]["knn_sensitivity"]["primary_k"], 5)
+        self.assertEqual(set(ev["metrics"]["knn_sensitivity"]["settings"].keys()), {"3", "7"})
+
+        # Verify scalar representation summary extraction helper & shard combiner error handling.
+        scalar = extract_scalar_representation_summary({
+            "extended_retrieval": {"hit_at_1": 0.9, "hit_at_5": 0.95, "knn_balanced_accuracy": 0.88},
+            "extended_feature_geometry": {"aggregate": {"inter_to_intra_separation_ratio": 2.1}, "silhouette": {"available": True, "value": 0.6}},
+            "test_known_dimensionality_and_diversity": {"effective_rank_covariance": 12.3, "effective_rank_ratio": 0.5},
+            "unknown_separability": {"separation_auroc_all": {"centroid_eu_distance": 0.85}, "by_difficulty": {"hard": {"separation_auroc_vs_known": {"centroid_eu_distance": 0.77}}}},
+        })
+        self.assertEqual(scalar["hit_at_1"], 0.9)
+        self.assertEqual(scalar["unknown_hard_centroid_auroc"], 0.77)
+        with self.assertRaises(ValueError):
+            combine_test_shards([], "original")
 
 
 if __name__ == "__main__":

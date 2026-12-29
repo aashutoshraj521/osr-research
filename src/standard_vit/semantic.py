@@ -168,6 +168,14 @@ def feature_report(reference, test, *, projection=None):
         test["cls"], test_rows, class_to_wnid=class_to_wnid, knn_k=20,
     )
 
+    # Reuse exact chunked retrieval output to avoid duplicate nearest-neighbour scans.
+    legacy_retrieval = {}
+    if ext_retrieval is not None:
+        for k in (1, 5):
+            key = f"hit_at_{k}"
+            if key in ext_retrieval:
+                legacy_retrieval[key] = ext_retrieval[key]
+
     result = {
         "normalization": "unit L2 before distances or cosine similarity",
         "feature_dimension": test["feature_dimension"],
@@ -175,11 +183,7 @@ def feature_report(reference, test, *, projection=None):
         {"unavailable": "No known test features"},
         "extended_feature_geometry": ext_geometry if ext_geometry is not None else
         {"unavailable": "No known test features"},
-        "class_identity_retrieval": {
-            f"hit_at_{k}": retrieval_accuracy(queries[known], gallery, targets[known], labels,
-                                             query_groups, gallery_groups, k=k)
-            for k in (1, 5) if len(gallery) >= k and known.any()
-        },
+        "class_identity_retrieval": legacy_retrieval,
         "extended_retrieval": ext_retrieval if ext_retrieval is not None else
         {"unavailable": "No known test features"},
         "retrieval_reference": "known_train",
@@ -290,10 +294,29 @@ def select_donors(samples, spec):
     return chosen
 
 
-def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False, osr_threshold=None):
+def resolve_mls_threshold(calibration_path, *, expected_checkpoint_sha256=None):
+    """Load and validate a checkpoint-bound calibrated MLS threshold JSON."""
+    if calibration_path is None:
+        return None
+    cal = read_json(calibration_path)
+    if (not isinstance(cal, dict) or cal.get("kind") != "osr_calibration"
+            or cal.get("method") != "mls" or cal.get("partition") != "known_validation"):
+        raise ValueError("Expected a known_validation MLS calibration artifact")
+    if expected_checkpoint_sha256 is not None:
+        actual_ckpt = (cal.get("identity") or {}).get("checkpoint_sha256")
+        if actual_ckpt != expected_checkpoint_sha256:
+            raise ValueError("MLS calibration checkpoint_sha256 disagrees with the evaluated model")
+    threshold = cal.get("threshold")
+    if type(threshold) not in (int, float) or not np.isfinite(threshold):
+        raise ValueError("MLS calibration threshold must be finite")
+    return float(threshold)
+
+
+def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False, osr_threshold=None,
+                      overlay_dir=None, max_overlays=4):
     """Evaluate native-mask interventions on approved held-out test instances."""
     import pyarrow.parquet as pq
-    from .representation import attribution_metrics
+    from .representation import attribution_metrics, render_attribution_overlay
 
     ids = spec["instance_ids"]
     swaps = select_donors(cohort.samples, spec)
@@ -354,6 +377,7 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False,
     modes = [mode for mode in PreprocessMode if mode.value.startswith("EVAL_")]
     if spec.get("allow_oracle") is True:
         modes.append(PreprocessMode.DIAGNOSTIC_ORACLE_KNOWN_NOISE)
+    overlay_paths = []
     rows = []
     for instance in ids:
         rgb, mask, crop = original(instance)
@@ -402,6 +426,16 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False,
             attr_map = gradient.abs().sum(1)[0]
             attr_stats = attribution_metrics(attr_map, aligned.astype(bool), valid.astype(bool))
             row.update(attr_stats)
+            if overlay_dir is not None and len(overlay_paths) < int(max_overlays):
+                out_png = render_attribution_overlay(
+                    aligned_rgb,
+                    attr_map.detach().cpu().numpy(),
+                    aligned.astype(bool),
+                    Path(overlay_dir) / f"{instance}.png",
+                    title=f"{target.wnid} ({instance})",
+                )
+                row["overlay_path"] = str(out_png)
+                overlay_paths.append(str(out_png))
         row["views"] = {}
         orig_accepted = (score >= osr_threshold) if osr_threshold is not None else None
         for name, probe in views.items():
@@ -497,6 +531,7 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False,
         "oracle_excluded_from_primary": True,
         "swap_seed": spec.get("swap_seed"),
         "attribution": "absolute target-logit input gradient (common comparison; distinct from causal interventions)" if attribution else None,
+        "overlay_paths": overlay_paths,
         "osr_threshold": float(osr_threshold) if osr_threshold is not None else None,
     }
 
@@ -504,11 +539,18 @@ def diagnostic_report(model, cohort, recipe, device, spec, *, attribution=False,
 def add_probe_arguments(parser):
     parser.add_argument("--probes", type=Path, help="Evaluate shared native-mask interventions on known test instances")
     parser.add_argument("--attribution", action="store_true", help="Measure foreground, background and padding gradient mass")
+    parser.add_argument("--overlay-dir", type=Path, help="Optional directory to save representative attribution overlay PNGs")
+    parser.add_argument("--osr-calibration", type=Path, help="Optional checkpoint-bound MLS calibration JSON for acceptance-change tracking")
 
 
-def study_diagnostics(model, samples, data, recipe, device, probes, *, attribution=False):
+def study_diagnostics(model, samples, data, recipe, device, probes, *, attribution=False,
+                      overlay_dir=None, osr_calibration=None, expected_checkpoint_sha256=None):
     """Adapt a paired study to the existing square native-mask inference protocol."""
     foreground = Path(data).parent / read_json(data)["foreground_root"]
     cohort = SimpleNamespace(samples=samples, foreground_root=foreground,
                              manifest=foreground / "annotations/metadata.parquet")
-    return diagnostic_report(model, cohort, recipe, device, read_json(probes), attribution=attribution)
+    threshold = resolve_mls_threshold(osr_calibration, expected_checkpoint_sha256=expected_checkpoint_sha256)
+    return diagnostic_report(
+        model, cohort, recipe, device, read_json(probes),
+        attribution=attribution, osr_threshold=threshold, overlay_dir=overlay_dir,
+    )

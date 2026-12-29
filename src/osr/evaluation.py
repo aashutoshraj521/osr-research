@@ -13,15 +13,22 @@ def quantiles(values):
                     np.quantile(values, [0, .05, .25, .5, .75, .95, 1]).tolist(), strict=True))
 
 
-def rows_with_scores(detector, artifact):
+def rows_with_scores(detector, artifact, *, include_sensitivity=False):
     require_memory(detector.config, 4096 * artifact.count, "Evaluation/calibration row and metric storage")
     result = []
+    sensitivity_buffers: dict[str, list[np.ndarray]] = {}
     for batch in detector.score(artifact, predictions=True):
+        if include_sensitivity and batch.sensitivity_scores:
+            for k_str, arr in batch.sensitivity_scores.items():
+                sensitivity_buffers.setdefault(k_str, []).append(np.asarray(arr, dtype=np.float64))
         for index, (row, score) in enumerate(zip(batch.rows, batch.knownness, strict=True)):
             result.append({**row, "score": float(score), **(
                 {"detector_class": int(batch.detector_class[index])} if batch.detector_class is not None else {}
             )})
     artifact.verify_unchanged()
+    if include_sensitivity:
+        concat_sens = {k: np.concatenate(v, axis=0) for k, v in sensitivity_buffers.items()}
+        return result, concat_sens
     return result
 
 
@@ -30,7 +37,7 @@ def calibrate(authorized):
     artifact = authorized.features
     if artifact.partitions != {"known_validation"} or artifact.view != artifact.reference_view:
         raise ValueError("Calibrate on independent known validation in the checkpoint reference view")
-    rows = rows_with_scores(detector, artifact)
+    rows, sens_scores = rows_with_scores(detector, artifact, include_sensitivity=(detector.method == "knn"))
     target = detector.config["calibration"]["known_acceptance_target"]
     threshold = calibration_threshold(rows, target)
     values = np.asarray([row["score"] for row in rows])
@@ -38,7 +45,7 @@ def calibrate(authorized):
     independent = float(np.partition(values, boundary)[boundary])
     if independent != threshold or np.count_nonzero(values >= threshold) < len(values) - boundary:
         raise ValueError("Calibration failed the inclusive known-validation order-statistic check")
-    return {
+    cal_payload = {
         "schema": 1, "kind": "osr_calibration", "method": detector.method, "identity": detector.identity,
         "detector_sha256": authorized.detector_sha256, "config_sha256": json_digest(detector.config),
         "approval_sha256": authorized.approval_sha256, "partition": "known_validation", "view": artifact.view,
@@ -46,6 +53,22 @@ def calibrate(authorized):
         "rows": len(values), "threshold": threshold, "threshold_ties": int(np.count_nonzero(values == threshold)),
         "distribution": quantiles(values),
     }
+    if detector.method == "knn" and sens_scores:
+        sens_cals = {}
+        for k_str, k_vals in sorted(sens_scores.items(), key=lambda kv: int(kv[0])):
+            k_rows = [{**row, "score": float(sc)} for row, sc in zip(rows, k_vals, strict=True)]
+            k_thr = calibration_threshold(k_rows, target)
+            sens_cals[k_str] = {
+                "k": int(k_str),
+                "target": target,
+                "achieved": float(np.mean(k_vals >= k_thr)),
+                "threshold": k_thr,
+                "threshold_ties": int(np.count_nonzero(k_vals == k_thr)),
+                "distribution": quantiles(k_vals),
+            }
+        cal_payload["sensitivity_calibrations"] = sens_cals
+        cal_payload["primary_k"] = int(detector.config["methods"]["knn"]["k"])
+    return cal_payload
 
 
 def metrics(rows, classes, threshold, *, curves=True):
@@ -106,9 +129,30 @@ def evaluate(authorized, calibration, verification=None):
                 or verification.get("status") != "passed"
                 or verification.get("classifier_parameters_sha256") != artifact.parameter_sha):
             raise PermissionError("COSTARR evaluation requires a passing real-feature reconstruction report")
-    rows = rows_with_scores(detector, artifact)
+    rows, sens_scores = rows_with_scores(detector, artifact, include_sensitivity=(detector.method == "knn"))
     threshold = calibration["threshold"]
     eval_metrics = metrics(rows, len(artifact.classes), threshold)
+    if detector.method == "knn" and sens_scores:
+        sens_cals = calibration.get("sensitivity_calibrations") or {}
+        sens_reports = {}
+        for k_str, k_vals in sorted(sens_scores.items(), key=lambda kv: int(kv[0])):
+            if k_str not in sens_cals:
+                continue
+            k_thr = float(sens_cals[k_str]["threshold"])
+            k_rows = [{**row, "score": float(sc)} for row, sc in zip(rows, k_vals, strict=True)]
+            k_m = metrics(k_rows, len(artifact.classes), k_thr, curves=False)
+            sens_reports[k_str] = {
+                "k": int(k_str),
+                "calibration_threshold": k_thr,
+                "calibration_achieved": sens_cals[k_str]["achieved"],
+                "role": "non_selected_sensitivity_diagnostic",
+                "metrics": k_m,
+            }
+        eval_metrics["knn_sensitivity"] = {
+            "primary_k": int(detector.config["methods"]["knn"]["k"]),
+            "selection_policy": "reference_k_fixed_never_selected_on_unknown_test",
+            "settings": sens_reports,
+        }
     if detector.method == "openmax":
         known_rows = [r for r in rows if r["label"] >= 0]
         unknown_rows = [r for r in rows if r["label"] < 0]

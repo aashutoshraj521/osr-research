@@ -196,7 +196,7 @@ class PretrainingIntegrationTests(unittest.TestCase):
             out_dir = t / "evals"
             run_dir = t / "runs"
 
-            # Prepare dummy approval map for all 8 detectors on RESNET-E5.
+            # Prepare dummy approval map for all 11 detectors + secondary OvR on RESNET-E5.
             appr_file = t / "appr.json"
             appr_file.write_text("{}", encoding="utf-8")
             appr_sha = digest(appr_file)
@@ -207,8 +207,14 @@ class PretrainingIntegrationTests(unittest.TestCase):
                 appr_map[f"RESNET-E5:verify:{m}"] = {"path": str(appr_file), "sha256": appr_sha}
                 for v in ("original", "foreground"):
                     appr_map[f"RESNET-E5:evaluate:{m}:{v}"] = {"path": str(appr_file), "sha256": appr_sha}
+            appr_map["RESNET-E5:fit:secondary_ovr"] = {"path": str(appr_file), "sha256": appr_sha}
+            for v in ("original", "foreground"):
+                appr_map[f"RESNET-E5:evaluate:secondary_ovr:{v}"] = {"path": str(appr_file), "sha256": appr_sha}
             appr_map_path = t / "osr_apprs.json"
             write_json(appr_map_path, appr_map)
+
+            probes_file = t / "probes.json"
+            write_json(probes_file, {"instance_ids": ["s1__box_00"], "allow_oracle": True})
 
             cfg_path = ROOT / "configs" / "resnet50_adaptive.json"
             entry = plan_study(experiment="RESNET-E5", repeat=1)["runs"][0]
@@ -221,7 +227,7 @@ class PretrainingIntegrationTests(unittest.TestCase):
                 experiment="RESNET-E5", repeat=1, run_dir=run_dir, output_dir=out_dir,
                 data_path=data, receipt_path=rcpt, bucket_bank_path=bank,
                 osr_approval_map_path=appr_map_path, explicit_config=cfg_path,
-                allow_oracle_diagnostic=True,
+                probes_path=probes_file, allow_oracle_diagnostic=True,
             )
             plan["checkpoints"][0]["checkpoint_status"] = {"action": "skip", "completed_verified": True, "final_checkpoint": str(fake_ckpt), "best_sha256": ckpt_sha}
             plan["checkpoints"][0]["checkpoint_sha256"] = ckpt_sha
@@ -232,6 +238,13 @@ class PretrainingIntegrationTests(unittest.TestCase):
 
             def fake_run(cmd, label):
                 calls.append(label)
+                if label.startswith("ovr_fit:"):
+                    hp = Path(cmd[cmd.index("--head-output") + 1])
+                    cp = Path(cmd[cmd.index("--calibration-output") + 1])
+                    hp.parent.mkdir(parents=True, exist_ok=True)
+                    hp.write_bytes(b"ovr-head")
+                    cp.write_text(json.dumps({"kind": "osr_secondary_ovr_calibration", "threshold": 0.5}), encoding="utf-8")
+                    return
                 out_p = Path(cmd[cmd.index("--output") + 1])
                 out_p.parent.mkdir(parents=True, exist_ok=True)
                 if label.startswith("features:"):
@@ -243,21 +256,60 @@ class PretrainingIntegrationTests(unittest.TestCase):
                             {"model_id": "resnet50", "checkpoint_sha256": ckpt_sha, "class_to_index": {"a": 0, "b": 1}, "recipe_sha256": "0" * 64},
                             {"weight": np.zeros((2, 4), dtype=np.float64), "bias": np.zeros(2, dtype=np.float64)},
                         )
+                elif label.startswith("semantic:"):
+                    out_p.write_text(json.dumps({
+                        "feature_contract": {"model_id": "resnet50", "seed_identity": 42},
+                        "scalar_representation_summary": {
+                            "original": {"hit_at_1": 0.8},
+                            "foreground": {"hit_at_1": 0.9},
+                        },
+                    }), encoding="utf-8")
+                elif label.startswith("diag:"):
+                    self.assertIn("--attribution", cmd)
+                    self.assertIn("--overlay-dir", cmd)
+                    self.assertIn("--osr-calibration", cmd)
+                    out_p.write_text(json.dumps({"background_probes": {"overlay_paths": []}}), encoding="utf-8")
+                elif label.startswith("eval:") and ":knn:" in label:
+                    out_p.write_text(json.dumps({
+                        "schema": 1, "kind": "osr_evaluation", "method": "knn",
+                        "view": label.split(":")[-1], "score_protocol_sha256": "proto",
+                        "threshold": 0.5,
+                        "identity": {"model_id": "resnet50", "training_condition": "E5", "experiment": "RESNET-E5", "seed_identity": 42, "class_to_index": {"a": 0, "b": 1}},
+                        "metrics": {
+                            "closed_set_top1": 0.5, "auroc": 0.8, "auoscr": 0.4, "fpr_at_95_tpr": 0.2,
+                            "tnr_at_95_tpr": 0.8, "known_acceptance": 0.95, "unknown_rejection": 0.8,
+                            "unknown_false_acceptance": 0.2, "known_correct_and_accepted": 0.45,
+                            "knn_sensitivity": {"primary_k": 20, "settings": {"5": {"k": 5}}},
+                        },
+                        "rows": [
+                            {"instance_id": "k1", "source_image_id": "sk1", "label": 0, "wnid": "a", "partition": "known_test", "difficulty": "", "condition": label.split(":")[-1], "prediction": 0, "score": 0.9},
+                            {"instance_id": "u1", "source_image_id": "su1", "label": -1, "wnid": "u", "partition": "unknown_test", "difficulty": "hard", "condition": label.split(":")[-1], "prediction": 0, "score": 0.1},
+                        ],
+                    }), encoding="utf-8")
                 elif out_p.suffix == ".zip":
                     out_p.write_bytes(b"detector-zip")
                 else:
                     out_p.write_text(json.dumps({"metrics": {"auroc": 0.9}}), encoding="utf-8")
 
-            args = SimpleNamespace(bucket_bank=bank, output_dir=out_dir, repeat=1)
+            args = SimpleNamespace(bucket_bank=bank, output_dir=out_dir, repeat=1, bootstrap=0)
             with patch("evaluate_study._run_step", side_effect=fake_run):
                 res1 = execute_lifecycle(args, plan, full_osr=True)
-            # 6 features + 2 primary + 11 fit + 1 costarr verify + 11 cal + 22 eval = 53 steps!
-            self.assertEqual(len(calls), 6 + 2 + 11 + 1 + 11 + 22)
+            # 6 features + 2 primary + 11 fit + 1 costarr verify + 11 cal + 22 eval
+            # + 1 ovr_fit + 2 ovr_eval + 1 semantic + 1 diag = 58 steps!
+            self.assertEqual(len(calls), 6 + 2 + 11 + 1 + 11 + 22 + 1 + 2 + 1 + 1)
             self.assertTrue(Path(res1["reports"]["study_report"]).is_file())
+            self.assertTrue(Path(res1["reports"]["paired_comparisons"]).is_file())
             self.assertTrue(res1["plan"]["diagnostics"][0]["oracle_excluded_from_primary"])
             self.assertEqual(res1["plan"]["diagnostics"][0]["oracle_mode_id"], ORACLE_DIAGNOSTIC_ID)
             study_rep = json.loads(Path(res1["reports"]["study_report"]).read_text(encoding="utf-8"))
             self.assertTrue(study_rep["oracle_excluded_from_primary"])
+            self.assertFalse(study_rep["secondary_ovr_counted_in_660"])
+            self.assertIsNotNone(study_rep["paired_comparisons_sha256"])
+
+            exp_rep = json.loads(Path(plan["checkpoints"][0]["experiment_report"]).read_text(encoding="utf-8"))
+            self.assertIsNotNone(exp_rep["secondary_ovr"])
+            self.assertIsNotNone(exp_rep["semantic_analysis"])
+            self.assertIn("original", exp_rep["knn_sensitivity"])
 
             # Second run MUST reuse every single verified artifact (0 new subprocesses!).
             calls.clear()
