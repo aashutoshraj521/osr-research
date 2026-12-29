@@ -15,7 +15,7 @@
   "resources": {
     "batch_rows": 512,
     "class_block": 32,
-    "memory_mib": 8192,
+    "memory_mib": 49152,
     "cpu_threads": 4
   },
   "methods": {

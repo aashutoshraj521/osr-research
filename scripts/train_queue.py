@@ -262,7 +262,7 @@ def _verify_q8(budget, verified, data_path, recipes_map_path, approval_map_path)
                     or report["pilot_evidence"][k] != row["pilot_evidence"]):
                 raise ValueError(f"Resource evidence differs for {k}")
     accepted = budget["researcher_accepted_configurations"]
-    if set(accepted) != set(STAGES) - {"dinov3:ssl", "dinov3:gram"}:
+    if set(accepted) != set(STAGES):
         raise ValueError("Incorrect researcher configuration approvals")
     for key in STAGES:
         arch = key.split(":")[0]
@@ -272,17 +272,17 @@ def _verify_q8(budget, verified, data_path, recipes_map_path, approval_map_path)
         if (row["physical_batch_size"] != batch or row["accumulation"] != accum
                 or row["effective_batch_size"] != batch * accum or rate != row["proposed_lr"]):
             raise ValueError(f"Resolved batch or LR mismatch for {key}")
-        if key in accepted:
-            if (row["configuration_status"] != "researcher_accepted" or accepted[key] != {
-                    "physical_batch_size": batch, "accumulation_schedule": row["accumulation_schedule"], "lr": rate}):
-                raise ValueError(f"Configuration approval mismatch for {key}")
-        elif (row["pilot_evidence"]["stage_report_json_sha256"] != json_digest(comparison["stages"][key])
-              or row["pilot_evidence"]["findings"] != comparison["findings"][key]):
-            raise ValueError(f"Corrected evidence mismatch for {key}")
-        elif budget["dinov3_draft_settings"] != {
-                "physical_batch_size": batch, "accumulation": accum, "effective_peak_lr": rate,
-                "base_lr": recipes[arch]["optimizer"]["lr"], "status": row["configuration_status"]}:
-            raise ValueError(f"DINOv3 recipe differs from the recorded settings for {key}")
+        if (row["configuration_status"] != "researcher_accepted" or accepted[key] != {
+                "physical_batch_size": batch, "accumulation_schedule": row["accumulation_schedule"], "lr": rate}):
+            raise ValueError(f"Configuration approval mismatch for {key}")
+        if key in {"dinov3:ssl", "dinov3:gram"}:
+            if (row["pilot_evidence"]["stage_report_json_sha256"] != json_digest(comparison["stages"][key])
+                    or row["pilot_evidence"]["findings"] != comparison["findings"][key]):
+                raise ValueError(f"Corrected evidence mismatch for {key}")
+            if budget["dinov3_draft_settings"] != {
+                    "physical_batch_size": batch, "accumulation": accum, "effective_peak_lr": rate,
+                    "base_lr": recipes[arch]["optimizer"]["lr"], "status": row["configuration_status"]}:
+                raise ValueError(f"DINOv3 recipe differs from the recorded settings for {key}")
         policy = stage_policy(key)
         updates = budget["known_train_count"] // row["effective_batch_size"]
         runtime = planning_monitor(key, recipes[arch], updates)

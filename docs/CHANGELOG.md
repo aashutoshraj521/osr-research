@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-29 — Finalized DINOv3 SSL/Gram (`16×2`, base LR `0.002`, effective peak `0.0003535533905932738`) across recipes and Q8 approval package, verified pinned `umap-learn==0.5.12` (`requirements-osr.txt`, `pip check` clean, deterministic smoke `max_diff=0.0`), audited full-cohort `float64` evaluation RAM (provisional `configs/osr.json` `memory_mib: 49152`), audited NVMe storage (`324.31 GiB` projected peak vs `412.12 GiB` free), passed `23/23` affected tests, and ran strict clean-checkout 30-run preflight. `launch_authorized=false`.
+
 - 2026-12-29 — Recovered the Q8 queue by its SHA-256 and protected bound queue and approval files from accidental diagnostic overwrites. Seven launch-integration tests passed.
 
 - 2026-12-29 — Verified the 30-run package with the live NVMe receipt and 11-detector registry. The diagnostic confirmed all 55 stage bindings and six resource reports. Launch authorization remains false.

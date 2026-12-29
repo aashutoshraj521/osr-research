@@ -91,6 +91,8 @@ BUG-052 verification used `python -B -m unittest test_launch_integration -v`. Al
 
 The earlier 135-test focused suite on 2026-12-29 verified the preceding Q8 changes, including test_q8_early_only, followed by the draft builder and no-training checks.
 
+Final readiness update (2026-12-29): No new software defects discovered. `requirements-osr.txt` pins (`umap-learn==0.5.12`, `numba==0.68.1`, `llvmlite==0.50.0`, `pynndescent==0.8.2`) verified clean via `pip check` and deterministic projection smoke (`max_diff=0.0`). Provisional `configs/osr.json` `resources.memory_mib` raised from `8192` to `49152` MiB after exact full-cohort `float64` estimator audit. `BUG-009` and `BUG-021` remain open strictly for deferred post-training real-data verification.
+
 ### Pre-extraction review disposition (2026-12-21)
 
 **Resolution checkpoint (2026-12-21)**: BUG-010–015 are verified resolved. The repaired-code smoke `run_smoke_e66c6d7cd486`, all seven C0 regression cases, strengthened full-pixel smoke verification and prospective production supervisor readiness `run_prod_c992530a1e9c` passed. Researcher-approved QC and current budget/reserve checks also passed. Full production verification remains a separate measured milestone.

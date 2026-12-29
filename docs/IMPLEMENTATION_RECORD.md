@@ -536,7 +536,7 @@ The resolved recipe binds the policy and schedule. Resume checks the saved valid
 
 ### Researcher-approved Q8 configurations (2026-12-29)
 
-Each row applies to all five conditions. Physical batch counts images per forward pass. Accumulation counts micro-batches per optimizer update. The learning rate is the peak for AdamW and the adaptive reference for SGD.
+Each row applies to all five conditions. Physical batch counts images per forward pass. Accumulation counts micro-batches per optimizer update. The learning rate is the peak for AdamW (effective peak after one `sqrt(32/1024)` scaling for DINOv3 SSL/Gram) and the adaptive reference for SGD.
 
 | Stage | Optimizer | Physical batch | Accumulation | LR |
 | --- | --- | ---: | --- | ---: |
@@ -548,6 +548,10 @@ Each row applies to all five conditions. Physical batch counts images per forwar
 | ConvNeXt V2 FG-FCMAE | AdamW | 16 | 8 | 0.00015 |
 | ConvNeXt V2 fine-tuning | AdamW | 16 | 8 | 0.000125 |
 | SigLIP 2 fine-tuning | AdamW | 16 | 2 | 0.000005 |
+| DINOv3 SSL | AdamW | 16 | 2 | 0.0003535533905932738 (`base 0.002`) |
+| DINOv3 Gram | AdamW | 16 | 2 | 0.0003535533905932738 (`base 0.002`) |
 | DINOv3 linear probe | AdamW | 16 | 1 | 0.001 |
 
-The SSL and Gram optimizer uses AdamW with effective batch 32. At the reference base LR of 0.001, one application of √(32/1024) yields a peak of 0.0001767766952966369 before group multipliers and prototype freezing. Stage signatures, resource approval and launch authorization are separate gates.
+**DINOv3 SSL/Gram rationale and limitations (approved 2026-12-29)**: Adopted physical batch `16`, gradient accumulation `2` (effective batch `32`), shared unscaled base LR `0.002`, and effective peak LR `0.0003535533905932738` (~`0.0003535534`, single `sqrt(32/1024)` scaling before group multipliers and prototype freezing) based on the completed corrected GPU pilot (`q8-dinov3-corrected-v1`, report SHA-256 `8d88fe94...`). Batch `16×2` delivered `43–45%` higher SSL throughput and `16–18%` higher Gram throughput vs `4×8` with comparable/higher k-NN and zero Gram collapse warnings. Base LR `0.002` (`2×`) tied for the highest SSL paired k-NN (`0.8750%`), cleared the endpoint unit-feature-spread warning in both views (`0.002105` / `0.002280` vs `0.001` threshold), and lowered SSL gradient clipping (`37` vs `66/68` at `0.5×`). **Limitations**: short bounded screens do not establish full-run convergence or OSR performance; the Gram pilot depended on the `0.5×` SSL parent checkpoints (`original_0.5x.pt` `3e5eddd...`, `foreground_0.5x.pt` `f9e58e2...`) chosen by the first tied maximum rule rather than `2×` SSL parents; `10/16` SSL intervals emitted collapse warnings, requiring full-run collapse monitoring.
+
+**OSR evaluation memory allowance (provisional 2026-12-29)**: [`configs/osr.json`](../configs/osr.json) sets `resources.memory_mib = 49152` (`48 GiB`, raised from `8192 MiB`) on the `127.65 GiB` host (`101.25 GiB` free at audit) so exact full-dimensional `float64` Ledoit–Wolf Mahalanobis (`12,147–32,553 MiB`) and optional full-SVD PCA (`16,970–45,414 MiB`) pass fail-closed checks across all six architectures without subsampling, dimensionality reduction, or approximate alternatives. Stage signatures, resource approval, Q8 finalization and launch authorization remain separate gates (`launch_authorized=false`).

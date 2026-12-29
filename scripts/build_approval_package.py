@@ -47,12 +47,22 @@ from run_study import _approval_lookup_keys, _load_architecture_config, _verify_
 
 KNOWN_TRAIN_COUNT = 412_580
 ARCHITECTURES = ("resnet50", "vit", "hiera", "convnextv2", "siglip2", "dinov3")
-ACCEPTED_RATES = {
+ACCEPTED_DINOV3_BASE_LR = 0.002
+ACCEPTED_DINOV3_PHYSICAL_BATCH = 16
+ACCEPTED_DINOV3_ACCUMULATION = 2
+ACCEPTED_DINOV3_EFFECTIVE_BATCH = ACCEPTED_DINOV3_PHYSICAL_BATCH * ACCEPTED_DINOV3_ACCUMULATION
+ACCEPTED_DINOV3_EFFECTIVE_PEAK_LR = ACCEPTED_DINOV3_BASE_LR * math.sqrt(ACCEPTED_DINOV3_EFFECTIVE_BATCH / 1024)
+ACCEPTED_HISTORICAL_RATES = {
     "resnet50:train": 0.1,
     "vit:supcon_stage1": 0.000125, "vit:linear_probe": 0.002,
     "hiera:mae_pretrain": 0.00015, "hiera:finetune": 0.000125,
     "convnextv2:fcmae_pretrain": 0.00015, "convnextv2:finetune": 0.000125,
     "siglip2:finetune": 0.000005, "dinov3:linear_probe": 0.001,
+}
+ACCEPTED_RATES = {
+    **ACCEPTED_HISTORICAL_RATES,
+    "dinov3:ssl": ACCEPTED_DINOV3_EFFECTIVE_PEAK_LR,
+    "dinov3:gram": ACCEPTED_DINOV3_EFFECTIVE_PEAK_LR,
 }
 
 # Recommended NVMe physical batch / accumulation pairs (Section 4).
@@ -65,8 +75,8 @@ RECOMMENDED_BATCH: dict[str, tuple[int, int]] = {
     "convnextv2:fcmae_pretrain": (16, 8), # B=128 (shared runtime keys)
     "convnextv2:finetune": (16, 8),       # B=128 (shared runtime keys)
     "siglip2:finetune": (16, 2),          # B=32
-    "dinov3:ssl": (16, 2),                # B=32 (or b=4x8 if researcher chooses KoLeo b=4)
-    "dinov3:gram": (16, 2),               # B=32
+    "dinov3:ssl": (ACCEPTED_DINOV3_PHYSICAL_BATCH, ACCEPTED_DINOV3_ACCUMULATION), # B=32 (researcher approved 16x2)
+    "dinov3:gram": (ACCEPTED_DINOV3_PHYSICAL_BATCH, ACCEPTED_DINOV3_ACCUMULATION), # B=32 (researcher approved 16x2)
     "dinov3:linear_probe": (16, 1),       # B=16
 }
 
@@ -509,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
     if receipt["dataset"]["class_split"] != cal["gate_digests"]["class_manifest"]:
         raise ValueError("Receipt class split differs from calibration")
     pstages, evidence, pilot = _pilot_evidence(args.pilot_dir, receipt["dataset"], DEFAULT_PILOT_SPECS)
-    if set(ACCEPTED_RATES) - pstages.keys():
+    if set(ACCEPTED_HISTORICAL_RATES) - pstages.keys():
         raise ValueError("Incomplete historical pilot evidence for accepted configurations")
     classes = len(json.loads(split_path.read_text(encoding="utf-8"))["known_train"])
     comparison = _corrected_comparison(args.corrected_dir, args.pilot_dir, args.receipt, classes)
@@ -623,13 +633,18 @@ def main(argv: list[str] | None = None) -> int:
             cohort_split_sha256=receipt["dataset"]["class_split"],
         )
 
-    # DINOv3
+    # DINOv3 (researcher accepted 16x2, shared unscaled base LR 0.002 -> peak 0.0003535533905932738 after one scaling)
     d_cfg = json.loads((ROOT / "configs" / "dinov3.json").read_text(encoding="utf-8"))
-    d_ssl_steps = _updates_for_stage("dinov3:ssl", SCHEDULES["dinov3:ssl"]["horizon"], 32)
-    d_gram_steps = _updates_for_stage("dinov3:gram", SCHEDULES["dinov3:gram"]["horizon"], 32)
-    d_base_lr = d_cfg["optimizer"]["lr"] * (recommendation["lr_multiplier"] if recommendation else 1.0)
-    d_ssl_ref_lr = d_base_lr * math.sqrt(32 / 1024)
-    d_cfg["runtime"].update({"micro_batch_size": 16, "accumulation": 2, "workers": 4, "pin_memory": True})
+    d_ssl_steps = _updates_for_stage("dinov3:ssl", SCHEDULES["dinov3:ssl"]["horizon"], ACCEPTED_DINOV3_EFFECTIVE_BATCH)
+    d_gram_steps = _updates_for_stage("dinov3:gram", SCHEDULES["dinov3:gram"]["horizon"], ACCEPTED_DINOV3_EFFECTIVE_BATCH)
+    d_base_lr = ACCEPTED_DINOV3_BASE_LR
+    d_ssl_ref_lr = d_base_lr * math.sqrt(ACCEPTED_DINOV3_EFFECTIVE_BATCH / 1024)
+    d_cfg["runtime"].update({
+        "micro_batch_size": ACCEPTED_DINOV3_PHYSICAL_BATCH,
+        "accumulation": ACCEPTED_DINOV3_ACCUMULATION,
+        "workers": 4,
+        "pin_memory": True,
+    })
     d_cfg["optimizer"].update({
         "steps": d_ssl_steps,
         "lr": d_base_lr,
@@ -791,8 +806,9 @@ def main(argv: list[str] | None = None) -> int:
             "pilot_selected_lr_multiplier": pstages[sk].get("selected_lr_multiplier") if accepted else None,
             "proposed_lr": proposed_rates[sk],
             "configuration_status": "researcher_accepted" if accepted else "pending_researcher_review",
-            "lr_source": ("researcher_accepted" if accepted else "corrected_comparison_recommendation"
-                          if recommendation else "reference_pending_review"),
+            "lr_source": ("researcher_accepted_from_corrected_pilot" if sk in DINO_STAGES
+                          else "researcher_accepted" if accepted
+                          else "reference_pending_review"),
             "lr_gap": None if accepted else "Shared SSL/Gram LR and KoLeo batch require researcher review.",
             "train_seconds_per_interval": train_s,
             "validation_seconds_per_interval": val_s,
@@ -843,12 +859,35 @@ def main(argv: list[str] | None = None) -> int:
         "stopping_mode": EARLY_ONLY,
         "pilot_authorized": False,
         "known_train_count": KNOWN_TRAIN_COUNT,
-        "dinov3_lr_choice": "pending_researcher_review",
+        "dinov3_lr_choice": "researcher_accepted_base_0.002_effective_peak_0.0003535534",
         "dinov3_recommendation": recommendation,
+        "dinov3_accepted_settings": {
+            "physical_batch_size": d_cfg["runtime"]["micro_batch_size"],
+            "accumulation": d_cfg["runtime"]["accumulation"],
+            "effective_batch_size": ACCEPTED_DINOV3_EFFECTIVE_BATCH,
+            "base_lr": d_base_lr,
+            "effective_peak_lr": d_ssl_ref_lr,
+            "lr_scaling": "sqrt_wrt_1024_once",
+            "status": "researcher_accepted",
+            "approval_date": "2026-12-29",
+            "rationale": (
+                "Adopted from completed corrected GPU pilot evidence: 16x2 improved throughput "
+                "43-45% (SSL) and 16-18% (Gram) with comparable/higher k-NN and zero Gram collapse "
+                "warnings; base LR 0.002 (2x) tied for top SSL paired k-NN (0.8750%), cleared endpoint "
+                "feature-spread warning in both views (0.002105/0.002280 vs 0.001 threshold), and "
+                "reduced SSL gradient clipping (37 vs 66/68 at 0.5x)."
+            ),
+            "limitations": [
+                "Short bounded screens do not establish full-run convergence or OSR performance.",
+                "Gram pilot used the 0.5x SSL parent checkpoints (first tied maximum rule) rather than 2x SSL parents.",
+                "10 of 16 SSL screen intervals emitted collapse warnings; monitor full training collapse diagnostics.",
+            ],
+            "gram_pilot_parent_selection": comparison.get("gram_parent_selection"),
+        },
         "dinov3_draft_settings": {"physical_batch_size": d_cfg["runtime"]["micro_batch_size"],
                                   "accumulation": d_cfg["runtime"]["accumulation"],
                                   "base_lr": d_base_lr, "effective_peak_lr": d_ssl_ref_lr,
-                                  "status": "pending_researcher_review"},
+                                  "status": "researcher_accepted"},
         "researcher_accepted_configurations": {key: {
             "physical_batch_size": RECOMMENDED_BATCH[key][0],
             "accumulation_schedule": stage_table[key]["accumulation_schedule"],
@@ -866,7 +905,7 @@ def main(argv: list[str] | None = None) -> int:
         "scenario_hours": {name: sum(hours.values()) for name, hours in architecture_hours.items()},
         "pilot_compute_consumed_gpu_hours": pilot["recorded_gpu_hours"],
         "pilot_snapshot": pilot,
-        "koleo_batch_choice": "pending_researcher_review",
+        "koleo_batch_choice": "researcher_accepted_physical_16_accum_2",
         "siglip2_assets": siglip_assets or None,
         "koleo_nvme_comparisons": cal.get("dinov3_koleo_comparisons"),
         "selection_condition": "foreground",
@@ -929,9 +968,10 @@ def main(argv: list[str] | None = None) -> int:
         "dinov3_comparison_report_sha256": digest(comparison_path),
         "dinov3_recommendation": recommendation,
         "researcher_accepted_configurations": budget_doc["researcher_accepted_configurations"],
-        "dinov3_lr_choice": "pending_researcher_review",
-        "koleo_batch_choice": "pending_researcher_review",
-        "note": "Nine stage configurations accepted. DINOv3 SSL/Gram, resource reports, stage signatures, Q8 and launch await researcher approval.",
+        "dinov3_lr_choice": "researcher_accepted_base_0.002_effective_peak_0.0003535534",
+        "koleo_batch_choice": "researcher_accepted_physical_16_accum_2",
+        "dinov3_accepted_settings": budget_doc["dinov3_accepted_settings"],
+        "note": "All 11 stage configurations accepted by researcher. NVMe calibration approval, six resource reports, 55 signed stage approvals, Q8 finalization, and production launch authorization remain pending.",
     }
     if len(stage_map_template) != 55:
         raise ValueError("Expected 55 stage approvals")

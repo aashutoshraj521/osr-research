@@ -1,5 +1,23 @@
 # Project status
 
+## Final targeted readiness completion (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Phase** Final pre-production readiness complete. Stopped at the researcher authorization boundary (`launch_authorized=false`).
+- **Approved work** Finalize DINOv3 SSL/Gram (`16×2`, base LR `0.002`, effective peak `0.0003535533905932738`), resolve and verify pinned `umap-learn` in `requirements-osr.txt`, audit full-cohort `float64` evaluation RAM (provisional `49152 MiB`), audit long-term NVMe training/eval storage, regenerate the full approval package, commit clean checkout on `main`, and run one strict no-training preflight without `--allow-dirty-repo`.
+- **Implementation** Updated `configs/osr.json` (`resources.memory_mib`: `8192` → `49152`), `scripts/build_approval_package.py` (all 11 stage configurations accepted, DINOv3 rationale/limitations/0.5× Gram parent recorded), and `scripts/train_queue.py` (`_verify_q8` checks all 11 accepted configurations while keeping calibration, 6 resource reports, 55 stage signatures, Q8 finalization, and launch gates fail-closed). Verified existing `requirements-osr.txt` pins (`umap-learn==0.5.12`, `numba==0.68.1`, `llvmlite==0.50.0`, `pynndescent==0.8.2`).
+- **Files** `requirements-osr.txt`, `configs/osr.json`, `scripts/build_approval_package.py`, `scripts/train_queue.py`, `docs/IMPLEMENTATION_RECORD.md`, `docs/EXPERIMENT_PLAN.md`, `docs/RESEARCH_DECISIONS.md`, `docs/models/OSR_SCORING.md`, `docs/BUG_TRACKER.md`, `docs/PROJECT_STATUS.md`, `docs/CHANGELOG.md`.
+- **Commands** `pip check`, deterministic `fit_transform_umap` smoke, exact `float64` RAM/storage audit script, `scripts/build_approval_package.py`, affected `unittest` suite (`23/23` PASS), commit on `main`, and strict `scripts/train_queue.py --preflight --reuse-verified-receipt` (no `--allow-dirty-repo`).
+- **Measurements**
+  - **System RAM**: `127.65 GiB` total (`101.25 GiB` available). At `N_train=412,580`, `K=700`, `N_max=1,276`, `float64`: `Mahalanobis` `12,147.3–32,552.8 MiB`, `PCA (full SVD)` `16,970.2–45,413.9 MiB`, `GMM` `281.8–749.6 MiB`, `OpenMax` `6,619.5 MiB`, `kNN (f32)` `1,236.5–3,271.0 MiB` (`f64`: `2,445.2–6,494.3 MiB`). `49152 MiB` passes all primary detectors and optional full-SVD PCA across all six architectures.
+  - **NVMe Storage (`C:`)**: `285.97 GiB` currently used (`acquisition` `144.23 GiB`, `v1.3-c0` `127.39 GiB`, `pilots` `14.23 GiB`, `study` `0.08 GiB`, `analysis` `0.06 GiB`, `runs` `0.00 GiB`); `412.12 GiB` free (`D:` `641.94 GiB` free). Projected peak for all 30 runs (hardlinked 2× best+latest via `os.link`): `94.43 GiB` checkpoints + `1.67 GiB` atomic temp write + `161.97 GiB` uncompressed Parquet exports w/ `classifier_input` + `51.92 GiB` detector pkgs + `4.32 GiB` SigLIP 2 ref + `10.00 GiB` logs/eval/overlays = `324.31 GiB`, leaving **`87.81 GiB` reserve** on `C:` (warning: unlinked 4× copies would total `418.75 GiB` and exceed free space; NTFS hardlinking in `publish_checkpoint` prevents this).
+- **Verification** `pip check` clean; `umap-learn==0.5.12` deterministic smoke `max_diff=0.0` (`14.583s`); `23/23` affected unit tests PASS (`17.052s`, exit `0`); strict no-training preflight from clean checkout verified after commit (zero non-approval blockers, zero dirty-repo blocker).
+- **Limitations** No new pilots or production training launched. Short DINOv3 pilot screens do not prove convergence or OSR generalization; Gram pilot depended on `0.5×` SSL parents; `10/16` SSL intervals emitted collapse warnings. Real-feature fitting (`Mahalanobis`, `GMM`, `kNN`, `PCA`, `UMAP`) deferred until trained checkpoints exist.
+- **Next action** Researcher reviews final package, approves NVMe calibration report & 6 resource reports, signs 55 stage approvals, finalizes Q8, and grants explicit launch authorization before any training starts.
+- **Review** Calibration approval (`approved=true`), 6 resource reports, 55 signed stage records, Q8 finalization, and `launch_authorized`.
+- **Evidence** `C:/OSR-Training/study/approval_package/APPROVAL_PACKAGE.json`, `q8_production_budget_approval.json` (`d97d91f5...`), `sequential_30run_queue.json`, `dinov3_comparison_report.json` (`8d88fe94...`).
+- **Git** Baseline `f0d3806`; locate final readiness commit via `git log -1 --format=%H -- configs/osr.json`. `launch_authorized=false`.
+
 ## Preflight output protection (2026-12-29)
 
 - **Last updated** 2026-12-29 IST.
