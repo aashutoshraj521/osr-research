@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-29 — Recorded corrected DINOv3 pilot authorization, reconciled the 24-hour allowance and added matched masks, per-view parent verification and isolated accounting. Eight focused tests and the dry plan passed.
+
 - 2026-12-29 — Implemented Q8 patience-only stopping and continuation schedules across 11 stages, corrected DINOv3 pilot LR scaling, bound the resolved checkpoint policies and queue order, and refreshed the unapproved 30-run package. The no-training preflight found zero non-approval blockers. Pilot and production authorization remain off.
 
 - 2026-12-28 — Completed all 11/11 bounded Q8 optimization pilots (`7.7603 / 24.00 GPU h`, fixing 1-line `convnextv2` `transfer_encoder` call in `scripts/run_bounded_pilots.py`), built the consolidated unapproved approval package (`C:/OSR-Training/study/approval_package/`, right-sized `1,883.82 h` max / `1,376.20 h` expected vs `5,684.65 h` naive, SigLIP 2 NVMe cache `308db300...`), and verified the genuine 30-run no-training preflight (`0` non-approval blockers; all `94` blockers are solely researcher-controlled approvals). Documented `BUG-032` DINOv3 double-scaling caveat and stopped cleanly at the final approval gate.

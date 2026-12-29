@@ -81,10 +81,10 @@ from resnet50.trainer import amp_precision, tail_batchnorm
 from siglip2.config import load_config as load_siglip2_config
 from siglip2.pretrained import Pretrained, prompt_rows, text_cache
 from standard_vit.config import read_json
-from standard_vit.data import ClassSplit, Sample
+from standard_vit.data import ClassSplit, Sample, cohort_assignments, manifest_rows, rooted
 from standard_vit.engine import optimizer_and_scheduler, precision as vit_precision
-from standard_vit.repro import atomic_write, digest, initialize_rng, json_digest, seed, write_json
-from standard_vit.study import load_cohort
+from standard_vit.repro import atomic_write, digest, exclusive_writer, initialize_rng, json_digest, seed, write_json
+from standard_vit.study import load_cohort, verified_study_metadata
 from timm.optim import param_groups_weight_decay
 from vit_supcon.config import validate_recipe as validate_vit_supcon_recipe
 from vit_supcon.data import ClassBalancedBatchSampler
@@ -112,6 +112,11 @@ IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 SIGLIP_MEAN = (0.5, 0.5, 0.5)
 SIGLIP_STD = (0.5, 0.5, 0.5)
+PILOT_ROOT = Path("C:/OSR-Training/pilots")
+HISTORICAL_PILOTS = PILOT_ROOT / "q8-bounded-v1"
+CORRECTED_PILOTS = PILOT_ROOT / "q8-dinov3-corrected-v1"
+DINO_STAGES = ("dinov3:ssl", "dinov3:gram")
+DINO_VIEWS = ("original", "foreground")
 
 
 def _now_iso() -> str:
@@ -175,6 +180,61 @@ class BudgetLedger:
 
     def save(self) -> None:
         write_json(self.path, self.data)
+
+
+def reconcile_ledger(path: Path) -> dict:
+    ledger = read_json(path)
+    entries = ledger["entries"]
+    seconds = ledger["consumed_gpu_seconds"]
+    if (ledger["kind"] != "osr_q8_bounded_pilot_budget_ledger"
+            or ledger["authorized_max_gpu_hours"] != 24.0 or ledger.get("active")
+            or not all(math.isfinite(e["seconds"]) and e["seconds"] >= 0 for e in entries)
+            or not math.isclose(seconds, math.fsum(e["seconds"] for e in entries), abs_tol=0.001)
+            or not 0 <= seconds <= 86400):
+        raise ValueError(f"Unreconciled pilot ledger: {path}")
+    return ledger
+
+
+def historical_usage(path: Path, identity: dict) -> dict:
+    ledger_path = path / "budget_ledger.json"
+    ledger = reconcile_ledger(ledger_path)
+    summary = read_json(path / "pilot_summary.json")
+    seconds = ledger["consumed_gpu_seconds"]
+    if (summary.get("dataset_identity_sha256") != json_digest(identity)
+            or summary.get("unknown_test_used") is not False or summary.get("production_runs_modified") is not False
+            or summary.get("authorized_max_gpu_hours") != 24.0
+            or summary["consumed_gpu_hours"] != round(seconds / 3600, 4)
+            or set(summary["stages"]) != set(ALL_STAGE_KEYS)):
+        raise ValueError("Historical pilot summary does not match the ledger and verified cohort")
+    return {"ledger_sha256": digest(ledger_path), "summary_sha256": digest(path / "pilot_summary.json"),
+            "entries": len(ledger["entries"]), "seconds": seconds}
+
+
+class ComparisonLedger(BudgetLedger):
+    """Charge the new arms against the original allowance and fail closed on interruption."""
+
+    def __init__(self, path, prior, max_hours):
+        if path.exists():
+            raise FileExistsError(f"Existing comparison ledger requires reconciliation: {path}")
+        super().__init__(path, max_hours=24.0)
+        self.max_seconds = max_hours * 3600 - prior["seconds"]
+        self.data.update(historical=prior, cumulative_cap_hours=max_hours)
+        self.save()
+        self.ensure_budget(0, "corrected comparison")
+
+    def begin(self, label):
+        self.ensure_budget(60, label)
+        self.data["active"] = {"label": label, "started_at": _now_iso()}
+        self.save()
+        self.started = time.perf_counter()
+
+    def check_time(self):
+        self.ensure_budget(time.perf_counter() - self.started + 60, self.data["active"]["label"])
+
+    def finish(self, **metadata):
+        label = self.data.pop("active")["label"]
+        self.record(label, time.perf_counter() - self.started, metadata)
+        self.ensure_budget(0, label)
 
 
 def select_balanced_source_grouped_subset(
@@ -336,9 +396,8 @@ class PilotDinoSSLDataset(Dataset):
         row = self.rows[idx]
         path = row.original if self.condition == "original" else row.foreground
         rgb = _load_rgb(path)
-        mask = np.any(rgb > 0, axis=2) if self.condition == "foreground" else np.ones(rgb.shape[:2], dtype=bool)
         s = seed("pilot_dinov3", source=row.source_id, instance=row.instance_id, run=self.run_tag, epoch=self.shared_epoch.value, stream="crop")
-        out = self.mc(Image.fromarray(rgb), mask, s)
+        out = self.mc(Image.fromarray(rgb), None, s)
         out["label"] = row.label
         return out
 
@@ -1153,7 +1212,7 @@ def dino_pilot_rates(optimizer, scheduled, step, freeze_steps):
 def dino_comparison_plan(sample_counts, *, validation_count, seed_value=42):
     config = load_dinov3_config(ROOT / "configs" / "dinov3.json")
     stages = {}
-    for key in ("dinov3:ssl", "dinov3:gram"):
+    for key in DINO_STAGES:
         spec = DEFAULT_PILOT_SPECS[key]
         n = sample_counts[key]
         updates = n // 32
@@ -1169,6 +1228,8 @@ def dino_comparison_plan(sample_counts, *, validation_count, seed_value=42):
                          "warmup_steps": min(candidate["optimizer"]["warmup_steps"], updates - 1)})
         stages[key] = {
             "train_samples": n, "dropped_tail": n % 32, "views": ["original", "foreground"],
+            "lr_screen": {"physical_batch_size": spec["b"], "accumulation": spec["a"],
+                          "multipliers": spec["lr_mults"], "epochs": spec["epochs"]},
             "arms": arms, "reference_per_class": min(4, spec["train_per_class"]),
             "validation_samples": validation_count, "validation_interval_updates": updates,
             "initialization": ("shared scratch initialization" if key == "dinov3:ssl" else
@@ -1177,11 +1238,36 @@ def dino_comparison_plan(sample_counts, *, validation_count, seed_value=42):
     return {"dry_run": True, "approved": False, "pilot_authorized": False, "launch_authorized": False,
             "master_seed": seed_value, "validation_condition": "foreground", "partition": "known_validation",
             "validation": {k: config["validation"][k] for k in ("knn_k", "knn_temperature", "batch_size")},
-            "pairing": "same source-grouped subset, sample order and crop seeds within each view",
+            "pairing": "same source-grouped subset, order, crop seeds and iBOT masks within each view",
             "metrics": ["validation_knn_balanced_accuracy", "collapse_diagnostics", "koleo_loss",
+                        "total_loss", "gradient_norms", "peak_allocated_bytes", "peak_reserved_bytes",
                         "images_per_second", "scheduled_lr", "optimizer_group_lrs"],
             "lr_choice": "pending_researcher_review", "koleo_batch_choice": "pending_researcher_review",
             "stages": stages}
+
+
+def _matched_masks(cfg, stage_key, epoch, first_sample, batch, views, grid):
+    """Generate the same masks in four-image blocks before regrouping views for the model."""
+    blocks = []
+    for offset in range(first_sample, first_sample + batch, 4):
+        value = seed("pilot_mask", run=stage_key, epoch=epoch, stream=str(offset // 4))
+        block = make_masks(views * 4, (grid, grid), cfg["loss"]["mask_probability"],
+                           cfg["loss"]["mask_ratio"], value)
+        blocks.append(block.reshape(views, 4, -1))
+    return torch.cat(blocks, dim=1).flatten(0, 1)
+
+
+def _load_ssl_parent(model, path, expected, view):
+    if digest(path) != expected:
+        raise ValueError("Corrected SSL parent digest mismatch")
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if (state.get("condition") != view or state.get("stage") != "dinov3:ssl"
+            or state.get("lr_scaling") != "sqrt_wrt_1024_once"):
+        raise ValueError("Incorrect SSL parent stage, view or scaling")
+    missing, unexpected = model.load_state_dict(state["model"], strict=False)
+    if unexpected or set(missing) != {"anchor." + k for k in model.anchor.state_dict()}:
+        raise ValueError("Incomplete SSL parent parameters")
+    model.refresh_anchor()
 
 
 def _run_dinov3_stage(
@@ -1196,6 +1282,7 @@ def _run_dinov3_stage(
     *,
     gram: bool = False,
     parent_ckpt: Path | None = None,
+    comparison: dict | None = None,
 ) -> dict[str, Any]:
     cfg = load_dinov3_config(ROOT / "configs" / "dinov3.json")
     stage_dir = out_dir / stage_key.replace(":", "_")
@@ -1218,12 +1305,18 @@ def _run_dinov3_stage(
 
     initialize_rng(f"pilot:{stage_key}", device)
     init_model = make_dinov3_model(cfg, gram=gram)
-    if gram and parent_ckpt and parent_ckpt.is_file():
+    if gram and comparison is None and parent_ckpt and parent_ckpt.is_file():
         st = torch.load(parent_ckpt, map_location="cpu", weights_only=True)
         init_model.load_state_dict(st["model"], strict=False)
         init_model.refresh_anchor()
     init_path = stage_dir / "initial.pt"
     init_save_s = _save_timed(init_path, {k: v.detach().cpu() for k, v in init_model.state_dict().items()})
+    initial_sha = digest(init_path)
+    results["initial_sha256"] = initial_sha
+    if comparison is not None:
+        results.update(validation=knn_eval.metadata, train_subset_sha256=json_digest([r.instance_id for r in train_rows]),
+                       dataset_identity_sha256=comparison["dataset_identity_sha256"],
+                       lr_scaling="sqrt_wrt_1024_once", master_seed=42, config_sha256=json_digest(cfg))
     del init_model
     _reset_gpu()
 
@@ -1231,12 +1324,23 @@ def _run_dinov3_stage(
     grid_g = cfg["crops"]["global_size"] // DINOV3_PATCH_SIZE
 
     def _run_one(label: str, cond: str, phys_b: int, accum: int, lr: float, eq_epochs: int) -> dict[str, Any]:
+        if comparison is not None:
+            ledger.begin(f"{stage_key}:{label}")
         initialize_rng(f"pilot:{stage_key}:{cond}", device)
-        model = make_dinov3_model(cfg, gram=gram).to(device)
+        model = make_dinov3_model(cfg, gram=gram)
+        if digest(init_path) != initial_sha:
+            raise ValueError("DINOv3 pilot initialization changed")
         model.load_state_dict(torch.load(init_path, map_location="cpu", weights_only=True), strict=True)
+        parent_sha = None
+        if gram and comparison is not None:
+            parent = comparison["ssl_parents"][cond]
+            parent_sha = parent["sha256"]
+            _load_ssl_parent(model, out_dir / "dinov3_ssl" / parent["file"], parent_sha, cond)
+        model.to(device)
         cfg_local = dino_pilot_config(cfg, lr, phys_b, accum)
         lr_info = reference_lr_scaling_info(cfg_local)
         opt = build_dinov3_optimizer(model, cfg_local)
+        groups = [{"lr_multiplier": pg["lr_multiplier"], "last_layer": pg["last_layer"]} for pg in opt.param_groups]
         ds = PilotDinoSSLDataset(train_rows, condition=cond, crops_cfg=cfg["crops"], anchor_size=anchor_size, run_tag=f"pilot:{stage_key}")
         updates_per_epoch = len(ds) // (phys_b * accum)
         if not updates_per_epoch:
@@ -1251,6 +1355,7 @@ def _run_dinov3_stage(
             ds.shared_epoch.set(ep)
             generator = torch.Generator().manual_seed(seed("pilot_dinov3_order", run=stage_key, epoch=ep))
             order = torch.randperm(len(ds), generator=generator)[:updates_per_epoch * phys_b * accum].tolist()
+            order_sha = json_digest(order)
             dl = DataLoader(ds, batch_size=phys_b, sampler=order, drop_last=True, **_dl_kwargs(4, 2))
             lr_history = []
             model.train()
@@ -1261,12 +1366,12 @@ def _run_dinov3_stage(
             seen = 0
             opt.zero_grad(set_to_none=True)
             buf = 0
-            for bi, batch in enumerate(dl):
+            for batch in dl:
                 gviews = batch["global"].transpose(0, 1).contiguous().to(device, non_blocking=True)
                 lviews = batch["local"].transpose(0, 1).contiguous().to(device, non_blocking=True)
                 aviews = batch["anchor"].transpose(0, 1).contiguous().to(device, non_blocking=True) if gram else None
                 n_g, bs_g = gviews.shape[:2]
-                masks = make_masks(n_g * bs_g, (grid_g, grid_g), cfg["loss"]["mask_probability"], cfg["loss"]["mask_ratio"], seed("pilot_mask", run=stage_key, epoch=ep, stream=str(bi))).to(device)
+                masks = _matched_masks(cfg, stage_key, ep, seen, bs_g, n_g, grid_g).to(device)
                 sched = dinov3_schedules(cfg_local, gstep, max(1, total_steps))
                 out = model(gviews, lviews, masks, sched["temperature"], anchor_views=aviews)
                 loss = out["total"]
@@ -1283,6 +1388,8 @@ def _run_dinov3_stage(
                 seen += bs_g
                 buf += 1
                 if buf == accum:
+                    if comparison is not None:
+                        ledger.check_time()
                     rates = dino_pilot_rates(opt, sched, gstep, cfg_local["optimizer"]["freeze_last_steps"])
                     gn = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg["optimizer"]["gradient_clip"]).item())
                     gnorms.append(gn)
@@ -1295,6 +1402,8 @@ def _run_dinov3_stage(
                     lr_history.append(rates)
                     buf = 0
                     gstep += 1
+            if device.type == "cuda":
+                torch.cuda.synchronize(device)
             train_s = time.perf_counter() - t_ep
             if diverged:
                 break
@@ -1306,6 +1415,8 @@ def _run_dinov3_stage(
             alloc, rss = _gpu_peak_and_rss()
             rec = {
                 "eq_epoch": ep,
+                "order_sha256": order_sha,
+                "samples": seen,
                 "optimizer_updates": len(lr_history),
                 "lr_history": lr_history,
                 "physical_batch_size": phys_b,
@@ -1317,6 +1428,8 @@ def _run_dinov3_stage(
                 "gram_loss": round(gram_s / max(1, n_micro), 5),
                 "grad_norm_mean": round(sum(gnorms) / max(1, len(gnorms)), 4),
                 "grad_norm_max": round(max(gnorms) if gnorms else 0.0, 4),
+                "grad_norms": gnorms,
+                "clipped_updates": sum(v > cfg["optimizer"]["gradient_clip"] for v in gnorms),
                 "val_knn_bal_acc": round(float(knn["validation_knn_balanced_accuracy"]), 6),
                 "collapse_ref": knn["collapse_diagnostics"]["reference"],
                 "collapse_val": knn["collapse_diagnostics"]["validation"],
@@ -1324,38 +1437,50 @@ def _run_dinov3_stage(
                 "val_seconds": round(val_s, 3),
                 "images_per_second": round(seen / max(1e-6, train_s), 2),
                 "peak_allocated_bytes": alloc,
+                "peak_reserved_bytes": torch.cuda.max_memory_reserved(device) if device.type == "cuda" else 0,
                 "host_peak_rss_bytes": rss,
             }
             hist.append(rec)
             print(f"[pilot] {stage_key} {label} ep={ep}/{eq_epochs} tot={rec['total_loss']:.4f} koleo={rec['koleo_loss']:.4f} knn={rec['val_knn_bal_acc']:.4f} ips={rec['images_per_second']} t={train_s:.1f}s+v={val_s:.1f}s", flush=True)
         elapsed = time.perf_counter() - t_start
-        ledger.record(f"{stage_key}:{label}", elapsed, {"diverged": diverged})
+        if comparison is None:
+            ledger.record(f"{stage_key}:{label}", elapsed, {"diverged": diverged})
+        else:
+            ledger.finish(diverged=diverged, optimizer_updates=gstep, parent_sha256=parent_sha)
         ckpt_saved = None
         if not diverged and hist:
             ckpt_saved = {k: v.detach().cpu() for k, v in model.state_dict().items()}
         del model, opt
         _reset_gpu()
         return {"label": label, "condition": cond, "physical_batch_size": phys_b, "accumulation": accum,
+                "initial_sha256": initial_sha, "parent_sha256": parent_sha, "optimizer_groups": groups,
                 "base_lr": lr, "lr": lr_info["actual_scaled_lr"], "effective_peak_lr": lr_info["actual_scaled_lr"],
                 "diverged": diverged, "history": hist, "elapsed_seconds": round(elapsed, 3)}, ckpt_saved
 
     # 1. Explicit KoLeo stability comparison: physical b=4 (a=8) vs b=16 (a=2) at matched B=32!
     for phys_b, accum in ((16, 2), (4, 8)):
-        for cond in ("original", "foreground"):
+        for cond in DINO_VIEWS:
             r, _ = _run_one(f"koleo_b{phys_b}_{cond}", cond, phys_b, accum, cfg["optimizer"]["lr"], 1)
             results["koleo_ab"][f"b{phys_b}_{cond}"] = r
 
     # 2. LR multiplier screening at b=16 (a=2, B=32) on matched E1+E4.
     best_knn = -1.0
     best_ckpt: Path | None = None
-    for cond in ("original", "foreground"):
+    for cond in DINO_VIEWS:
         for mult in spec["lr_mults"]:
             r, state = _run_one(f"{cond}:lr_{mult}x", cond, spec["b"], spec["a"], cfg["optimizer"]["lr"] * mult, spec["epochs"])
             results["runs"][f"{cond}:lr_{mult}x"] = r
+            if comparison is not None and not gram and state is not None:
+                checkpoint = stage_dir / f"{cond}_{mult}x.pt"
+                _save_timed(checkpoint, {"model": state, "condition": cond, "stage": stage_key,
+                                         "lr_scaling": results["lr_scaling"], "lr_multiplier": mult,
+                                         "dataset_identity_sha256": comparison["dataset_identity_sha256"]})
+                r["checkpoint"] = {"file": checkpoint.name, "sha256": digest(checkpoint)}
             if cond == "foreground" and state is not None and r["history"] and r["history"][-1]["val_knn_bal_acc"] > best_knn:
                 best_knn = r["history"][-1]["val_knn_bal_acc"]
-                best_ckpt = stage_dir / "best.pt"
-                _save_timed(best_ckpt, {"model": state, "lr_multiplier": mult, "val_knn_bal_acc": best_knn})
+                if comparison is None:
+                    best_ckpt = stage_dir / "best.pt"
+                    _save_timed(best_ckpt, {"model": state, "lr_multiplier": mult, "val_knn_bal_acc": best_knn})
 
     scores = {}
     for mult in spec["lr_mults"]:
@@ -1369,6 +1494,8 @@ def _run_dinov3_stage(
             vals.append(r["history"][-1]["val_knn_bal_acc"])
         if ok and vals:
             scores[mult] = sum(vals) / len(vals)
+    if comparison is not None and len(scores) != len(spec["lr_mults"]):
+        raise RuntimeError(f"Incomplete or divergent corrected screen for {stage_key}")
     sel_mult = max(scores, key=scores.get) if scores else 1.0
     results["summary"] = {
         "selected_lr_multiplier": sel_mult,
@@ -1380,42 +1507,120 @@ def _run_dinov3_stage(
         "best_checkpoint": str(best_ckpt) if best_ckpt else None,
         "initial_checkpoint_save_seconds": round(init_save_s, 3),
     }
+    if comparison is not None and not gram:
+        results["ssl_parents"] = {view: results["runs"][f"{view}:lr_{sel_mult}x"]["checkpoint"]
+                                  for view in DINO_VIEWS}
     write_json(stage_dir / "pilot_results.json", results)
     return results
+
+
+def _known_pilot_samples(data, metadata):
+    """Read only eligible rows from the receipt-bound manifest without repeating image verification."""
+    spec = read_json(data)
+    assignments = cohort_assignments(data.parent / spec["cohort"])
+    bbox = (data.parent / spec["bbox_root"]).resolve()
+    rows = {"known_train": [], "known_validation": []}
+    for item in manifest_rows(metadata.manifest):
+        iid = item["instance_id"]
+        partition = assignments.get(iid)
+        if partition not in rows:
+            continue
+        wnid = item["wnid"]
+        if wnid not in metadata.classes.partitions[partition]:
+            raise ValueError(f"Unexpected {partition} class")
+        rows[partition].append(Sample(
+            iid, item["source_image_id"], item["source_split"], int(item["box_idx"]), wnid,
+            metadata.classes.classes[wnid], partition, rooted(bbox, item["bbox_image_path"]),
+            rooted(metadata.foreground_root, item["final_image_path"]), rooted(bbox, item["bbox_annotation_path"]),
+            "", item["source_image_sha256"], item["final_image_sha256"], item["source_xml_sha256"],
+        ))
+    return rows
+
+
+def _run_comparison(data, metadata, receipt, plan, max_hours):
+    prior = historical_usage(HISTORICAL_PILOTS, metadata.identity)
+    if not torch.cuda.is_available():
+        raise RuntimeError("The corrected comparison requires CUDA")
+    with exclusive_writer(PILOT_ROOT / "q8-dinov3-corrected.lock"):
+        out = CORRECTED_PILOTS
+        out.mkdir(exist_ok=False)
+        ledger = ComparisonLedger(out / "budget_ledger.json", prior, max_hours)
+        rows = _known_pilot_samples(data, metadata)
+        classes = len(metadata.classes.classes)
+        summary = {
+            "schema": 1, "kind": "osr_corrected_dinov3_comparison",
+            "dataset_identity_sha256": json_digest(metadata.identity), "receipt_sha256": digest(receipt),
+            "master_seed": 42, "unknown_test_used": False, "production_runs_modified": False,
+            "launch_authorized": False, "approved": False, "historical": prior, "plan": plan,
+            "gpu": torch.cuda.get_device_name(0), "gpu_total_bytes": torch.cuda.get_device_properties(0).total_memory,
+            "stages": {}, "complete": False,
+        }
+        for key in DINO_STAGES:
+            spec = DEFAULT_PILOT_SPECS[key]
+            tr = select_balanced_source_grouped_subset(rows["known_train"], partition="known_train",
+                                                       per_class=spec["train_per_class"], num_classes=classes)
+            va = select_balanced_source_grouped_subset(rows["known_validation"], partition="known_validation",
+                                                       per_class=spec["val_per_class"], num_classes=classes)
+            if {r.source_id for r in tr} & {r.source_id for r in va}:
+                raise ValueError("Pilot training/validation source overlap")
+            print(f"[pilot] {key} {len(tr)} train, {len(va)} foreground validation, "
+                  f"{ledger.remaining_seconds / 3600:.4f} GPU hours remaining", flush=True)
+            gram = key == "dinov3:gram"
+            result = _run_dinov3_stage(key, spec, tr, va, classes, out, ledger, torch.device("cuda:0"),
+                                        gram=gram, comparison=summary)
+            if not gram:
+                summary["ssl_parents"] = result["ssl_parents"]
+            summary["stages"][key] = {"report_sha256": digest(out / key.replace(":", "_") / "pilot_results.json"),
+                                      "summary": result["summary"]}
+            summary.update(consumed_gpu_seconds=ledger.consumed_seconds,
+                           cumulative_gpu_seconds=round(prior["seconds"] + ledger.consumed_seconds, 3),
+                           ledger_sha256=digest(ledger.path), complete=gram, updated_at=_now_iso())
+            write_json(out / "pilot_summary.json", summary)
+    print(f"[pilot] Corrected comparison complete. {ledger.consumed_seconds:.3f} GPU seconds, "
+          f"{summary['cumulative_gpu_seconds']:.3f} cumulative.", flush=True)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("C:/OSR-Training/study/dataset.json"))
-    parser.add_argument("--output-dir", type=Path, default=Path("C:/OSR-Training/pilots/q8-bounded-v1"))
+    parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--max-gpu-hours", type=float, default=24.0)
     parser.add_argument("--stages", nargs="+", default=list(ALL_STAGE_KEYS), choices=ALL_STAGE_KEYS)
     parser.add_argument("--siglip2-cache-dir", type=Path, default=ROOT / ".cache" / "batch-calibration" / "siglip2-text-cache")
     parser.add_argument("--dry-run-plan", action="store_true")
-    parser.add_argument("--dino-comparison", action="store_true", help="Plan the corrected SSL/Gram comparison only.")
+    parser.add_argument("--dino-comparison", action="store_true", help="Plan or execute the paired corrected SSL/Gram pilots.")
     parser.add_argument("--authorize-pilots", action="store_true",
                         help="Confirm explicit researcher approval for the selected stages and GPU budget.")
     args = parser.parse_args(argv)
 
     if args.dino_comparison:
-        if not args.dry_run_plan or args.authorize_pilots:
-            parser.error("--dino-comparison requires --dry-run-plan without pilot authorization")
-        args.stages = ["dinov3:ssl", "dinov3:gram"]
+        if args.dry_run_plan == args.authorize_pilots:
+            parser.error("--dino-comparison requires exactly one of --dry-run-plan or --authorize-pilots")
+        if args.output_dir is not None and args.output_dir.resolve() != CORRECTED_PILOTS.resolve():
+            parser.error("Corrected pilots use a single ledger and a separate fixed output directory")
+        if args.stages not in (list(ALL_STAGE_KEYS), list(DINO_STAGES)):
+            parser.error("The corrected comparison requires SSL and Gram only")
+        args.stages = list(DINO_STAGES)
     if not args.dry_run_plan and not args.authorize_pilots:
         parser.error("Pilot execution requires researcher approval and --authorize-pilots")
     if not 0 < args.max_gpu_hours <= 24:
         parser.error("--max-gpu-hours must be positive and at most 24")
 
     if args.dino_comparison:
-        from standard_vit.study import verified_study_metadata
         receipt_path = args.data.parent / "../v1.3-c0/dataset-receipt.json"
         metadata = verified_study_metadata(args.data, receipt_path)
         classes = len(metadata.classes.classes)
         counts = {k: classes * DEFAULT_PILOT_SPECS[k]["train_per_class"] for k in args.stages}
         plan = dino_comparison_plan(counts, validation_count=classes * DEFAULT_PILOT_SPECS["dinov3:ssl"]["val_per_class"])
-        print(json.dumps(plan, indent=2))
-        return 0
+        if args.dry_run_plan:
+            print(json.dumps(plan, indent=2))
+            return 0
+        return _run_comparison(args.data, metadata, receipt_path, plan, args.max_gpu_hours)
 
+    args.output_dir = args.output_dir or HISTORICAL_PILOTS
+    if args.output_dir.resolve() == CORRECTED_PILOTS.resolve():
+        parser.error("The corrected directory is reserved for --dino-comparison")
     print(f"[pilot] Loading verified NVMe cohort from {args.data} ...", flush=True)
     cohort = load_cohort(args.data, paired_options=True)
     num_classes = len(cohort.classes.classes)

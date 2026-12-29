@@ -1,5 +1,21 @@
 # Project status
 
+## Corrected DINOv3 pilot authorization (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Phase** Pre-training readiness on main.
+- **Approved work** Run the paired DINOv3 SSL and Gram comparison within the original 24 GPU hours. Accept nine stage configurations and prepare the 30-run package. Production launch requires separate authorization.
+- **Implementation** Added the explicit comparison execution path, per-view corrected parents, paired iBOT masks and an isolated ledger that charges the historical usage against the original ceiling.
+- **Files** scripts/run_bounded_pilots.py, tests/test_bounded_pilots.py, BUG_TRACKER.md, PROJECT_STATUS.md and CHANGELOG.md.
+- **Commands** Project venv `python -B -m unittest test_bounded_pilots test_q8_early_only.EarlyOnlyTests.test_dino_schedule_pilot_scaling_and_comparison test_q8_early_only.EarlyOnlyTests.test_bounded_dino_arm_records_actual_schedule_and_discards_partial_updates -v` and `scripts/run_bounded_pilots.py --dino-comparison --dry-run-plan`.
+- **Measurements** The 112 historical segments sum to 27,937.230 seconds. The 58,462.770 seconds remaining cover 87 SSL and 43 Gram updates per comparison arm and view, plus the three-rate screens. The verified receipt matches the historical pilot cohort.
+- **Verification** Eight tests passed in 0.478 s. The plan returned exit 0 and retained the 0.001 unscaled base rate, effective batch 32 and common foreground validation.
+- **Limitations** The plan establishes the schedule. Measured representation quality requires the GPU comparison. The historical probe's reported selection differs from its highest score.
+- **Next action** Execute `python -B -u scripts/run_bounded_pilots.py --dino-comparison --authorize-pilots --max-gpu-hours 24` once. Validate evidence and generate the approval package.
+- **Review** SSL and Gram batch and LR choices, stage approvals, resource sign-off and launch.
+- **Evidence** C:/OSR-Training/pilots/q8-bounded-v1/budget_ledger.json and C:/OSR-Training/v1.3-c0/dataset-receipt.json.
+- **Git** Baseline 3797ad8. The runner checkpoint is identifiable with `git log -1 --format=%H -- scripts/run_bounded_pilots.py`.
+
 ## Revised Q8 draft and no-training verification (2026-12-29)
 
 - **Last updated** 2026-12-29 IST.

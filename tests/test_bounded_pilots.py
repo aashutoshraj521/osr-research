@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -69,6 +70,47 @@ def _make_rows():
 
 
 class BoundedPilotsGuardrailTests(unittest.TestCase):
+    def test_corrected_budget_counts_prior_usage_and_detects_interruption(self):
+        mod = _load_pilots()
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ledger.json"
+            ledger = mod.ComparisonLedger(path, {"seconds": 27937.23}, 24.0)
+            self.assertAlmostEqual(ledger.remaining_seconds, 58462.77)
+            with self.assertRaises(RuntimeError):
+                ledger.ensure_budget(58463, "overrun")
+            ledger.begin("dinov3:ssl:original")
+            with self.assertRaisesRegex(ValueError, "Unreconciled"):
+                mod.reconcile_ledger(path)
+            ledger.finish(diverged=False)
+            self.assertEqual(len(mod.reconcile_ledger(path)["entries"]), 1)
+            with self.assertRaises(FileExistsError):
+                mod.ComparisonLedger(path, {"seconds": 27937.23}, 24.0)
+
+    def test_paired_masks_and_ssl_parent_integrity(self):
+        mod = _load_pilots()
+        config = mod.load_dinov3_config(ROOT / "configs/dinov3.json")
+        large = mod._matched_masks(config, "dinov3:ssl", 1, 0, 16, 2, 14).reshape(2, 16, -1)
+        small = [mod._matched_masks(config, "dinov3:ssl", 1, offset, 4, 2, 14).reshape(2, 4, -1)
+                 for offset in range(0, 16, 4)]
+        self.assertTrue(torch.equal(large, torch.cat(small, dim=1)))
+        self.assertEqual(int(large.any(dim=2).sum()), 16)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ssl.pt"
+            model = torch.nn.Module()
+            model.teacher = torch.nn.Linear(2, 2)
+            model.anchor = torch.nn.Linear(2, 2)
+            model.refresh_anchor = lambda: model.anchor.load_state_dict(model.teacher.state_dict())
+            state = {k: v for k, v in model.state_dict().items() if not k.startswith("anchor.")}
+            mod._save_timed(path, {"model": state, "condition": "original", "stage": "dinov3:ssl",
+                                   "lr_scaling": "sqrt_wrt_1024_once"})
+            sha = mod.digest(path)
+            mod._load_ssl_parent(model, path, sha, "original")
+            self.assertTrue(torch.equal(model.teacher.weight, model.anchor.weight))
+            with self.assertRaisesRegex(ValueError, "view"):
+                mod._load_ssl_parent(model, path, sha, "foreground")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                mod._load_ssl_parent(model, path, "0" * 64, "original")
+
     def test_unauthorized_execution_fails_before_creating_output(self):
         mod = _load_pilots()
         with tempfile.TemporaryDirectory() as td:
