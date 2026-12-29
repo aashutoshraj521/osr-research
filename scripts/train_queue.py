@@ -61,6 +61,16 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     atomic_write(path, lambda stream: stream.write(text))
 
 
+def _write_preflight(path: Path, report: dict[str, Any]) -> None:
+    """A diagnostic may replace an earlier diagnostic, never a bound queue or approval."""
+    if path.exists():
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        if existing.get("mode") != "no_training_preflight" or existing.get("schema") != 2:
+            raise ValueError(f"Refusing to overwrite a non-preflight artifact: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json_atomic(path, report)
+
+
 def order_by_duration(hours):
     if set(hours) != set(APPROVED_QUEUE_ORDER):
         raise ValueError("Expected estimates for six architectures")
@@ -677,8 +687,7 @@ def main(argv: list[str] | None = None) -> int:
                             reuse_verified_receipt=args.reuse_verified_receipt)
         text = json.dumps(res, indent=2) + "\n"
         if args.output is not None:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            _write_json_atomic(args.output, res)
+            _write_preflight(args.output, res)
         else:
             print(text, end="")
         return 0 if res["passed"] else 1

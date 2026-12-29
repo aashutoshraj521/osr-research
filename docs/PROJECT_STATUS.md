@@ -1,5 +1,21 @@
 # Project status
 
+## Preflight output protection (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Phase** Final readiness at the approval boundary.
+- **Approved work** Keep the verified approval package and the 30-run sequential queue consistent.
+- **Implementation** Restored the bound queue after an independent preflight wrote its diagnostic to the queue path. The preflight writer now rejects overwriting non-diagnostic artifacts.
+- **Files** scripts/train_queue.py, tests/test_launch_integration.py, BUG_TRACKER.md, PROJECT_STATUS.md and CHANGELOG.md.
+- **Commands** `python -B -m unittest test_launch_integration -v`, queue regeneration from the Q8 architecture order and estimates, SHA-256 comparison and the receipt-bound preflight from the preceding entry.
+- **Measurements** The restored queue contains 30 runs and 11 detector references. The verified GPU charge remains 9.1629 hours.
+- **Verification** Seven launch-integration tests passed in 0.131 s, exit 0. The queue digest matches Q8. See BUG-052.
+- **Limitations** The separate dependency edit in requirements-osr.txt requires a clean-checkout preflight once resolved.
+- **Next action** Await researcher approval. Production launch remains disabled.
+- **Review** DINOv3 batch and LR, calibration, six resource reports, 55 stage signatures, final Q8 and explicit launch authorization.
+- **Evidence** C:/OSR-Training/study/approval_package/sequential_30run_queue.json and C:/OSR-Training/study/preflight_diagnostic_queue_path_20261229.json.
+- **Git** Preflight checkpoint 4a78afb. The output guard is identifiable via `git log -1 --format=%H -- scripts/train_queue.py`.
+
 ## Final no-training preflight (2026-12-29)
 
 - **Last updated** 2026-12-29 IST.

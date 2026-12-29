@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-29 — Recovered the Q8 queue by its SHA-256 and protected bound queue and approval files from accidental diagnostic overwrites. Seven launch-integration tests passed.
+
 - 2026-12-29 — Verified the 30-run package with the live NVMe receipt and 11-detector registry. The diagnostic confirmed all 55 stage bindings and six resource reports. Launch authorization remains false.
 
 - 2026-12-29 — Completed the 20 corrected DINOv3 arms in 1.4026 GPU-hours. Verified the per-view SSL parents and all applied rates, updated the Q8 draft and recorded the unresolved LR and batch review. Production launch remains disabled.

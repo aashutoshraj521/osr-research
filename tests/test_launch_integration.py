@@ -32,6 +32,21 @@ def _load_train_queue():
 
 
 class LaunchIntegrationTests(unittest.TestCase):
+    def test_preflight_cannot_overwrite_the_bound_queue(self):
+        tq = _load_train_queue()
+        with tempfile.TemporaryDirectory() as td:
+            queue = Path(td) / "sequential_30run_queue.json"
+            write_json(queue, tq.build_queue())
+            expected = digest(queue)
+            report = {"schema": 2, "mode": "no_training_preflight", "passed": False}
+            with self.assertRaisesRegex(ValueError, "non-preflight"):
+                tq._write_preflight(queue, report)
+            self.assertEqual(digest(queue), expected)
+            output = queue.with_name("preflight_diagnostic_unapproved.json")
+            tq._write_preflight(output, report)
+            tq._write_preflight(output, report)
+            self.assertEqual(json.loads(output.read_text()), report)
+
     def test_q8_checks_every_stage_binding_even_when_map_is_rehashed(self):
         tq = _load_train_queue()
         hashes = {arch: arch for arch in tq.APPROVED_QUEUE_ORDER}
