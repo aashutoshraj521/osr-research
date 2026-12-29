@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-29 — Verified the 30-run package with the live NVMe receipt and 11-detector registry. The diagnostic confirmed all 55 stage bindings and six resource reports. Launch authorization remains false.
+
 - 2026-12-29 — Completed the 20 corrected DINOv3 arms in 1.4026 GPU-hours. Verified the per-view SSL parents and all applied rates, updated the Q8 draft and recorded the unresolved LR and batch review. Production launch remains disabled.
 
 - 2026-12-29 — Resolved `BUG-051` (`SiglipVisionModel.vision_model` rectangular forward), enabled configured `S11` kNN sensitivity calibration/evaluation independently on `known_validation`, reused exact chunked top-k search in semantic retrieval, hardened standalone `fit-ovr`/`evaluate-ovr` CLI with full provenance/cohort/split verification, wired `--overlay-dir` and `--osr-calibration` across all six runners, extended `scripts/semantic_analysis.py` for multi-shard test combination, and connected secondary OvR, semantic analysis, attribution diagnostics, and 6-comparison paired reports (`E3_vs_E4` priority) into `scripts/evaluate_study.py::execute_lifecycle()`. Verified `38/38` CPU tests PASS (`test_osr_comprehensive` `9/9`, `test_e1_e5_adapters` `7/7`, `test_pretraining_integration` `7/7` 58-step mocked lifecycle + reuse, `test_standard_vit` `15/15`). Post-pilot `umap-learn` pin/install and queue/approval regeneration await active DINOv3 pilot exit.
