@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from workspace import live_path, check_config_paths
 from storage import _safe_member_filename, inventory_annotations, loadmat, sha, verify_validation_archive, write  # noqa: E402
 
 OFFICIAL_DEVKIT_MD5 = "fa75699e90414af021442c21a62c3abf"
@@ -125,6 +126,9 @@ def main() -> None:
     parser.add_argument("--expected-sha256", type=str, default=None)
     parser.add_argument("--allow-noncanonical-filename", action="store_true")
     args = parser.parse_args()
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
 
     if args.verify_validation_archive is not None:
         try:
@@ -147,7 +151,8 @@ def main() -> None:
 
     cfg = yaml.safe_load(args.config.read_text(encoding="utf8"))
     repo_root = Path(__file__).resolve().parents[1]
-    out = Path(cfg["destination"]) / "inventory"
+    check_config_paths(cfg)
+    out = live_path(cfg["inventory_dir"]) if cfg.get("inventory_dir") else live_path(cfg["destination"]) / "inventory"
     if out.resolve().is_relative_to(repo_root):
         raise ValueError("Keep inventory outside repository")
 

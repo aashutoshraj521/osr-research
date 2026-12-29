@@ -1278,7 +1278,10 @@ def is_writer_lock_held(root: Path) -> bool:
 
 
 def execute(args):
-    root = args.root.resolve()
+    root = download_imagenet.live_path(args.root)
+    for key in ("torrent", "plan"):
+        if getattr(args, key, None):
+            download_imagenet.live_path(getattr(args, key))
     require(not root.is_relative_to(Path(__file__).resolve().parents[1]), "Use external storage")
     expected_ih = normalize_expected_info_hash(args.expected_info_hash)
     manifest = root / "download_manifest.json"
@@ -1332,7 +1335,7 @@ def execute(args):
                 require(name in states, "Resource not recorded in manifest")
                 s = states[name]
                 require(s["status"] == "complete", "Incomplete resource")
-                final = Path(s["final_path"])
+                final = download_imagenet.completed_path(root, name, s)
                 actual_sha256 = download_imagenet.validate(
                     final,
                     s,
@@ -1345,7 +1348,7 @@ def execute(args):
                 return
             for key, s in states.items():
                 require(s["status"] == "complete", "Incomplete resource")
-                print(key, download_imagenet.validate(Path(s["final_path"]), s))
+                print(key, download_imagenet.validate(download_imagenet.completed_path(root, key, s), s))
             return
 
         require(args.torrent is not None and args.plan is not None, "Require --torrent and --plan")
@@ -1363,9 +1366,9 @@ def execute(args):
         tstate_path = root / "partial" / (name + ".torrent_state.json")
         final = root / "completed" / name
         require(
-            tpart.resolve().is_relative_to(root)
-            and tstate_path.resolve().is_relative_to(root)
-            and final.resolve().is_relative_to(root),
+            download_imagenet.live_path(tpart).is_relative_to(root)
+            and download_imagenet.live_path(tstate_path).is_relative_to(root)
+            and download_imagenet.live_path(final).is_relative_to(root),
             "Unsafe output",
         )
 

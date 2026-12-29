@@ -7,8 +7,8 @@ param(
 
     [string]$TaskName = 'OSR-ImageNet-Build-v13-C0-Supervisor',
     [string]$ConfigPath = 'configs/production.yaml',
-    [string]$DatasetRoot = 'D:/OSR-Datasets-v1.3-c0',
-    [string]$AnalysisOutput = 'D:/OSR-Datasets-v1.3-c0-analysis',
+    [string]$DatasetRoot = '',
+    [string]$AnalysisOutput = 'C:/OSR-Training/analysis/builds',
     [string]$PythonExe = '',
     [string]$PythonWExe = '',
     [int]$PollSeconds = 30,
@@ -21,6 +21,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+foreach ($value in $PSBoundParameters.Values) {
+    if ($value -is [string] -and [IO.Path]::IsPathRooted($value) -and $value -notmatch '^[Cc]:[/\\]') {
+        throw 'Use C: paths only.'
+    }
+}
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $SupervisorScript = (Resolve-Path (Join-Path $PSScriptRoot 'build_supervisor.py')).Path
@@ -47,6 +52,9 @@ function Resolve-VenvPythonPath {
     return $resolved
 }
 
+if (-not $DatasetRoot -or $DatasetRoot -notmatch '^[Cc]:[/\\]') {
+    throw 'Specify -DatasetRoot under C:/OSR-Training/builds and the matching -ConfigPath.'
+}
 if (-not [IO.Path]::IsPathRooted($ConfigPath)) {
     $ConfigPath = Join-Path $RepoRoot $ConfigPath
 }

@@ -14,11 +14,11 @@ Clean main matched fetched 793902a. See [audit](RECOVERY_AUDIT.md) for prior evi
 | Validation JPEG |6744924160|6744924160|6744924160|6744924160|3217/3217|yes|
 | Train JPEG partial |147897477120|0|0|0|0/70524|no|
 
-Windows FileStandardInfo supplies allocation. Rehashed all four present inputs with MD5 against [acquisition references](DOWNLOADS.md). Piece counts are persisted evidence. Full validation decoding of 50,000 JPEGs is historical. The damaged copy with eight failures remains excluded. The current template points to the replacement. D:/osr_phase1.yaml still points to the damaged copy and must stay out of production.
+Windows FileStandardInfo supplies allocation. Rehashed all four present inputs with MD5 against [acquisition references](DOWNLOADS.md). Piece counts are persisted evidence. Full validation decoding of 50,000 JPEGs is historical. The damaged copy with eight failures remains excluded. The current template points to the replacement. osr_phase1.yaml still points to the damaged copy and must stay out of production.
 
 Inventory train.json, validation.json, candidates.json, class_distribution.csv and STORAGE_ESTIMATE.json are present. Summing 1,000 class rows gives 523,966/50,000 source and 593,173/80,477 box candidates across 544,546/50,000 XML files. Combined 573,966 sources and 673,650 boxes await image decoding, EXIF, duplicate and QC checks. No segmented geometry is inferred.
 
-D: free 979,774,304,256 bytes. The [streaming estimate](storage/STORAGE_ESTIMATE.json) includes 71.03 GB source JPEG, 0.36 XML, 48.87 PNG, 0.57 packed metadata, 7.44 other records, 2.10 temporary extraction, 20.05 resume/filesystem overhead (including 2.10 SQLite) and 20.40 safety. Permanent estimate 135.97 GB, peak 325.46 GB including both JPEG archives. Only 147.90 GB remains to acquire. Avoid counting the existing validation tar twice. Actual occupancy awaits production.
+HDD free 979,774,304,256 bytes. The [streaming estimate](storage/STORAGE_ESTIMATE.json) includes 71.03 GB source JPEG, 0.36 XML, 48.87 PNG, 0.57 packed metadata, 7.44 other records, 2.10 temporary extraction, 20.05 resume/filesystem overhead (including 2.10 SQLite) and 20.40 safety. Permanent estimate 135.97 GB, peak 325.46 GB including both JPEG archives. Only 147.90 GB remains to acquire. Avoid counting the existing validation tar twice. Actual occupancy awaits production.
 
 ## Verification scope
 
@@ -42,7 +42,7 @@ Seven synthetic shapes include an 80 by 1 outlier. Area 16, alignment 2, bounds 
 $py = '.\.venv/Scripts/python.exe'
 $env:PYTHONPATH = 'src'
 & $py -m unittest discover -s tests
-& $py scripts/check_ablation.py D:/OSR-Datasets/smoke-v1.2
+& $py scripts/check_ablation.py acquisition/smoke-v1.2
 ~~~
 
 ## Researcher-controlled continuation only
@@ -53,8 +53,8 @@ Use a standalone PowerShell in the production checkout. The [verification](DOWNL
 $py = '.\.venv/Scripts/python.exe'
 $plan = 'configs/images.plan.json'
 $trainIh = 'a306397ccf9c2ead27155983c254227c0fd938e2'
-$trainTorrent = "D:/OSR-Datasets/downloads/torrents/ILSVRC2012_img_train.tar-$trainIh.torrent"
-$logs = 'D:/OSR-Datasets/downloads/logs'
+$trainTorrent = "acquisition/downloads/torrents/ILSVRC2012_img_train.tar-$trainIh.torrent"
+$logs = 'acquisition/downloads/logs'
 $tag = Get-Date -Format yyyyMMdd-HHmmss
 & $py -u scripts/download_torrent.py start --plan $plan --torrent $trainTorrent --expected-info-hash $trainIh 1> "$logs/train_$tag.out" 2> "$logs/train_$tag.err"
 ~~~
@@ -66,13 +66,13 @@ After completion verify both managers and require the canonical training MD5 1d6
 & $py scripts/download_imagenet.py verify
 ~~~
 
-Only after Phase B authorization prepare a fresh approved destination and external D:/osr.yaml from configs/production.yaml. Preserve archive paths, set devkit_archive to D:/OSR-Datasets/downloads/completed/ILSVRC2012_devkit_t12.tar.gz, train_expected_xml to 544546, validation_expected_xml to 50000 and verified_inventory to the fresh destination inventory/verified.json. Copy the historical smoke-v1.1 baseline there. Never overwrite historical smoke trees. Stop on any failed gate.
+Only after Phase B authorization prepare a fresh approved destination and external osr.yaml from configs/production.yaml. Preserve archive paths, set devkit_archive to acquisition/downloads/completed/ILSVRC2012_devkit_t12.tar.gz, train_expected_xml to 544546, validation_expected_xml to 50000 and verified_inventory to the fresh destination inventory/verified.json. Copy the historical smoke-v1.1 baseline there. Never overwrite historical smoke trees. Stop on any failed gate.
 
 ~~~powershell
-& $py scripts/inventory_inputs.py --config D:/osr.yaml --finalize
-& $py src/build.py --config D:/osr.yaml --smoke
-& $py scripts/regression.py --config D:/osr.yaml
-& $py src/build.py --config D:/osr.yaml --estimate-storage
+& $py scripts/inventory_inputs.py --config osr.yaml --finalize
+& $py src/build.py --config osr.yaml --smoke
+& $py scripts/regression.py --config osr.yaml
+& $py src/build.py --config osr.yaml --estimate-storage
 ~~~
 
 Review counts, verified hashes, smoke proof, seven regression matches and capacity before any separately authorized build. Full eligibility, production metadata and real-scale throughput remain unverified.

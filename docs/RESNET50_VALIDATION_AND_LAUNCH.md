@@ -14,7 +14,7 @@
 
 ## 1. Prerequisites & Order of Operations (After Extraction Completes)
 
-1. **Confirm C0 production build and full verification complete** on `D:/OSR-Datasets-v1.3-c0` (`construction_complete.json`, `REPRODUCIBILITY_MANIFEST.json`, `DATASET_INTEGRITY_REPORT.md`, supervisor idle, `writer.lock` released).
+1. **Confirm C0 production build and full verification complete** on `C:/OSR-Training/v1.3-c0` (`construction_complete.json`, `REPRODUCIBILITY_MANIFEST.json`, `DATASET_INTEGRITY_REPORT.md`, supervisor idle, `writer.lock` released).
 2. **(Separate deferred task)** Complete NVMe SSD migration and verified alternate-location support (`BUG-018`) before switching study roots to `C:/OSR-Training/v1.3-c0`.
 3. **Approve known/unknown class partition** using [`docs/CLASS_PARTITION_RECOMMENDATION.md`](CLASS_PARTITION_RECOMMENDATION.md) (`approved: true` manifest).
 4. **Construct matched cohort & canonical dataset receipt** (never using historical raw bounding-box counts):
@@ -132,8 +132,8 @@ Checks all 11 mandatory requirements (separating `software_ready`, `production_d
 
 ```powershell
 $cfg = "$bankDir/resnet50_adaptive_dynamic.json"
-$runs = 'D:/OSR-Runs/resnet50-v2'
-$evals = 'D:/OSR-Results/resnet50-v2'
+$runs = 'C:/OSR-Training/runs/resnet50-v2'
+$evals = 'C:/OSR-Training/analysis/resnet50-v2'
 $resReport = "$bankDir/resource-validation-approved.json"
 $apprMap = "$bankDir/approvals-map.json"
 

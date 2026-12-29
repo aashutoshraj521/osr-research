@@ -279,7 +279,7 @@ def build_q8_budget_proposal(
         calibration_report.get("provisional") is False
         and calibration_report.get("measurement") == "final_real_data_nvme_bucketed_calibration"
     )
-    source = "final_nvme_bucketed_calibration" if is_final else "provisional_d_hdd_calibration_NON_FINAL"
+    source = "final_nvme_bucketed_calibration" if is_final else "provisional_local_calibration_NON_FINAL"
     stages_in = calibration_report.get("stages") or {}
     out_stages: dict[str, Any] = {}
     total_pilot_h = 0.0

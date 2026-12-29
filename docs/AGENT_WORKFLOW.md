@@ -16,7 +16,11 @@ Use the existing Windows checkout of [osr-research](https://github.com/aashutosh
 
 The production foreground extraction policy is **`C0 + D_adapt`** (v1.3, zero DINOv2 during extraction). Experimental results require researcher approval before adoption. Record methodological changes in the versioned implementation record.
 
-Use the verified NVMe study under `C:/OSR-Training/study`. Keep the signed production YAML and manifests byte-identical. Resolve acquisition inputs through the study's relocation evidence. Use `configs/production.yaml` for current extraction paths and a fresh destination for a new build. Keep the download manager on its original writer root. Inspect scheduled-task state and writer locks before changing actions.
+Use C: exclusively for execution, datasets, checkpoints, logs, caches, temporary files, training and evaluation. The sole external workspace is C:/OSR-Training/. Use the project .venv and C: paths for TEMP, TMP, model caches, Python imports and subprocesses. Check local settings, environment overrides, redirected paths and scheduled actions before execution. Refuse other volumes and legacy actions. Keep only the main checkout of osr-research active for research and development.
+
+The verified study uses study/dataset.json, v1.3-c0/ and acquisition/ within that workspace. Place training outputs in runs/ and evaluation outputs under the same workspace. Keep signed YAML, manifests, construction evidence and relocation receipts byte-identical. Compare historical source paths lexically. Use the verified C: copies for every filesystem operation.
+
+For a new construction, copy configs/production.yaml outside Git and explicitly set destination to a fresh absolute directory beneath C:/OSR-Training/builds/. Require the same destination for supervisor and builder. Use a dedicated analysis output for each build. Resume only a matching incomplete run. Protect the verified dataset, its receipts and acquisition records. The retired supervisors were unregistered. Require new, independently authorized C: actions for future jobs.
 
 ## 2. Mandatory Startup Inspection
 
@@ -30,7 +34,7 @@ Every session and task must begin by executing the **11-step mandatory startup p
 6. Read `docs/IMPLEMENTATION_RECORD.md`, `docs/EXPERIMENT_PLAN.md`, and the relevant entries in `docs/RESEARCH_DECISIONS.md`.
 7. Read `docs/BUG_TRACKER.md`, `docs/PROJECT_STATUS.md`, `docs/RECOVERY_AUDIT.md`, and `docs/DOWNLOADS.md`.
 8. Inspect relevant `configs/` and `scripts/` / `src/` / `tests/` files for the requested scope.
-9. Inspect active processes (`Win32_Process` / Python), lock files (`D:/OSR-Datasets/downloads/writer.lock`), drive capacity (`Get-PSDrive`), and external download/dataset state without mutating healthy ongoing processes or data.
+9. Inspect active processes (`Win32_Process` / Python), lock files (`C:/OSR-Training/acquisition/downloads/writer.lock`), drive capacity (`Get-PSDrive C`), and external download/dataset state without mutating healthy ongoing processes or data.
 10. Confirm task scope and authorization strictly from the researcher's prompt and recorded approvals, reporting conflicts before altering methodology.
 11. Maintain **continuous adherence throughout the task without relying on previous AI conversation history, account identity, or session memory** — treat repository files, Git history, and verified disk state as the sole ground truth across sessions and interruptions.
 
@@ -47,7 +51,7 @@ Every session and task must begin by executing the **11-step mandatory startup p
 
 When resuming after an interruption, timeout, crash, or usage-limit stop:
 
-- Inspect `git status -uall`, `git diff`, unpushed commits (`git log origin/main..HEAD`), external manifests (`D:/OSR-Datasets/downloads/download_manifest.json`, `*.torrent_state.json`), and download/build logs before editing or overwriting anything.
+- Inspect `git status -uall`, `git diff`, unpushed commits (`git log origin/main..HEAD`), external manifests (`C:/OSR-Training/acquisition/downloads/download_manifest.json`, `*.torrent_state.json`), and download/build logs before editing or overwriting anything.
 - Verify any recovered uncommitted or unpushed code and tests independently before committing.
 - **Defect-preservation rule**: Record any factual defects, limitations, or incomplete items found in recovered uncommitted or unpushed code truthfully in [`BUG_TRACKER.md`](BUG_TRACKER.md) and [`RECOVERY_AUDIT.md`](RECOVERY_AUDIT.md) (and summarize blockers in [`PROJECT_STATUS.md`](PROJECT_STATUS.md)) rather than silently modifying recovered logic just to force passing tests.
 - Distinguish clearly between incomplete downloads, allocated file sizes, verified downloaded bytes, and fully verified resources.
@@ -96,9 +100,9 @@ Before starting implementation or audit work, read the authoritative documents f
 
 - Run all applicable correctness checks for any touched or verified area:
   - Unit & integration suite: `python -m unittest discover -s tests -v` (using the project's pinned Python environment, e.g., `.\.venv\Scripts\python.exe`).
-  - Smoke & restart idempotency: `python src/build.py --smoke` (preserving historical `smoke` and `smoke-v1.1` baselines).
+  - Smoke & restart idempotency: `python src/build.py --config $buildConfig --smoke` (preserving historical `smoke` and `smoke-v1.1` baselines).
   - Regression checks: `python scripts/regression.py`.
-  - Storage & archive/inventory checks: `python src/build.py --estimate-storage`, `scripts/inventory_inputs.py`, `scripts/download_torrent.py verify`, `scripts/download_imagenet.py verify` (observing per-resource constraints when incomplete resources exist in `download_manifest.json`).
+  - Storage & archive/inventory checks: `python src/build.py --config $buildConfig --estimate-storage`, `scripts/inventory_inputs.py`, `scripts/download_torrent.py verify`, `scripts/download_imagenet.py verify` (observing per-resource constraints when incomplete resources exist in `download_manifest.json`).
 - Record exact commands executed and actual measured outputs (never fabricate or extrapolate results).
 - Never modify recovered code, configs, or tests solely to force passing tests during an audit.
 
@@ -108,11 +112,11 @@ Before starting implementation or audit work, read the authoritative documents f
 - Use one consistent RGB uint8 decode with `Image.verify()`, full decode, positive dimensions, explicit EXIF orientation projection, and libjpeg warning capture.
 - Verify trusted reference digests (MD5/SHA-256), tar path safety (`_safe_member_filename`, rejecting `..`, absolute paths, drive colons, non-regular/non-dir members), and JPEG decodability (`verify_validation_archive()` for `ILSVRC2012_img_val.tar`: `50,000` unique IDs, `50,000/50,000` RGB JPEG decodes).
 - Persist durable checkpoints in SQLite, validate PNG roundtrips and `packbits_v1` bit-packed masks against `configs/METADATA_SCHEMA.json` (`1.3.0` `native_tight_rect_v1`, with `1.2.0` read compatibility), stream to Zstandard Parquet, verify counts/checksums/masks before compacting SQLite, and quarantine confirmed cross-split duplicates rather than silently moving official splits.
-- Preserve all historical baselines (`C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz`, `D:\OSR-Datasets\smoke`, `D:\OSR-Datasets\smoke-v1.1`, `D:\OSR-Datasets\smoke-v1.2`, `docs/smoke/*`, `docs/storage/*`).
+- Preserve all historical baselines (`C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz`, `C:/OSR-Training/acquisition/smoke`, `C:/OSR-Training/acquisition/smoke-v1.1`, `C:/OSR-Training/acquisition/smoke-v1.2`, `docs/smoke/*`, `docs/storage/*`).
 
 ## 11. Download Interruption and Recovery
 
-- Use a standalone single-writer manager outside dataset and Git trees (`D:/OSR-Datasets/downloads/` by default) protected by non-blocking OS file lock `writer.lock`.
+- Use a standalone single-writer manager outside dataset and Git trees (a fresh C: acquisition root for new transfers) protected by non-blocking OS file lock `writer.lock`.
 - Maintain atomic state via `download_manifest.json` and per-torrent `*.torrent_state.json` (with 16 MiB checkpoint batching, `flush()` + `os.fsync()`, and `os.replace()`).
 - Enforce strict TLS (`require_tls: true`), approved provider/redirect allowlists (`configs/annotations.plan.json`, `configs/images.plan.json`), zero embedded credentials/query tokens, and exact `expected_bytes` / `maximum_bytes` caps.
 - Require HTTP `206` Range + `If-Range` (`ETag` or `Last-Modified`) for HTTPS resumption, or per-piece SHA-1 verification (`verify_file_pieces` / `recheck`) for BEP-19 web-seed and download-only BEP-3 peer-wire transfers (`zero upload`).
@@ -130,7 +134,7 @@ Before starting implementation or audit work, read the authoritative documents f
 ## 13. Long-Running Process Management
 
 - **Windows job-object containment**: Detached `Start-Process` child processes spawned inside tool-runner subshells are terminated when the runner shell exits. Therefore, large transfers (`ILSVRC2012_img_train.tar`, `147.90 GB`) and long production builds must run in an **independent researcher-controlled PowerShell terminal** outside the agent subshell.
-- Redirect stdout and stderr to timestamped log files under `D:/OSR-Datasets/downloads/logs/` using `-u` (unbuffered Python output).
+- Redirect stdout and stderr to timestamped log files under `C:/OSR-Training/acquisition/downloads/logs/` using `-u` (unbuffered Python output).
 - Monitor active transfers using **lock-free** read-only `status` commands (`scripts/download_torrent.py status`, `scripts/download_imagenet.py status`) and stop them cooperatively via `stop` without colliding with `writer.lock`.
 - Do not run global `download_imagenet.py verify` while any manifest resource has `status != "complete"` (it acquires `writer.lock` and raises `Unsafe("Incomplete resource")`); verify completed resources individually with `download_torrent.py verify --plan ... --torrent ... --expected-info-hash ...` or `inventory_inputs.py --verify-validation-archive ...`.
 
@@ -154,7 +158,7 @@ Keep detailed sample-level state outside Git; publish aggregate evidence only; e
 ## 15. AI Usage-Limit Interruption Recovery
 
 - Checkpoint early and frequently so no verified work is stranded if an AI session hits usage limits, timeouts, or context resets.
-- Persist all durable execution state externally (`D:/OSR-Datasets/downloads/`, `D:/OSR-Datasets/inventory/`, SQLite/Parquet checkpoints) and persist verified documentation/code milestones in Git.
+- Persist all durable execution state externally (`C:/OSR-Training/acquisition/downloads/`, `C:/OSR-Training/acquisition/inventory/`, SQLite/Parquet checkpoints) and persist verified documentation/code milestones in Git.
 - A fresh AI session must resume strictly from repository files, Git history, and verified disk state (Section 2), never from assumed prior chat memory.
 
 ## 16. Documentation Maintenance
@@ -223,7 +227,7 @@ After completing an approved task or checkpoint:
 - Credentials, API keys, authentication tokens, `.env` / `.env.*` (except `.env.example`), `*.pem`, `*.key`, `credentials*.json`, `*.token`, or signed/tokenized URLs.
 - Model weights or checkpoints (`*.pt`, `*.pth`, `*.safetensors`, `*.ckpt`, `*.onnx`, `weights/`, `checkpoints/`).
 - ImageNet datasets, source archives, extracted JPEGs/PNGs, XML trees, or derivative datasets (`data/`, `datasets/`, `ImageNet*/`, `ILSVRC*/`, `*.zip`, `*.tar`, `*.tar.gz`, `*.tgz`).
-- Partial downloads, torrent descriptors, or binary state/tables (`*.part`, `*.torrent`, `*.parquet`, `*.sqlite`, `*.sqlite*`, `*.npz`, `D:/OSR-Datasets/*`).
+- Partial downloads, torrent descriptors, or binary state/tables (`*.part`, `*.torrent`, `*.parquet`, `*.sqlite`, `*.sqlite*`, `*.npz`, `C:/OSR-Training/*`).
 - Virtual environments, bytecode/test caches, or sensitive local user paths (`.venv/`, `venv/`, `__pycache__/`, `*.py[cod]`, `.pytest_cache/`, `.cache/`, `.mypy_cache/`, `.ruff_cache/`).
 
 Publish only path-sanitized aggregate evidence in repository docs (`docs/smoke/*`, `docs/storage/*`, `results/`). Enforce `.gitignore` and explicit staging checks before every commit.

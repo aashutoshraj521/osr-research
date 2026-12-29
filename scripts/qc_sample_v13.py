@@ -3,7 +3,7 @@
 Samples from real audited ImageNet-1K CLS-LOC metadata and official TAR/XML archives,
 runs C0 + D_adapt (or legacy C2) v1.3.0 extraction in an isolated temporary workspace,
 and writes quantitative summaries plus 4-panel representative visual contact sheets
-strictly to an external analysis directory (default ``D:/OSR-Datasets-v1.3-c0-analysis/qc_sample/``)
+strictly to an external analysis directory (default ``C:/OSR-Training/analysis/v1.3-c0/qc_sample/``)
 without auto-excluding flagged instances or claiming unperformed manual review.
 """
 
@@ -38,26 +38,25 @@ import sys
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+from workspace import live_path, check_config_paths
 
 from build import resolve_methodology  # noqa: E402
 from instance import extract, review  # noqa: E402
 from storage import decode, ingest, load_instance_rgb_and_mask, pack_mask, unpack_mask, write  # noqa: E402
 from vision import Models, expected_hashes, initialize, seed, sha  # noqa: E402
 
-DEFAULT_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
-DEFAULT_C0_OUTPUT_DIR = Path("D:/OSR-Datasets-v1.3-c0-analysis/qc_sample")
-DEFAULT_C2_OUTPUT_DIR = Path("D:/OSR-Datasets-v1.3-analysis/qc_sample")
+DEFAULT_ANALYSIS_DIR = Path("C:/OSR-Training/analysis/v1.2")
+DEFAULT_C0_OUTPUT_DIR = Path("C:/OSR-Training/analysis/v1.3-c0/qc_sample")
+DEFAULT_C2_OUTPUT_DIR = Path("C:/OSR-Training/analysis/v1.3/qc_sample")
 DEFAULT_OUTPUT_DIR = DEFAULT_C0_OUTPUT_DIR
 
 
 def _check_safe_output_dir(out_dir: Path) -> None:
-    resolved = out_dir.resolve()
+    resolved = live_path(out_dir)
     forbidden = [
         REPO_ROOT.resolve(),
-        Path("D:/OSR-Datasets").resolve(),
-        Path("D:/OSR-Datasets-v1.2").resolve(),
-        Path("D:/OSR-Datasets-v1.3").resolve(),
-        Path("D:/OSR-Datasets-v1.3-c0").resolve(),
+        Path("C:/OSR-Training/acquisition"),
+        Path("C:/OSR-Training/v1.3-c0"),
     ]
     for fp in forbidden:
         if resolved == fp or resolved.is_relative_to(fp):
@@ -479,7 +478,8 @@ def run_qc_sample(
     if not (50 <= target_sample_size <= 100):
         raise ValueError(f"target_sample_size must be in [50, 100], got {target_sample_size}")
 
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    cfg = yaml.safe_load(live_path(config_path).read_text(encoding="utf-8"))
+    check_config_paths(cfg)
     schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
     if cfg["reproducibility"]["master_seed"] != 42:
         raise ValueError("Master seed must be 42")
@@ -804,6 +804,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--pool-size", type=int, default=200)
     parser.add_argument("--target-sample-size", type=int, default=84)
     args = parser.parse_args(argv)
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
     run_qc_sample(
         config_path=args.config,
         analysis_dir=args.analysis_dir,

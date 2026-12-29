@@ -40,13 +40,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+from workspace import build_destination, check_config_paths, live_path
 from completion import CONSTRUCTION_RECEIPT, SIGNATURE_KEYS, read_construction
 
 DEFAULT_CONFIG = REPO_ROOT / "configs" / "production.yaml"
-DEFAULT_ROOT = Path("D:/OSR-Datasets-v1.3-c0")
-DEFAULT_ANALYSIS_OUTPUT = Path("D:/OSR-Datasets-v1.3-c0-analysis")
-DEFAULT_V12_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
-DEFAULT_AUDIT_SUMMARY = Path("D:/OSR-Datasets/inventory/dataset-audit/summary.json")
+DEFAULT_ROOT = None
+DEFAULT_ANALYSIS_OUTPUT = Path("C:/OSR-Training/analysis/builds")
+DEFAULT_V12_ANALYSIS_DIR = Path("C:/OSR-Training/analysis/v1.2")
+DEFAULT_AUDIT_SUMMARY = Path("C:/OSR-Training/acquisition/inventory/dataset-audit/summary.json")
 DEFAULT_TASK_NAME = "OSR-ImageNet-Build-v13-C0-Supervisor"
 DEFAULT_VENV_PYTHON = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
 
@@ -152,7 +153,7 @@ def utc_now_iso() -> str:
 
 def resolve_python_exe(explicit: Path | None = None) -> Path:
     if explicit is not None:
-        return Path(explicit).resolve()
+        return live_path(explicit)
     exe = Path(sys.executable)
     if (
         exe.name.lower() == "pythonw.exe"
@@ -239,15 +240,12 @@ def _load_yaml_safe(path: Path) -> dict:
 
 
 def _resolve_root_from_config(config_path: Path, explicit_root: Path | None = None) -> Path:
-    if explicit_root is not None:
-        return Path(explicit_root).resolve()
-    try:
-        cfg = _load_yaml_safe(config_path)
-        if cfg.get("destination"):
-            return Path(cfg["destination"]).resolve()
-    except Exception:
-        pass
-    return DEFAULT_ROOT.resolve()
+    cfg = _load_yaml_safe(live_path(config_path))
+    check_config_paths(cfg)
+    root = build_destination(cfg)
+    if explicit_root is not None and live_path(explicit_root) != root:
+        raise ValueError("Supervisor root must match the explicit YAML destination")
+    return root
 
 
 def _acquire_nonblocking_lock(lock_path: Path):
@@ -419,8 +417,8 @@ def _split_cmdline_tokens(cmd: str) -> list[str]:
 def _norm_resolved_path(path_str: str) -> str:
     p = Path(path_str)
     try:
-        return os.path.normcase(str(p.resolve()))
-    except OSError:
+        return os.path.normcase(str(live_path(p)))
+    except (OSError, ValueError):
         return os.path.normcase(os.path.abspath(path_str))
 
 
@@ -1435,12 +1433,12 @@ class BuildSupervisor:
         sleep_fn=None,
         now_mono_fn=None,
     ):
-        self.config_path = Path(config).resolve()
+        self.config_path = live_path(config)
         self.root = _resolve_root_from_config(self.config_path, root)
         self.python_exe = resolve_python_exe(python_exe)
-        self.analysis_output = Path(analysis_output).resolve()
-        self.v12_analysis_dir = Path(v12_analysis_dir).resolve()
-        self.audit_summary_path = Path(audit_summary_path).resolve()
+        self.analysis_output = live_path(analysis_output)
+        self.v12_analysis_dir = live_path(v12_analysis_dir)
+        self.audit_summary_path = live_path(audit_summary_path)
         self.task_name = task_name
         self.poll_seconds = max(0.05, float(poll_seconds))
         self.stall_seconds = max(0.5, float(stall_seconds))
@@ -2956,7 +2954,7 @@ def collect_live_status(
     task_name: str = DEFAULT_TASK_NAME,
     use_scheduler: bool = True,
 ) -> dict:
-    config_path = Path(config).resolve()
+    config_path = live_path(config)
     resolved_root = _resolve_root_from_config(config_path, root)
     cfg = _load_yaml_safe(config_path)
     totals = _load_expected_totals(cfg, audit_summary_path)
@@ -3124,9 +3122,9 @@ def collect_live_status(
         },
         "post_extraction": post or {
             "verify_status": "not_started",
-            "verify_output_json": str(Path(analysis_output).resolve() / "post_build_verification.json"),
+            "verify_output_json": str(live_path(analysis_output) / "post_build_verification.json"),
             "geometry_analysis_status": "not_started",
-            "geometry_output_dir": str(Path(analysis_output).resolve()),
+            "geometry_output_dir": str(live_path(analysis_output)),
         },
         "writer_lock_held": writer_lock_held,
         "supervisor_lock_held": sup_lock_held,
@@ -3139,7 +3137,7 @@ def collect_live_status(
         "paths": {
             "config": str(config_path),
             "root": str(resolved_root),
-            "analysis_output": str(Path(analysis_output).resolve()),
+            "analysis_output": str(live_path(analysis_output)),
             "supervisor_state": str(state_path),
             "build_progress": str(progress_path),
             "progress_report": str(resolved_root / PROGRESS_REPORT_NAME),
@@ -3185,7 +3183,7 @@ def format_status_human(st: dict) -> str:
 
 
 def _cmd_stop(args) -> int:
-    config_path = Path(args.config).resolve()
+    config_path = live_path(args.config)
     root = _resolve_root_from_config(config_path, args.root)
     root.mkdir(parents=True, exist_ok=True)
     stop_marker = root / SUPERVISOR_STOP_NAME
@@ -3249,7 +3247,7 @@ def _cmd_stop(args) -> int:
 
 
 def _cmd_resume(args) -> int:
-    config_path = Path(args.config).resolve()
+    config_path = live_path(args.config)
     root = _resolve_root_from_config(config_path, args.root)
     (root / SUPERVISOR_STOP_NAME).unlink(missing_ok=True)
     (root / BUILD_STOP_NAME).unlink(missing_ok=True)
@@ -3310,7 +3308,7 @@ def _cmd_resume(args) -> int:
 
 
 def _cmd_start(args) -> int:
-    config_path = Path(args.config).resolve()
+    config_path = live_path(args.config)
     root = _resolve_root_from_config(config_path, args.root)
     if (root / SUPERVISOR_STOP_NAME).exists() or (root / BUILD_STOP_NAME).exists():
         print(
@@ -3378,7 +3376,7 @@ def _cmd_start(args) -> int:
 
 
 def _cmd_verify(args) -> int:
-    config_path = Path(args.config).resolve()
+    config_path = live_path(args.config)
     if str(SRC_DIR) not in sys.path:
         sys.path.insert(0, str(SRC_DIR))
 
@@ -3500,7 +3498,7 @@ def _cmd_verify(args) -> int:
 
 
 def _cmd_logs(args) -> int:
-    config_path = Path(args.config).resolve()
+    config_path = live_path(args.config)
     root = _resolve_root_from_config(config_path, args.root)
     logs_dir = root / "logs"
     sup_log = logs_dir / SUPERVISOR_LOG_NAME
@@ -3559,6 +3557,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    for key in ("config", "root", "analysis_output", "v12_analysis_dir", "audit_summary", "python"):
+        if getattr(args, key) is not None:
+            live_path(getattr(args, key))
     if args.skip_post_build:
         parser.error("Production completion requires full post-build verification")
 

@@ -1,4 +1,4 @@
-destination: D:/OSR-Datasets-v1.3-c0
+destination: null  # Set a new absolute directory under C:/OSR-Training/builds in a local copy.
 train_images: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_train.tar
 train_xml: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_bbox_train_v2.tar.gz
 validation_images: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_val.tar
@@ -25,6 +25,7 @@ validation_xml_archive: C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val
 capacity_profile: docs/storage/sample.json
 download_root: C:/OSR-Training/acquisition/downloads
 train_archive: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_train.tar
+inventory_dir: C:/OSR-Training/acquisition/inventory
 verified_inventory: C:/OSR-Training/acquisition/inventory/verified.json
 smoke_xml: data/val
 devkit_archive: C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_devkit_t12.tar.gz

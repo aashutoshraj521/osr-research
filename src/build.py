@@ -5,6 +5,7 @@ from vision import ARCH, DINO, HASH, SAM, Models, expected_hashes, initialize, s
 from storage import source_sha, decode, estimate_storage, ingest, inventory, load_schema, parse, write
 from instance import DEFAULT_SCHEMA_PATH, diagnose_instance, extract, review, verify
 from reports import MaskRehydrator, audit
+from workspace import build_destination, check_config_paths, live_path
 from completion import CONSTRUCTION_RECEIPT, publish_construction, provenance_signature
 import argparse
 from contextlib import contextmanager
@@ -181,6 +182,9 @@ def run(cfg, smoke, root, a, b, db, provenance):
     root = Path(root)
     a, b = Path(a), Path(b)
     with _acquire_writer_lock(root / "writer.lock"):
+        build_destination(cfg, writing=True)
+        if args.smoke and (root / "passed.json").exists():
+            raise FileExistsError("Smoke dataset already verified. Select a fresh destination.")
         _ensure_db_schema(db)
 
         if "run_id" not in provenance or not provenance["run_id"]:
@@ -382,7 +386,7 @@ def _run_diagnose_instance(cfg, args) -> None:
         else ("smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2")
     )
     if args.dataset_root is not None:
-        ds_root = args.dataset_root.resolve()
+        ds_root = live_path(args.dataset_root)
     elif args.smoke:
         ds_root = (Path(cfg["destination"]).resolve() / str(cfg.get("smoke_dir", default_smoke))).resolve()
     else:
@@ -504,7 +508,17 @@ def main():
     parser.add_argument("--diagnose-out", type=Path, default=None)
     args = parser.parse_args()
 
+    args.config = live_path(args.config)
     cfg = yaml.safe_load(args.config.read_text(encoding="utf8"))
+    check_config_paths(cfg)
+    if not args.diagnose_instance or args.dataset_root is None:
+        build_destination(cfg, writing=not args.estimate_storage and not args.diagnose_instance)
+    if args.diagnose_out:
+        args.diagnose_out = live_path(args.diagnose_out)
+    if args.estimate_out:
+        args.estimate_out = live_path(args.estimate_out)
+    if args.inventory:
+        args.inventory = live_path(args.inventory)
 
     schema_version = str(cfg["schema_version"])
     preprocessing_version = str(cfg["preprocessing_version"])
@@ -567,7 +581,7 @@ def main():
         from readiness import preflight
         verified = preflight(cfg)
     initialize()
-    base = Path(cfg["destination"]).resolve()
+    base = build_destination(cfg)
     if base.is_relative_to(Path.cwd()) or any(
         base.is_relative_to(Path(cfg[k]).resolve())
         for k in ("train_images", "validation_images", "train_xml", "validation_xml", "weights", "repo")
@@ -624,6 +638,9 @@ def main():
 
     root.mkdir(parents=True, exist_ok=True)
     with _acquire_writer_lock(root / "writer.lock"):
+        build_destination(cfg, writing=True)
+        if args.smoke and (root / "passed.json").exists():
+            raise FileExistsError("Smoke dataset already verified. Select a fresh destination.")
         if not args.smoke:
             proof_path = smoke_root / "passed.json"
             if not proof_path.is_file():

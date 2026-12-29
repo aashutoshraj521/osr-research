@@ -2,7 +2,7 @@
 
 This report preserves the prior geometry and compatibility measurements. The initial ResNet-50 study now uses the approved dynamic preprocessing contract and its own stride-32 analysis. [Dynamic ResNet-50 verification](RESNET50_DYNAMIC_PREPROCESSING.md)
 
-**Scope & Status**: Pre-construction descriptive geometry analysis over the verified ImageNet-1K CLS-LOC audit dataset (`523,115` eligible training sources / `592,214` corrected XML target boxes; `49,921` validation sources / `80,364` boxes; `1,000` leaf WNIDs) plus exact tight-foreground decomposition on `D:/OSR-Datasets/smoke-v1.2` (`7` instances from `5` sources). External CSV, Zstd Parquet, JSON, and PNG plots reside outside Git in `D:/OSR-Datasets-v1.2-analysis/`. Final frozen rectangular buckets are **NOT** published or fitted here because the OSR known/unknown partition awaits researcher approval ([experiment plan](EXPERIMENT_PLAN.md)).
+**Scope & Status**: Pre-construction descriptive geometry analysis over the verified ImageNet-1K CLS-LOC audit dataset (`523,115` eligible training sources / `592,214` corrected XML target boxes; `49,921` validation sources / `80,364` boxes; `1,000` leaf WNIDs) plus exact tight-foreground decomposition on `acquisition/smoke-v1.2` (`7` instances from `5` sources). External CSV, Zstd Parquet, JSON, and PNG plots reside outside Git in `analysis/v1.2/`. Final frozen rectangular buckets are **NOT** published or fitted here because the OSR known/unknown partition awaits researcher approval ([experiment plan](EXPERIMENT_PLAN.md)).
 
 ---
 
@@ -30,7 +30,7 @@ Key findings:
 
 ## 2. Class-Wise Mean Dimension Evaluation
 
-Descriptive 1,000-class aggregation (`evaluate_classwise_mean_dimensions`, `D:/OSR-Datasets-v1.2-analysis/classwise_mean_dimension_analysis_train_{sources,boxes}.csv`):
+Descriptive 1,000-class aggregation (`evaluate_classwise_mean_dimensions`, `analysis/v1.2/classwise_mean_dimension_analysis_train_{sources,boxes}.csv`):
 - **Train Sources (`523,115`)**: Oracle per-class mean dimensions `(H_c, W_c)` reduce mean padding from `26.84%` (`224x224`) to `19.32%` (`7.52` percentage points), with mean intra-class aspect CV `0.267`, `11.90%` of samples still exceeding `35%` padding, and `34.63%` failing in high-dispersion classes (`n04228054 ski`).
 - **Train Boxes (`592,214`)**: Oracle per-class mean targets reduce mean padding from `31.79%` to `26.51%` (only **`5.28` pp**), while intra-class aspect CV averages `0.488`, **`28.91%` of boxes exceed `35%` padding** under their own class mean, and **`12.23%` suffer `> 2x` aspect mismatch** (reaching `67.4%–68.5%` >35%-padding failures and `38.9%–53.1%` >2x aspect mismatch in classes such as `n04118776 rule/ruler`, `n03680355 Loafer`, `n04238763 slide rule`, and `n04228054 ski`).
 - **Policy Conclusion**: Class labels **MUST NOT** be deployed for bucket routing at inference or evaluation because (a) ground-truth WNIDs are unavailable during OSR inference and cause label leakage, (b) class-homogeneous batches bias BatchNorm/gradient diversity, and (c) intra-class variance defeats single per-class mean targets.
@@ -64,19 +64,19 @@ Trade-offs & complexity:
 
 ## 4. Resampling Boundary Audit & Full-Dataset Cohort Exposure Policies
 
-Measured across **all `7` real `smoke-v1.2` instances** (`D:/OSR-Datasets-v1.2-analysis/smoke_v1_2_resampling_audit.json`, under `Method C` `K=8` targets):
+Measured across **all `7` real `smoke-v1.2` instances** (`analysis/v1.2/smoke_v1_2_resampling_audit.json`, under `Method C` `K=8` targets):
 - `standard_rgb_interp`: mean boundary bleed `16.35` MAE (max `18.81`), foreground error `27.62` MAE, `all_e4_e5_foreground_equal=False`.
 - `mask_interp`: mean boundary bleed `9.81` MAE (max `18.07`), foreground error `20.75` MAE, `all_e4_e5_foreground_equal=False`.
 - `shared_foreground_resampling`: `0.0` bleed, `20.74` MAE boundary darkening, `all_e4_e5_foreground_equal=True` (and drops 1-px thin strokes when mask weight `< 0.5` under downscaling in synthetic torture tests).
 - `mask_aware_foreground_resampling` (premultiplied `F * M / w`, area-adaptive thin-object threshold): **`0.0` bleed, `9.32` MAE** (lowest boundary distortion, `100%` thin/small retention, `all_e4_e5_foreground_equal=True`; `review_status=PENDING_RESEARCH_REVIEW`).
 
-Full verified cohort exposure comparison across **`523,115` eligible training sources (`592,214` boxes)** and **`49,921` validation sources (`80,364` boxes)** (`D:/OSR-Datasets-v1.2-analysis/exposure_cohort_comparison.json` and `class_exposure_comparison_{train,val}.csv`):
+Full verified cohort exposure comparison across **`523,115` eligible training sources (`592,214` boxes)** and **`49,921` validation sources (`80,364` boxes)** (`analysis/v1.2/exposure_cohort_comparison.json` and `class_exposure_comparison_{train,val}.csv`):
 - **Training Cohort**: `48,860` (`9.34%`) multi-instance sources (`1`–`17` boxes/source; `97.61%` have `<= 2` boxes):
   - `repeat_per_instance`: `592,214` exposures/epoch, max source weight `17x` (mean `1.13x`), class counts `92–1,408` (`15.30x` imbalance ratio, CV `0.270`), full coverage in `1` epoch.
   - `source_balanced_rotation`: `523,115` exposures/epoch, strictly `1x` source weight, class counts `91–1,258` (`13.82x` imbalance ratio, CV `0.236`), requires `17` epochs to cycle every box of the maximally crowded image (`review_status=PENDING_RESEARCH_REVIEW`).
 - **Validation Cohort**: `11,700` (`23.44%`) multi-instance sources (`1`–`20` boxes/source): `repeat_per_instance` increases validation class imbalance from `1.16x` (`43–50` sources/class, CV `0.008`) under source-balanced sampling up to `5.50x` (`48–264` boxes/class, CV `0.452`).
 
-Canonical 1,000-WNID noise manifest generated from `D:/OSR-Datasets/devkit/data/meta.mat` at `(224, 224)`: `D:/OSR-Datasets-v1.2-analysis/class_noise_manifest_v1.json` (`canonical_class_count=1,000`, `seed_collision_count=0`, `pattern_collision_count=0`, `duplicate_check_passed=true`).
+Canonical 1,000-WNID noise manifest generated from `acquisition/devkit/data/meta.mat` at `(224, 224)`: `analysis/v1.2/class_noise_manifest_v1.json` (`canonical_class_count=1,000`, `seed_collision_count=0`, `pattern_collision_count=0`, `duplicate_check_passed=true`).
 
 ---
 
@@ -93,4 +93,4 @@ Verified read-only against repository source files (`all_repo_references_verifie
 | ResNet-50 V1.5 (`src/models/resnet50.py`) | `resnet50` | **Rectangular OK** | Yes | `1` (`32` rec.) / `33x33` | Pure Conv2d/MaxPool2d (stride 32 cumulative); no positional tables | `AdaptiveAvgPool2d((1, 1))` -> `Linear(2048, K)` | **Uses `BatchNorm2d` throughout**: requires `side >= 33` (`>= 2x2` before pool) and avoids/protects `B=1` partial tail batches! |
 | SigLIP 2 Base/16 (`src/models/siglip2.py`) | `siglip2_base_patch16_224` | Fixed `224x224` (`interpolate_pos_encoding=False`) | **No** (for pinned `224` weights) | `16` / `224x224` | Learned 14x14 `position_embedding` (`[196, 768]`, pretrained on `224x224`); MAP cross-attn head + text cosine logits | Multihead Attention Pooling -> unit L2 cosine logits | No BatchNorm; altering input distorts pinned `224x224` checkpoint unless switching to NaFlex |
 
-Note: Acceptance of rectangular tensors by `DINOv3`, `ConvNeXt V2`, or `ResNet-50` does **not** imply equal empirical accuracy without separate validation. Full JSON & per-line upstream `timm`/`torchvision`/`transformers` audit references live in `D:/OSR-Datasets-v1.2-analysis/architecture_compatibility_matrix.{json,md}`.
+Note: Acceptance of rectangular tensors by `DINOv3`, `ConvNeXt V2`, or `ResNet-50` does **not** imply equal empirical accuracy without separate validation. Full JSON & per-line upstream `timm`/`torchvision`/`transformers` audit references live in `analysis/v1.2/architecture_compatibility_matrix.{json,md}`.

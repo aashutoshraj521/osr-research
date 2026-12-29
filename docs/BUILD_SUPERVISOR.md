@@ -2,12 +2,12 @@
 
 ## Overview
 
-`scripts/build_supervisor.py` and `scripts/install_build_supervisor.ps1` implement a standalone, persistent, self-recovering supervisor for constructing the production v1.3 datasets (`ImageNet-BBox` and `ImageNet-Instance-Foreground` under schema `1.3.0`, `preprocessing_version = "1.3"`, `storage_layout = "native_tight_rect_v1"`, **`C0 + D_adapt`**, zero DINOv2 during extraction) via `src/build.py --config configs/production.yaml`.
+`scripts/build_supervisor.py` and `scripts/install_build_supervisor.ps1` implement a standalone, persistent, self-recovering supervisor for constructing the production v1.3 datasets (`ImageNet-BBox` and `ImageNet-Instance-Foreground` under schema `1.3.0`, `preprocessing_version = "1.3"`, `storage_layout = "native_tight_rect_v1"`, **`C0 + D_adapt`**, zero DINOv2 during extraction) via `src/build.py --config $buildConfig`.
 
 The supervisor runs independently of any AI agent session or interactive terminal through Windows Task Scheduler (`OSR-ImageNet-Build-v13-C0-Supervisor`), targeting:
-- **Config**: `configs/production.yaml`
-- **Dataset Root**: `D:/OSR-Datasets-v1.3-c0`
-- **Analysis Output**: `D:/OSR-Datasets-v1.3-c0-analysis`
+- **Config**: `$buildConfig`
+- **Dataset Root**: `$buildRoot`
+- **Analysis Output**: `$analysisRoot`
 
 ---
 
@@ -17,18 +17,18 @@ The supervisor runs independently of any AI agent session or interactive termina
   - `build_supervisor.py` keeps top-level imports strictly lightweight (Python stdlib + `PyYAML`), avoiding `torch`, `pyarrow`, and `cv2` imports in the long-lived daemon process.
   - Child processes (`src/build.py`, `scripts/verify_constructed_datasets.py`, `scripts/analyze_geometry.py`) execute under the pinned virtual environment `.\.venv\Scripts\python.exe` (with Task Scheduler running the daemon under adjacent `pythonw.exe`, `WorkingDirectory = C:\Users\Aashutosh Raj\Desktop\osr-research`) and `PYTHONPATH` prepended with `src` so `vision`/`torch` always import before `pyarrow` on Windows.
 - **Single-Supervisor & Single-Writer Locking**:
-  - `D:/OSR-Datasets-v1.3-c0/supervisor.lock`: non-blocking OS exclusive lock guaranteeing at most one supervisor daemon (`exits 0` idempotently if already held).
-  - `D:/OSR-Datasets-v1.3-c0/writer.lock`: **never auto-cleared or overridden**. Before launching `src/build.py`, the supervisor checks both `writer.lock` and `Win32_Process` (`cmd_matches_script_and_config` with 8.3 short-path-safe resolution and `GetProcessTimes` creation timestamps), adopting and monitoring any active writer instead of spawning a duplicate.
+  - `$buildRoot/supervisor.lock`: non-blocking OS exclusive lock guaranteeing at most one supervisor daemon (`exits 0` idempotently if already held).
+  - `$buildRoot/writer.lock`: **never auto-cleared or overridden**. Before launching `src/build.py`, the supervisor checks both `writer.lock` and `Win32_Process` (`cmd_matches_script_and_config` with 8.3 short-path-safe resolution and `GetProcessTimes` creation timestamps), adopting and monitoring any active writer instead of spawning a duplicate.
 - **Strict C0 Provenance, SAM-Only Weights & C2 Proof Rejection**:
   - Validates **only** `EXPECTED_SAM_HASHES` (`sam2.1_hq_hiera_large.pt` at `03b8be4b...`) under C0 — zero DINOv2 weight hashing or model loading occurs.
   - Both `_run_readiness_preflight()` and `verify` enforce `("1.3.0", "1.3", "zstd", "smoke-v1.3-c0", "copy", "C0", "D_adapt")`, `master_seed == 42`, matching `methodology_sha256`, and matching `smoke-v1.3-c0/passed.json` + `smoke-v1.3-c0/regression.json` (`matched == 7`, `zero_dinov2: true`).
   - Explicitly rejects any historical C2 config or smoke proof (`preprocessing_version == "1.2"`, `component_filtering_strategy == "C2"`, DINOv2 hash in `weights`, or `smoke-v1.3` path) as a permanent blocker (`PERMANENT_BLOCKER_MARKERS`).
 - **Read-Only Bounded SQLite Polling**:
-  - Polls `D:/OSR-Datasets-v1.3-c0/state.sqlite` strictly via `?mode=ro` (`timeout=1.0`, catching transient `sqlite3.OperationalError`) using O(1)/bounded queries (`COUNT(*)`, `MAX(rowid)`, `ORDER BY rowid DESC LIMIT 10`, indexed `COUNT(DISTINCT sid)` cached across unchanged instance counts) — never performing full-table JSON parsing across 594k/672k rows on poll cycles.
+  - Polls `$buildRoot/state.sqlite` strictly via `?mode=ro` (`timeout=1.0`, catching transient `sqlite3.OperationalError`) using O(1)/bounded queries (`COUNT(*)`, `MAX(rowid)`, `ORDER BY rowid DESC LIMIT 10`, indexed `COUNT(DISTINCT sid)` cached across unchanged instance counts) — never performing full-table JSON parsing across 594k/672k rows on poll cycles.
 - **Exact Count Distinction (`594,546` vs `573,036` vs `672,578`)**:
   - `total_inventoried_sources` (`594,546` from `verified.json` XML counts — matching `state.sqlite` `sources` rows including ~21.5k excluded sources).
-  - `expected_eligible_sources` (`573,036` from `D:/OSR-Datasets/inventory/dataset-audit/summary.json`).
-  - `expected_eligible_instances` (`672,578` from `D:/OSR-Datasets/inventory/dataset-audit/summary.json`).
+  - `expected_eligible_sources` (`573,036` from `C:/OSR-Training/acquisition/inventory/dataset-audit/summary.json`).
+  - `expected_eligible_instances` (`672,578` from `C:/OSR-Training/acquisition/inventory/dataset-audit/summary.json`).
   - `run_id` (`run_prod_<12-char-hex>`, e.g., `run_prod_717ff824eb8d`) is populated from startup by reading `state.sqlite` (`signature` table) or computing the matching provenance signature (including `component_filtering_strategy`, `boundary_expansion_strategy`, and `methodology_sha256`) from `smoke-v1.3-c0/passed.json`, and reconciled with `REPRODUCIBILITY_MANIFEST.json`.
 
 ---
@@ -39,7 +39,7 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 | State | Meaning |
 | --- | --- |
-| `READINESS` | Validating `configs/production.yaml`, `smoke-v1.3-c0/passed.json`, `smoke-v1.3-c0/regression.json` (strict C0 provenance; rejecting C2 proofs), `readiness.preflight`, and disk reserve before launching `src/build.py`. |
+| `READINESS` | Validating `$buildConfig`, `smoke-v1.3-c0/passed.json`, `smoke-v1.3-c0/regression.json` (strict C0 provenance; rejecting C2 proofs), `readiness.preflight`, and disk reserve before launching `src/build.py`. |
 | `INGESTING` | `src/build.py` is alive and holding `writer.lock` during `original_image_ingestion` (`sources` ingestion and `duplicate_index`). |
 | `EXTRACTING` | `src/build.py` is alive and holding `writer.lock` during `foreground_extraction` (HQ-SAM 2 `C0 + D_adapt`, zero DINOv2, `ExtractVerify`, `review()`, `audit()`, or SQLite compaction). |
 | `VERIFYING` | Extraction has a valid `construction_complete.json` bound to the expected run signature, compacted checkpoint, exact cohort and hash of the complete artifact snapshot; running independent final verification and geometry analysis. |
@@ -88,16 +88,16 @@ The supervisor runs independently of any AI agent session or interactive termina
 
 After the builder verifies publication and compacts SQLite, it atomically publishes `construction_complete.json` while still holding `writer.lock`. The receipt binds the production signature, reproducibility manifest and content hashes of all durable dataset artifacts (including source and PNG payloads). The exact eligible cohort is enforced before publishing. Missing or mismatched evidence returns construction to recovery. After the writer releases its lock, `build_supervisor.py` validates the receipt and executes sequentially (interruptible on `SUPERVISOR_STOP` / `STOP`):
 
-1. `scripts/verify_constructed_datasets.py --config configs/production.yaml --full-pixel-check --analysis-dir D:/OSR-Datasets-v1.2-analysis --output-json D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
+1. `scripts/verify_constructed_datasets.py --config $buildConfig --full-pixel-check --analysis-dir C:/OSR-Training/analysis/v1.2 --output-json $analysisRoot/post_build_verification.json`
    - Verifies every source against the canonical archive and original annotation, the official class mapping, the independent audited IDs, and all packed masks, foreground pixels, annotation/instance identity and C0 metadata. Separates valid empty-mask rejection from missing/failed extraction. Uses an atomic JSON receipt bound to the construction receipt, expected run ID and verifier implementation. The independent I/O-intensive verification has a 24-hour timeout.
-2. `scripts/analyze_geometry.py --reuse-cached-parquet --foreground-parquet D:/OSR-Datasets-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --smoke-parquet D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --output-dir D:/OSR-Datasets-v1.3-c0-analysis`
+2. `scripts/analyze_geometry.py --reuse-cached-parquet --foreground-parquet $buildRoot/ImageNet-Instance-Foreground/annotations/metadata.parquet --smoke-parquet $buildRoot/smoke-v1.3-c0/ImageNet-Instance-Foreground/annotations/metadata.parquet --output-dir $analysisRoot`
    - Verifies `returncode == 0` and `geometry_analysis_summary.json` has `final_buckets_fitted: false` and `class_noise_atlases_published: false`. Atomically emits `post_build_complete.json` binding verification and geometry summary hashes. On restart, persisted status alone cannot skip either stage. Cached evidence must still match the construction and current verifier/geometry implementation.
 
 ---
 
 ## Windows Task Scheduler Settings
 
-The completed build task is disabled. Its action uses the current template. A new build requires a fresh destination and new matching smoke evidence.
+The completed task was unregistered. For an authorized new task, select a fresh destination and generate matching smoke evidence.
 
 - **Task Name**: `OSR-ImageNet-Build-v13-C0-Supervisor`
 - **Executable**: `.\.venv\Scripts\pythonw.exe`
@@ -110,61 +110,61 @@ The completed build task is disabled. Its action uses the current template. A ne
 
 ## Operator Commands (Windows PowerShell)
 
-Run all commands from `C:\Users\Aashutosh Raj\Desktop\osr-research`:
+Run from the osr-research checkout on main. Supply the local YAML copied from configs/production.yaml, the exact fresh destination under C:/OSR-Training/builds/ and a dedicated analysis directory under C:/OSR-Training/analysis/. Set $buildConfig, $buildRoot and $analysisRoot to those paths before invoking the installer.
 
 ### Pre-Flight Verification
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action verify
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action verify
 ```
 
 ### Installation for a separately authorized build
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action install
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action install
 ```
 
 ### Lock-Free Status
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action status
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action status
 # Machine-readable JSON:
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action status -Json
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action status -Json
 ```
 
 ### Cooperative Stop (Persistent User Pause)
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action stop
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action stop
 ```
 
 ### Resume (Clears Stop Markers & Failure Counters)
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action resume
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action resume
 ```
 
 ### Start (Only When Not Paused/Blocked/Failed)
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action start
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action start
 ```
 
 ### Inspect Logs
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action logs -Tail 80
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action logs -Tail 80
 ```
 
 ### Uninstall
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -Action uninstall
+powershell -ExecutionPolicy Bypass -File scripts/install_build_supervisor.ps1 -ConfigPath $buildConfig -DatasetRoot $buildRoot -AnalysisOutput $analysisRoot -Action uninstall
 ```
 
 ---
 
 ## Output & Progress File Locations
 
-- **Supervisor state**: `D:/OSR-Datasets-v1.3-c0/supervisor_state.json`
-- **Machine-readable build progress**: `D:/OSR-Datasets-v1.3-c0/build_progress.json`
-- **Human-readable progress report**: `D:/OSR-Datasets-v1.3-c0/PROGRESS_REPORT.md`
-- **Supervisor rotating logs**: `D:/OSR-Datasets-v1.3-c0/logs/supervisor.log` (`.1`–`.5` rotations, 5 MiB each)
-- **Managed `src/build.py` logs**: `D:/OSR-Datasets-v1.3-c0/logs/build_supervisor_<timestamp>.{out,err}.log`
+- **Supervisor state**: `$buildRoot/supervisor_state.json`
+- **Machine-readable build progress**: `$buildRoot/build_progress.json`
+- **Human-readable progress report**: `$buildRoot/PROGRESS_REPORT.md`
+- **Supervisor rotating logs**: `$buildRoot/logs/supervisor.log` (`.1`–`.5` rotations, 5 MiB each)
+- **Managed `src/build.py` logs**: `$buildRoot/logs/build_supervisor_<timestamp>.{out,err}.log`
 - **Post-extraction outputs**:
-  - `D:/OSR-Datasets-v1.3-c0/construction_complete.json`
-  - `D:/OSR-Datasets-v1.3-c0-analysis/post_build_verification.json`
-  - `D:/OSR-Datasets-v1.3-c0-analysis/geometry_analysis_summary.json`
-  - `D:/OSR-Datasets-v1.3-c0-analysis/post_build_complete.json`
+  - `$buildRoot/construction_complete.json`
+  - `$analysisRoot/post_build_verification.json`
+  - `$analysisRoot/geometry_analysis_summary.json`
+  - `$analysisRoot/post_build_complete.json`

@@ -2,7 +2,7 @@
 
 - **Date**: `2026-12-28`
 - **Baseline**: commit `a20ff42`, `RD-022` / `BUG-024` provisional post-exclusion cohort (`413,896` sources / `492,358` instances, pre-XML check)
-- **Inputs (read-only, zero hash recomputation, zero image decoding, zero recursive scans)**: `ImageNet-Instance-Foreground/quality_control/source_pairs.csv` (`1.54 MB`, matching `state.sqlite` `pairs` `(39536, 1808, 357)`), `ImageNet-BBox/metadata/source_manifest.parquet` (`3` cols), `splits/{train,validation}.csv`, and local `provisional_bug024_exclusion_evidence.json`. Elapsed `7.691s`; `D:` disk time `0.00%` (Codex verification PIDs `58288`/`28384`/`42556` undisturbed).
+- **Inputs (read-only, zero hash recomputation, zero image decoding, zero recursive scans)**: `ImageNet-Instance-Foreground/quality_control/source_pairs.csv` (`1.54 MB`, matching `state.sqlite` `pairs` `(39536, 1808, 357)`), `ImageNet-BBox/metadata/source_manifest.parquet` (`3` cols), `splits/{train,validation}.csv`, and local `provisional_bug024_exclusion_evidence.json`. Elapsed `7.691s`; `HDD` disk time `0.00%` (Codex verification PIDs `58288`/`28384`/`42556` undisturbed).
 - **Policy status**: Assessment only — **zero samples excluded**, approved `RD-022` exact-SHA-256 policy unchanged.
 
 ---

@@ -4,7 +4,7 @@
 - **Date**: 2026-12-23
 - **Master seed**: `42` (SHA-256 seed derivation v1 via `src/standard_vit/repro.py::seed`)
 - **Tooling**: [`src/experiments/partition.py`](../src/experiments/partition.py), [`scripts/prepare_class_partition.py`](../scripts/prepare_class_partition.py)
-- **Data inputs inspected (read-only)**: Official ILSVRC2012 `D:/OSR-Datasets/devkit/data/meta.mat` (`1,860` WordNet synsets: `1,000` leaf classes + `860` internal hypernyms, rooted at `n00001740 entity`, max `3` parents per node) and audited pre-extraction eligibility summary `D:/OSR-Datasets/inventory/class_distribution.csv` (`train_images`: min `91`, p10 `426`, median `520`, p90 `651`, max `1,268`; `train_boxes`: min `92`, p10 `454`, median `577`, p90 `792`, max `1,418`; `val_images`: exactly `50` per class across all `1,000` WNIDs).
+- **Data inputs inspected (read-only)**: Official ILSVRC2012 `acquisition/devkit/data/meta.mat` (`1,860` WordNet synsets: `1,000` leaf classes + `860` internal hypernyms, rooted at `n00001740 entity`, max `3` parents per node) and audited pre-extraction eligibility summary `acquisition/inventory/class_distribution.csv` (`train_images`: min `91`, p10 `426`, median `520`, p90 `651`, max `1,268`; `train_boxes`: min `92`, p10 `454`, median `577`, p90 `792`, max `1,418`; `val_images`: exactly `50` per class across all `1,000` WNIDs).
 
 > [!WARNING]
 > **WordNet proximity is NOT visual similarity.** Taxonomic similarity in the ILSVRC2012 WordNet DAG (Wu-Palmer similarity, LCA depth, shortest path length) reflects lexical/ontological hierarchy only. Visually similar classes in distant subtrees (e.g., shape/texture look-alikes) and visually distinct sibling breeds both occur. Semantic difficulty strata computed from WordNet must be reported as **taxonomic semantic difficulty**, never equated with visual difficulty.
@@ -71,8 +71,8 @@ All candidates assign classes proportionally per WordNet branch (`branch_depth =
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
-$meta = 'D:/OSR-Datasets/devkit/data/meta.mat'
-$dist = 'D:/OSR-Datasets/inventory/class_distribution.csv'
+$meta = 'acquisition/devkit/data/meta.mat'
+$dist = 'acquisition/inventory/class_distribution.csv'
 $study = '<new-study-directory>'
 
 # 1. Inspect candidate split comparisons (read-only)

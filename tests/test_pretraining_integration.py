@@ -63,8 +63,9 @@ from standard_vit.repro import digest, json_digest, write_json
 
 def _make_minimal_relocation_fixture(base: Path) -> tuple[Path, Path, Path, str]:
     """Create a tiny synthetic completed production root + matching destination copy."""
-    orig = base / "orig_d"
-    dest = base / "dest_c"
+    base = base.resolve()
+    orig = base / "original"
+    dest = base / "destination"
     cfg_path = base / "prod.yaml"
     cfg_data = {"destination": str(orig), "smoke": False}
     cfg_path.write_text(yaml.safe_dump(cfg_data), encoding="utf-8")
@@ -445,6 +446,44 @@ class PretrainingIntegrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Acquisition manifest"):
                     acquisition_evidence(runtime, inventory, original_config=config)
 
+    def test_acquisition_provenance_is_lexical(self):
+        from standard_vit.evidence import ACQUISITION, acquisition_evidence
+        from standard_vit.study import relocated_acquisition_config
+
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve()
+            original = target / "unavailable"
+            config = {"download_root": str(original / "downloads"),
+                      "verified_inventory": str(original / "inventory/verified.json")}
+            inventory = {"sha256": {}}
+            manifest = {}
+            references = {}
+            for key, (name, _, md5) in ACQUISITION.items():
+                relative = Path("external" if key == "validation_xml" else "downloads/completed") / name
+                config[key] = str(original / relative)
+                file = target / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"x")
+                inventory["sha256"][key] = digest(file)
+                references[key] = (name, 1, md5)
+                manifest[name] = {"final_path": config[key], "md5": md5, "status": "complete",
+                                  "current_bytes": 1, "expected_bytes": 1}
+            write_json(target / "downloads/download_manifest.json", manifest)
+            resolve = Path.resolve
+
+            def guarded(path, *args, **kwargs):
+                if path.is_relative_to(original):
+                    raise AssertionError("Source resolution attempted")
+                return resolve(path, *args, **kwargs)
+
+            with patch.object(Path, "resolve", guarded), patch("standard_vit.evidence.ACQUISITION", references):
+                runtime = relocated_acquisition_config(config, target)
+                _, paths = acquisition_evidence(runtime, inventory, original_config=config)
+                self.assertTrue(all(path.is_relative_to(target) for path in paths.values()))
+                config["train_archive"] = str(original / "other" / paths["train_archive"].name)
+                with self.assertRaisesRegex(ValueError, "does not verify"):
+                    acquisition_evidence(runtime, inventory, original_config=config)
+
     def test_06_nvme_relocation_contract_valid_and_tamper_rejections(self):
         with TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -462,12 +501,25 @@ class PretrainingIntegrationTests(unittest.TestCase):
             self.assertEqual(payload["original_root"], str(orig.resolve()))
             self.assertEqual(payload["destination_root"], str(dest.resolve()))
 
-            ok = validate_relocation_evidence(
-                reloc_path, trusted_sha256=reloc_sha, production_config_path=cfg_path,
-                production=production, bbox_root=dest / BBOX, foreground_root=dest / FG,
-                repro_manifest=repro, integrity_report_path=dest / FG / "reports" / "DATASET_INTEGRITY_REPORT.md",
-                deep=True,
-            )
+            # An available source must never be probed, even for a cross-check.
+            original_resolve = Path.resolve
+            original_stat = Path.stat
+
+            def guard_source(method):
+                def guarded(path, *args, **kwargs):
+                    if path == orig or orig in path.parents:
+                        raise AssertionError(f"Unexpected source access: {path}")
+                    return method(path, *args, **kwargs)
+                return guarded
+
+            with patch.object(Path, "resolve", guard_source(original_resolve)), \
+                    patch.object(Path, "stat", guard_source(original_stat)):
+                ok = validate_relocation_evidence(
+                    reloc_path, trusted_sha256=reloc_sha, production_config_path=cfg_path,
+                    production=production, bbox_root=dest / BBOX, foreground_root=dest / FG,
+                    repro_manifest=repro, integrity_report_path=dest / FG / "reports" / "DATASET_INTEGRITY_REPORT.md",
+                    deep=True,
+                )
             self.assertTrue(ok["verified"])
 
             copied_cfg = base / "copied.yaml"

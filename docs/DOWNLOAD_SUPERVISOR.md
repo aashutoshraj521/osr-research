@@ -10,9 +10,9 @@ The supervisor wraps the existing `scripts/download_torrent.py` workflow (`confi
 
 - **Zero modification of valid checkpoints**: Never truncates verified pieces, never discards valid partials, and never edits `download_manifest.json` directly (only `download_torrent.py` owns `download_manifest.json` and `*.torrent_state.json`).
 - **Single-writer & single-supervisor idempotency**:
-  - `D:/OSR-Datasets/downloads/supervisor.lock` ensures at most one active supervisor loop.
-  - `D:/OSR-Datasets/downloads/writer.lock` (checked before launching) prevents starting a duplicate writer if another `download_torrent.py` process is already active.
-- **Separate supervisor state**: Persists live status, speed/ETA, error classification, scheduled task metadata, and post-download verification/audit/inventory status atomically in `D:/OSR-Datasets/downloads/supervisor_state.json`.
+  - `C:/OSR-Training/acquisition/downloads/supervisor.lock` ensures at most one active supervisor loop.
+  - `C:/OSR-Training/acquisition/downloads/writer.lock` (checked before launching) prevents starting a duplicate writer if another `download_torrent.py` process is already active.
+- **Separate supervisor state**: Persists live status, speed/ETA, error classification, scheduled task metadata, and post-download verification/audit/inventory status atomically in `C:/OSR-Training/acquisition/downloads/supervisor_state.json`.
 - **Resilient `recheck` policy**: Validates partial/state consistency before resume without redundantly rehashing 101+ GB on every transient timeout; invokes `download_torrent.py recheck` automatically only when partial/state mismatch, oversized partial, or piece SHA-1 mismatch requires it, and stops `recheck` immediately on `SUPERVISOR_STOP` / `STOP` (without re-enabling the scheduled task if interrupted during `resume --recheck`).
 - **Active-transfer `verify` & shutdown-signal safety**: While `writer.lock` is actively held, `verify` recognizes bounded uncheckpointed buffer growth ahead of `highest_end` (`<= CHECKPOINT_BYTES + piece_length`, `part_size <= expected_bytes`) as `in_flight_uncheckpointed_bytes` (`checkpoint_consistent: true`, exit `0`) and re-reads once on concurrent checkpoint/promotion transitions, while still flagging `partial_needs_recheck` whenever `writer.lock` is free or bounds are violated; scheduled task queries use 64-bit `[int64]$i.LastTaskResult` so `UInt32` HRESULT codes (such as `2147946720` / `0x800710E0` when `IgnoreNew` skips an overlapping trigger) serialize cleanly as integers. Internal shutdown signals (`SIGINT`/`SIGTERM`/`SIGBREAK`) clean up internal `STOP` sentinels after child exit so Task Scheduler / post-reboot recovery resumes automatically unless a genuine user stop (`SUPERVISOR_STOP` or pre-existing `STOP`) was requested.
 
@@ -37,7 +37,7 @@ The supervisor wraps the existing `scripts/download_torrent.py` workflow (`confi
 | `VERIFYING` | Computing whole-archive MD5/SHA-256 + tar validation or running post-download `verify` / `audit_imagenet.py` / `inventory_inputs.py --finalize`. |
 | `USER_PAUSED` | Persistent user stop-intent marker (`SUPERVISOR_STOP`) is active; supervisor and scheduled task remain paused until explicit `resume`. |
 | `BLOCKED` | Permanent/unsafe blocker (`401`/`403`/`404`/`416`, changed remote length, info-hash mismatch, persistent checksum mismatch, TLS cert failure, invalid config) OR temporary storage blocker (`insufficient_disk_space`, `drive_inaccessible` — rechecked every 60s without unsafe writes). |
-| `COMPLETE` | Training archive verified (`147,897,477,120` B, `70,524/70,524` pieces, MD5 `1d675b47d978889d74fa0da5fadfb00e`), promoted to `completed/ILSVRC2012_img_train.tar`, full dataset audit passed, `D:/osr.yaml` written, and `inventory_inputs.py --finalize` completed. |
+| `COMPLETE` | Training archive verified (`147,897,477,120` B, `70,524/70,524` pieces, MD5 `1d675b47d978889d74fa0da5fadfb00e`), promoted to `completed/ILSVRC2012_img_train.tar`, full dataset audit passed, `osr.yaml` written, and `inventory_inputs.py --finalize` completed. |
 
 ---
 
@@ -65,9 +65,11 @@ The supervisor wraps the existing `scripts/download_torrent.py` workflow (`confi
 
 ## Windows Task Scheduler & Reboot Recovery
 
+The completed supervisor was unregistered. The settings below apply only to a newly authorized task using a fresh acquisition directory. Keep the verified acquisition manifest read-only.
+
 - **Task Name**: `OSR-ImageNet-Download-Supervisor`
-- **Executable**: `C:\Users\Aashutosh Raj\AppData\Local\Python\pythoncore-3.12-64\pythonw.exe` (absolute path, windowless)
-- **Working Directory**: `C:\Users\Aashutosh Raj\Desktop\osr-research`
+- **Executable**: `.\.venv\Scripts\pythonw.exe` (absolute path, windowless)
+- **Working Directory**: `osr-research checkout root`
 - **Principal**: Current user (`InteractiveToken`, `Limited` / least privilege, zero stored credentials)
 - **Triggers**:
   1. `AtLogOn` for current user (`ExecutionTimeLimit = PT0S`)
@@ -79,45 +81,45 @@ The supervisor wraps the existing `scripts/download_torrent.py` workflow (`confi
 
 ## Operator Commands (Windows PowerShell)
 
-Run all commands from `C:\Users\Aashutosh Raj\Desktop\osr-research`:
+Set $downloadRoot, $auditRoot and $acquisitionConfig to separate writable paths in a newly designated C:/OSR-Training/ acquisition workspace. Run from the checkout root.
 
 ### Install & Start Scheduled Task
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action install -StartNow
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action install -StartNow
 ```
 
 ### Status (Lock-Free Read-Only)
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action status
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action status
 # Machine-readable JSON:
-& 'C:\Users\Aashutosh Raj\AppData\Local\Python\pythoncore-3.12-64\python.exe' -B scripts/download_supervisor.py status --json
+& '.\.venv\Scripts\python.exe' -B scripts/download_supervisor.py status --json
 ```
 
 ### Start (Only When Not Explicitly User-Paused)
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action start
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action start
 ```
 
 ### Stop (Persistent User Pause)
-Writes `D:/OSR-Datasets/downloads/SUPERVISOR_STOP` and `STOP`, disables the scheduled task, waits for safe process exit and lock release, and preserves all verified checkpoints:
+Writes `C:/OSR-Training/acquisition/downloads/SUPERVISOR_STOP` and `STOP`, disables the scheduled task, waits for safe process exit and lock release, and preserves all verified checkpoints:
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action stop
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action stop
 ```
 *(Note: If the researcher runs `scripts/download_torrent.py stop` directly to touch `STOP`, the supervisor also recognizes that sentinel as an explicit user stop and promotes it to `USER_PAUSED`.)*
 
 ### Resume (Clears Persistent User Stop & Resumes Verified Partial)
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action resume
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action resume
 ```
 
 ### Verify Configuration, Partial Consistency, and Scheduler
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action verify
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action verify
 ```
 
 ### Inspect Logs
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action logs -Tail 80
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action logs -Tail 80
 ```
 
 ### Uninstall or Disable Scheduled Task After Completion
@@ -127,23 +129,23 @@ Disable-ScheduledTask -TaskName 'OSR-ImageNet-Download-Supervisor'
 # Or to remove the task entry while preserving COMPLETE status:
 Unregister-ScheduledTask -TaskName 'OSR-ImageNet-Download-Supervisor' -Confirm:$false
 # Full stop + unregister (sets SUPERVISOR_STOP):
-powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -Action uninstall
+powershell -ExecutionPolicy Bypass -File scripts/install_download_supervisor.ps1 -DownloadRoot $downloadRoot -AuditOutput $auditRoot -ExternalConfig $acquisitionConfig -Action uninstall
 ```
 
 ---
 
 ## Log, Checkpoint, and Post-Download Locations
 
-- **Supervisor state**: `D:/OSR-Datasets/downloads/supervisor_state.json`
-- **Supervisor rotating logs**: `D:/OSR-Datasets/downloads/logs/supervisor.log` (`.1`–`.5` rotations, 5 MiB each)
-- **Managed downloader logs**: `D:/OSR-Datasets/downloads/logs/train_supervisor_<timestamp>.{out,err}.log`
-- **Persistent stop marker**: `D:/OSR-Datasets/downloads/SUPERVISOR_STOP`
+- **Supervisor state**: `C:/OSR-Training/acquisition/downloads/supervisor_state.json`
+- **Supervisor rotating logs**: `C:/OSR-Training/acquisition/downloads/logs/supervisor.log` (`.1`–`.5` rotations, 5 MiB each)
+- **Managed downloader logs**: `C:/OSR-Training/acquisition/downloads/logs/train_supervisor_<timestamp>.{out,err}.log`
+- **Persistent stop marker**: `C:/OSR-Training/acquisition/downloads/SUPERVISOR_STOP`
 - **Downloader manifest & partial**:
-  - `D:/OSR-Datasets/downloads/download_manifest.json`
-  - `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_train.tar.torrent_state.json`
-  - `D:/OSR-Datasets/downloads/partial/ILSVRC2012_img_train.tar.torrent.part`
+  - `C:/OSR-Training/acquisition/downloads/download_manifest.json`
+  - `C:/OSR-Training/acquisition/downloads/partial/ILSVRC2012_img_train.tar.torrent_state.json`
+  - `C:/OSR-Training/acquisition/downloads/partial/ILSVRC2012_img_train.tar.torrent.part`
 - **Post-download automation targets** (tracked separately under `post_download` in `supervisor_state.json`):
-  1. Promoted archive: `D:/OSR-Datasets/downloads/completed/ILSVRC2012_img_train.tar` (`download_torrent.py verify`)
-  2. Full dataset audit (without `--audit-partial`): `D:/OSR-Datasets/inventory/dataset-audit/summary.json` (validates 1,000 train classes, 1,281,167 decoded train images, 50,000 decoded val images, all XML joins, devkit/MD5s)
-  3. Current external config: `.cache/acquisition.yaml` (`D:/osr_phase1.yaml` and `D:/OSR-Datasets/smoke*` preserved untouched)
-  4. Finalized inventory: `D:/OSR-Datasets/inventory/verified.json` (`scripts/inventory_inputs.py --config .cache/acquisition.yaml --finalize`) and durable summary `D:/OSR-Datasets/inventory/post_download_completion.json` (no production approval receipt is auto-generated).
+  1. Promoted archive: `C:/OSR-Training/acquisition/downloads/completed/ILSVRC2012_img_train.tar` (`download_torrent.py verify`)
+  2. Full dataset audit (without `--audit-partial`): `C:/OSR-Training/acquisition/inventory/dataset-audit/summary.json` (validates 1,000 train classes, 1,281,167 decoded train images, 50,000 decoded val images, all XML joins, devkit/MD5s)
+  3. Current external config: `.cache/acquisition.yaml` (`osr_phase1.yaml` and `acquisition/smoke*` preserved untouched)
+  4. Finalized inventory: `C:/OSR-Training/acquisition/inventory/verified.json` (`scripts/inventory_inputs.py --config .cache/acquisition.yaml --finalize`) and durable summary `C:/OSR-Training/acquisition/inventory/post_download_completion.json` (no production approval receipt is auto-generated).

@@ -6,14 +6,14 @@ param(
     [switch]$StartNow,
 
     [string]$TaskName = 'OSR-ImageNet-Download-Supervisor',
-    [string]$DownloadRoot = 'D:/OSR-Datasets/downloads',
+    [string]$DownloadRoot = 'C:/OSR-Training/acquisition/downloads',
     [string]$PlanPath = '',
     [string]$TorrentPath = '',
     [string]$ExpectedInfoHash = 'a306397ccf9c2ead27155983c254227c0fd938e2',
     [string]$PythonExe = '',
     [string]$PythonWExe = '',
     [string]$InventoryPythonExe = '',
-    [string]$AuditOutput = 'D:/OSR-Datasets/inventory/dataset-audit',
+    [string]$AuditOutput = 'C:/OSR-Training/acquisition/inventory/dataset-audit',
     [string]$ValidationXml = 'C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz',
     [string]$ExternalConfig = '.cache/acquisition.yaml',
     [int]$PollSeconds = 30,
@@ -24,6 +24,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+foreach ($value in $PSBoundParameters.Values) {
+    if ($value -is [string] -and [IO.Path]::IsPathRooted($value) -and $value -notmatch '^[Cc]:[/\\]') {
+        throw 'Use C: paths only.'
+    }
+}
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $SupervisorScript = (Resolve-Path (Join-Path $PSScriptRoot 'download_supervisor.py')).Path

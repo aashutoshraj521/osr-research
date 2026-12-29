@@ -16,9 +16,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from workspace import live_path, provenance_path
+
 CHUNK = 4 * 1024 * 1024
 CHECKPOINT_BYTES = 16 * 1024 * 1024
-DEFAULT = Path("D:/OSR-Datasets/downloads")
+DEFAULT = Path("C:/OSR-Training/acquisition/downloads")
 ALLOWED = {"image-net.org","www.image-net.org"}
 
 
@@ -276,8 +279,20 @@ def reconcile(part,state):
             f.truncate(pos)
 
 
+def completed_path(root, name, state):
+    """Use a verified copy's local filename, never a stored source path."""
+    require(re.fullmatch(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*", name), "Invalid filename")
+    recorded = provenance_path(state["final_path"])
+    require(recorded.name == name and recorded.parent.name == "completed", "Invalid recorded final path")
+    require(state.get("filename", name) == name, "Resource filename mismatch")
+    return live_path(root / "completed" / name)
+
+
 def execute(args):
-    root=args.root.resolve()
+    root = live_path(args.root)
+    for key in ("plan", "file"):
+        if getattr(args, key, None):
+            live_path(getattr(args, key))
     require(not root.is_relative_to(Path(__file__).resolve().parents[1]),"Use external storage")
     manifest=root/"download_manifest.json"
     stop=root/"STOP"
@@ -300,7 +315,7 @@ def execute(args):
             require(states,"No recorded resources")
             for key,s in states.items():
                 require(s["status"]=="complete","Incomplete resource")
-                print(key,validate(Path(s["final_path"]),s))
+                print(key,validate(completed_path(root, key, s),s))
             return
         if args.action=="register":
             src=args.file
@@ -319,7 +334,7 @@ def execute(args):
                 require(size<=entry["maximum_bytes"],"Resource exceeds approved size")
             part=root/"partial"/(name+".part")
             final=root/"completed"/name
-            require(part.resolve().is_relative_to(root) and final.resolve().is_relative_to(root),"Unsafe output")
+            require(live_path(part).is_relative_to(root) and live_path(final).is_relative_to(root),"Unsafe output")
             fixed=dict(resource_id=name,dataset_version="ILSVRC2012 CLS-LOC",provider=entry["provider"],
                        filename=name,expected_bytes=int(size),sha256=entry.get("sha256"),
                        md5=entry.get("md5"),partial_path=str(part),final_path=str(final))
@@ -382,7 +397,7 @@ def execute(args):
             allow_whole = bool(entry.get("allow_small_whole",False)) and not bool(entry.get("require_range_resume",False))
             part=root/"partial"/(name+".part")
             final=root/"completed"/name
-            require(part.resolve().is_relative_to(root) and final.resolve().is_relative_to(root),"Unsafe output")
+            require(live_path(part).is_relative_to(root) and live_path(final).is_relative_to(root),"Unsafe output")
             completed_local=(final.exists() and name in states and bool(states[name].get("expected_bytes"))
                              and states[name].get("status")=="complete")
             size = entry.get("expected_bytes") or states.get(name,{}).get("expected_bytes")

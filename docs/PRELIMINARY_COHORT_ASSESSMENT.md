@@ -1,9 +1,9 @@
 # Preliminary Matched-Cohort Assessment (`cand_700k_100uv_200u`, RD-016)
 
 - **Date**: `2026-12-28`
-- **Dataset evaluated (read-only)**: `D:/OSR-Datasets-v1.3-c0` (`run_prod_c992530a1e9c`, schema `1.3.0`, preprocessing `1.3`, `C0 + D_adapt`)
+- **Dataset evaluated (read-only)**: `v1.3-c0` (`run_prod_c992530a1e9c`, schema `1.3.0`, preprocessing `1.3`, `C0 + D_adapt`)
 - **Candidate manifest (unchanged, unapproved)**: [`docs/cand_700k_100uv_200u.json`](cand_700k_100uv_200u.json) (`approved: false`, `PROPOSED_PENDING_RESEARCHER_APPROVAL`, `master_seed: 42`, `strategy: branch_balanced_random`, `wordnet_dag_wu_palmer_quantiles_2tier_v1`, `class_lists_sha256: 46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`)
-- **Scope & limits**: Single bounded, column-selective read-only pass over `metadata.parquet` (`19` metadata columns, zero `mask_packed` BLOBs, `use_threads=False`, Arrow CPU/IO threads = `2`, `57.907s`) plus `splits/{train,validation}.csv` (`2.909s`) and `metadata/class_mapping.json`; total `63.657s`. `D:` disk time was `0.00%–0.05%` before and `0.00%` after (zero material contention with Codex's NVMe verification). **Preliminary only**: XML unknown-class exposure checks were **not** executed (`check_xml_unknown_exposure`), and no cohort CSV, bucket bank, noise atlas, or approval receipt was written.
+- **Scope & limits**: Single bounded, column-selective read-only pass over `metadata.parquet` (`19` metadata columns, zero `mask_packed` BLOBs, `use_threads=False`, Arrow CPU/IO threads = `2`, `57.907s`) plus `splits/{train,validation}.csv` (`2.909s`) and `metadata/class_mapping.json`; total `63.657s`. `HDD` disk time was `0.00%–0.05%` before and `0.00%` after (zero material contention with Codex's NVMe verification). **Preliminary only**: XML unknown-class exposure checks were **not** executed (`check_xml_unknown_exposure`), and no cohort CSV, bucket bank, noise atlas, or approval receipt was written.
 
 ---
 
@@ -178,7 +178,7 @@ Before setting `approved: true` on the class manifest, the researcher should rev
 
 ### Tasks That Can Proceed Immediately After Migration Verification & Researcher Approval
 
-1. Publish/verify `C:/OSR-Training/v1.3-c0/relocation_receipt.json` (`BUG-018`) and resolve deferred `BUG-023` overridable `D:` default sites.
+1. Publish/verify `C:/OSR-Training/v1.3-c0/relocation_receipt.json` (`BUG-018`) and resolve deferred `BUG-023` overridable `HDD` default sites.
 2. Implement the researcher-approved `BUG-024` within-split exact-SHA-256 duplicate disposition in `src/experiments/cohort.py` (with unit tests).
 3. Run `scripts/prepare_cohort.py` (with full XML unknown-exposure check) and `scripts/validate_training_data.py` on `C:/OSR-Training/`.
 4. Run `scripts/analyze_resnet50_buckets.py freeze` (strictly on `known_train`), then `atlases` and `verify-atlas`.

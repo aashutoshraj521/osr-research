@@ -33,6 +33,7 @@ if str(SRC) in sys.path:
     sys.path.remove(str(SRC))
 sys.path.insert(0, str(SRC))
 
+from workspace import live_path
 from experiments.study_registry import CONDITIONS, load_registry
 from standard_vit.repro import atomic_write, exclusive_writer, json_digest
 from experiments.q8 import EARLY_ONLY, STAGES, early_only, stage_options, stage_policy
@@ -235,7 +236,7 @@ def _verify_q8(budget, verified, data_path, recipes_map_path, approval_map_path)
             or round(comparison["cumulative_gpu_seconds"] / 3600, 4) != budget["pilot_compute_consumed_gpu_hours"]):
         raise ValueError("Corrected comparison differs from the Q8 evidence")
     mapping = json.loads(recipes_map_path.read_text(encoding="utf-8"))
-    recipes = {arch: json.loads((recipes_map_path.parent / path).read_text(encoding="utf-8"))
+    recipes = {arch: json.loads(live_path(recipes_map_path.parent / path).read_text(encoding="utf-8"))
                for arch, path in mapping.items()}
     if set(recipes) != set(APPROVED_QUEUE_ORDER):
         raise ValueError("Q8 needs six production recipes")
@@ -243,7 +244,7 @@ def _verify_q8(budget, verified, data_path, recipes_map_path, approval_map_path)
         if (json_digest(recipe) != bindings["resolved_recipes"][arch]
                 or bindings["recipe_files"][arch] != verified["resolved_recipes"][arch]["file_sha256"]):
             raise ValueError(f"Recipe hash changed for {arch}")
-        report = json.loads(Path(verified["resource_reports"][arch]["path"]).read_text(encoding="utf-8"))
+        report = json.loads(live_path(verified["resource_reports"][arch]["path"]).read_text(encoding="utf-8"))
         stage_keys = {k for k in STAGES if k.startswith(arch + ":")}
         if (report["architecture"] != arch or report["recipe_sha256"] != bindings["resolved_recipes"][arch]
                 or report["recipe_file_sha256"] != bindings["recipe_files"][arch]
@@ -334,7 +335,7 @@ def _verify_budget_bindings(
         return [*errors, "budget_approval.bindings must be a JSON object"]
 
     data_spec = json.loads(data_path.read_text(encoding="utf-8"))
-    cohort_path = (data_path.parent / data_spec["cohort"]).resolve()
+    cohort_path = live_path(data_path.parent / data_spec["cohort"])
     checks = {
         "dataset_sha256": _sha256(data_path),
         "dataset_receipt_sha256": _sha256(receipt_path),
@@ -361,6 +362,9 @@ def _verify_budget_bindings(
         if not rep_sha or b_reports.get(arch) != rep_sha:
             errors.append(f"budget_approval.bindings.resource_reports.{arch} mismatch (expected={b_reports.get(arch)!r}, actual={rep_sha!r})")
     if budget.get("schema") == 3:
+        metadata = budget.get("approval_metadata")
+        if metadata and metadata.get("repository_commit") != verified_preflight.get("repository_commit"):
+            errors.append("Q8 approval commit differs from the verified checkout")
         try:
             proof = json.loads(receipt_path.read_text(encoding="utf-8"))
             if budget["known_train_count"] != proof["exposures"]["samples"]["known_train"]:
@@ -680,6 +684,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args(argv)
 
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
     if args.reuse_verified_receipt and (not args.preflight or args.launch):
         parser.error("--reuse-verified-receipt requires --preflight without --launch")
     if args.preflight:
@@ -703,8 +710,8 @@ def main(argv: list[str] | None = None) -> int:
         def _resolve_from_map(mapping: dict[str, Any], map_path: Path, arch: str) -> str:
             p = Path(mapping[arch])
             if not p.is_absolute():
-                p = (map_path.parent / p).resolve()
-            return str(p)
+                p = map_path.parent / p
+            return str(live_path(p))
 
         def _build_cmd(item: dict[str, Any]) -> list[str]:
             arch = item["architecture"]

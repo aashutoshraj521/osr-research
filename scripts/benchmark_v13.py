@@ -5,7 +5,7 @@ class tars) and ``ILSVRC2012_img_val.tar`` (flat tar), executes real extraction
 + Parquet/SQLite materialization + full-pixel audit in an isolated temp workspace,
 measures per-stage timings, peak GPU VRAM, disk usage, and SQLite overhead,
 projects full construction (573,036 sources / 672,578 boxes) & verification duration,
-and enforces the hard 125 GPU-hour and D: disk-fit / >= 100 GiB reserve gates.
+and enforces the hard 125 GPU-hour and NVMe disk-fit / >= 100 GiB reserve gates.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ import sys
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+from workspace import live_path, check_config_paths
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
@@ -59,9 +60,9 @@ from verify_constructed_datasets import (  # noqa: E402
 )
 from vision import Models, expected_hashes, initialize, seed, sha  # noqa: E402
 
-DEFAULT_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
-DEFAULT_C0_OUTPUT_PATH = Path("D:/OSR-Datasets-v1.3-c0-analysis/resource_recalc_v13_c0.json")
-DEFAULT_C2_OUTPUT_PATH = Path("D:/OSR-Datasets-v1.3-analysis/resource_recalc_v13.json")
+DEFAULT_ANALYSIS_DIR = Path("C:/OSR-Training/analysis/v1.2")
+DEFAULT_C0_OUTPUT_PATH = Path("C:/OSR-Training/analysis/v1.3-c0/resource_recalc_v13_c0.json")
+DEFAULT_C2_OUTPUT_PATH = Path("C:/OSR-Training/analysis/v1.3/resource_recalc_v13.json")
 DEFAULT_OUTPUT_PATH = DEFAULT_C0_OUTPUT_PATH
 MAX_GPU_HOURS = 125.0
 MIN_REQUIRED_FREE_RESERVE_BYTES = 100 * 1024**3  # 100 GiB (107,374,182,400 bytes)
@@ -226,7 +227,8 @@ def run_benchmark(
     train_count: int = 116,
     val_count: int = 12,
 ) -> dict[str, Any]:
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    cfg = yaml.safe_load(live_path(config_path).read_text(encoding="utf-8"))
+    check_config_paths(cfg)
     schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
     methodology = build_methodology(schema_version, preprocessing_version, filtering_strategy, expansion_strategy)
     methodology_sha = methodology_digest(methodology)
@@ -235,6 +237,8 @@ def run_benchmark(
     if cfg["reproducibility"]["master_seed"] != 42:
         raise ValueError("Master seed must be 42")
 
+    from workspace import build_destination
+    build_destination(cfg)
     initialize()
     active_weights = expected_hashes(filtering_strategy)
     for name, digest in active_weights.items():
@@ -673,6 +677,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--train-count", type=int, default=116)
     parser.add_argument("--val-count", type=int, default=12)
     args = parser.parse_args(argv)
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
     out_path = args.output
     if out_path is None:
         cfg_preview = yaml.safe_load(args.config.read_text(encoding="utf-8"))

@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from workspace import live_path, provenance_path
 from .config import read_json
 from .repro import digest, json_digest
 
@@ -32,13 +33,15 @@ def git_commit(*, require_clean=False):
 def acquisition_evidence(config, inventory, *, original_config=None):
     """Check recorded completion and resolve the canonical inputs without scanning archive bytes."""
     original_config = original_config or config
-    manifest_path = Path(config["download_root"]) / "download_manifest.json"
+    manifest_path = live_path(Path(config["download_root"]) / "download_manifest.json")
     manifest = read_json(manifest_path)
     if not isinstance(manifest, dict) or not isinstance(inventory.get("sha256"), dict):
         raise ValueError("Malformed acquisition manifest or finalized inventory digests")
     paths = {}
     for key, (name, size, md5) in ACQUISITION.items():
-        path = Path(config[key]).resolve()
+        path = live_path(config[key])
+        if path.name != name:
+            raise ValueError(f"Unexpected acquisition filename: {key}")
         if not path.is_file() or path.stat().st_size != size:
             raise ValueError(f"Missing or incomplete acquisition artifact: {key}")
         if not re.fullmatch(r"[0-9a-f]{64}", str(inventory["sha256"].get(key))):
@@ -48,7 +51,7 @@ def acquisition_evidence(config, inventory, *, original_config=None):
             item = manifest.get(name, {})
             if (not isinstance(item, dict) or item.get("status") != "complete" or item.get("expected_bytes") != size
                     or item.get("current_bytes") != size or item.get("md5") != md5
-                    or Path(item.get("final_path") or ".").resolve() != Path(original_config[key]).resolve()):
+                    or provenance_path(item.get("final_path") or ".") != provenance_path(original_config[key])):
                 raise ValueError(f"Acquisition manifest does not verify {name}")
         paths[key] = path
     return manifest_path, paths

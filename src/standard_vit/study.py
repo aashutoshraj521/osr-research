@@ -10,6 +10,7 @@ import yaml
 from pyarrow.parquet import ParquetFile
 
 from readiness import preflight
+from workspace import live_path, provenance_path
 from .evidence import acquisition_evidence, check_approval, git_commit, verify_archives
 from .config import VIT_MODEL, read_json
 from .data import (ClassSplit, PairedDataset, active_membership, annotation_audit, exposure_summary,
@@ -79,15 +80,15 @@ def relocated_acquisition_config(production, acquisition_root):
     """Resolve copies of acquisition inputs without altering signed YAML or manifests."""
     from .evidence import ACQUISITION
 
-    original_root = Path(production["download_root"]).resolve().parent
-    target = Path(acquisition_root).resolve()
+    original_root = provenance_path(production["download_root"]).parent
+    target = live_path(acquisition_root)
     runtime = dict(production)
     for key in ("download_root", "verified_inventory", *ACQUISITION):
-        original = Path(production[key]).resolve()
+        original = provenance_path(production[key])
         if original.is_relative_to(original_root):
-            runtime[key] = str(target / original.relative_to(original_root))
-        elif key in ACQUISITION:
-            runtime[key] = str(target / "external" / ACQUISITION[key][0])
+            runtime[key] = str(live_path(target / original.relative_to(original_root)))
+        elif key in ACQUISITION and original.name == ACQUISITION[key][0]:
+            runtime[key] = str(live_path(target / "external" / ACQUISITION[key][0]))
         else:
             raise ValueError(f"Cannot relocate acquisition path: {key}")
     return runtime
@@ -99,11 +100,11 @@ def load_cohort(path, *, paired_options=False):
 
 def verified_study_metadata(path, receipt):
     """Inspect a receipt-bound study for planning only, without creating a training cohort."""
-    return _load_study(path, paired_options=True, receipt=receipt)
+    return _load_study(path, paired_options=True, receipt=live_path(receipt))
 
 
 def _load_study(path, *, paired_options, receipt):
-    path = Path(path)
+    path = live_path(path)
     spec = read_json(path)
     keys = {"bbox_root", "foreground_root", "class_split", "cohort", "production_config"}
     options = {"sampling", "selection_condition"} if paired_options else set()
@@ -122,7 +123,7 @@ def _load_study(path, *, paired_options, receipt):
     if paired_options and (spec["sampling"] != "matched_instance_exposures"
                            or spec["selection_condition"] not in {"original", "foreground"}):
         raise ValueError("Require matched instance exposures and one shared known-validation condition")
-    paths = {key: (path.parent / spec[key]).resolve() for key in keys}
+    paths = {key: live_path(path.parent / spec[key]) for key in keys}
     production = yaml.safe_load(paths["production_config"].read_text(encoding="utf-8-sig"))
     if not isinstance(production, dict):
         raise ValueError("The effective production configuration must be a YAML mapping")
@@ -184,12 +185,12 @@ def _load_study(path, *, paired_options, receipt):
 
     }
     config_hash = digest(paths["production_config"])
-    root = Path(production["destination"]).resolve()
+    root = provenance_path(production["destination"]) if present_reloc else live_path(production["destination"])
     relocation_meta = None
     if present_reloc:
         from experiments.relocation import validate_relocation_evidence
 
-        reloc_path = (path.parent / spec["relocation_evidence"]).resolve()
+        reloc_path = live_path(path.parent / spec["relocation_evidence"])
         relocation_meta = validate_relocation_evidence(
             reloc_path,
             trusted_sha256=spec["relocation_evidence_sha256"],
@@ -201,11 +202,11 @@ def _load_study(path, *, paired_options, receipt):
             integrity_report_path=report,
             deep=False,
         )
-        root_ok = (Path(verified["root"]).resolve() == root
-                   and paths["bbox_root"] == Path(relocation_meta["destination_root"]).resolve() / "ImageNet-BBox"
-                   and fg == Path(relocation_meta["destination_root"]).resolve() / "ImageNet-Instance-Foreground")
+        root_ok = (provenance_path(verified["root"]) == root
+                   and paths["bbox_root"] == Path(relocation_meta["destination_root"]) / "ImageNet-BBox"
+                   and fg == Path(relocation_meta["destination_root"]) / "ImageNet-Instance-Foreground")
     else:
-        root_ok = (Path(verified["root"]).resolve() == root
+        root_ok = (live_path(verified["root"]) == root
                    and paths["bbox_root"] == root / "ImageNet-BBox"
                    and fg == root / "ImageNet-Instance-Foreground")
     if (not root_ok

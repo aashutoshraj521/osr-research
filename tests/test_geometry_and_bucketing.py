@@ -213,7 +213,7 @@ class GeometryTests(unittest.TestCase):
                 load_foreground_parquet_geometry(parquet_path, verify_masks=True)
 
     def test_smoke_v1_2_real_tight_foreground_proof(self):
-        smoke_parquet = Path("D:/OSR-Datasets/smoke-v1.2/ImageNet-Instance-Foreground/annotations/metadata.parquet")
+        smoke_parquet = Path("C:/OSR-Training/acquisition/smoke-v1.2/ImageNet-Instance-Foreground/annotations/metadata.parquet")
         if not smoke_parquet.is_file():
             self.skipTest("External smoke-v1.2 metadata.parquet not present")
         tbl, summary = load_foreground_parquet_geometry(smoke_parquet, verify_masks=True)
@@ -306,7 +306,7 @@ class GeometryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_foreground_parquet_geometry(parquet_path, verify_masks=True)
 
-        smoke_v13 = Path("D:/OSR-Datasets-v1.3/smoke-v1.3/ImageNet-Instance-Foreground/annotations/metadata.parquet")
+        smoke_v13 = Path("C:/OSR-Training/acquisition/smoke-v1.3/ImageNet-Instance-Foreground/annotations/metadata.parquet")
         if smoke_v13.is_file():
             tbl13, sum13 = load_foreground_parquet_geometry(smoke_v13, verify_masks=True)
             self.assertEqual(sum13["retained_foreground_rows"], 7)

@@ -24,6 +24,7 @@ from download_torrent import verified_bytes_from_bitmask
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
+from workspace import live_path
 from source_geometry import decode_evidence, project  # noqa: E402
 
 TRAIN = "ILSVRC2012_img_train.tar"
@@ -475,9 +476,9 @@ def write_class_counts(path, classes, results):
 
 def run(args):
     started = time.monotonic()
-    root = args.download_root.resolve()
+    root = live_path(args.download_root)
     completed = root / "completed"
-    output = args.output.resolve()
+    output = live_path(args.output)
     with lock(output):
         archives = {name: completed / name for name in EXPECTED}
         if args.validation_xml:
@@ -543,15 +544,18 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--download-root", type=Path, default=Path("D:/OSR-Datasets/downloads"))
+    parser.add_argument("--download-root", type=Path, default=Path("C:/OSR-Training/acquisition/downloads"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--validation-xml", type=Path, help="Optional authorized local validation XML archive")
     parser.add_argument("--split", choices=("train", "validation", "both"), default="both")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--audit-partial", action="store_true", help="Inspect whole class tars within the saved prefix")
     args = parser.parse_args()
-    output = args.output.resolve()
-    root = args.download_root.resolve()
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
+    output = live_path(args.output)
+    root = live_path(args.download_root)
     if output.is_relative_to(REPO) or output.is_relative_to(root) or root.is_relative_to(output):
         parser.error("Keep audit evidence outside Git and the managed download tree")
     if not 1 <= args.workers <= 16:

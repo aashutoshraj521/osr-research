@@ -23,9 +23,9 @@ The CUDA probe used the interpreter already running the production builder, with
 | Volume | Physical device / type | Logical capacity (B) | Free (B) |
 | --- | --- | ---: | ---: |
 | C: | FLEIN001TA87MC0 / NVMe SSD | 1,022,878,543,872 | 769,633,415,168 |
-| D: | ATA HGST HUS722T1TAL / HDD, RAID interface | 1,000,186,310,656 | 742,119,919,616 |
+| HDD | ATA HGST HUS722T1TAL / HDD, RAID interface | 1,000,186,310,656 | 742,119,919,616 |
 
-Active dataset root: `D:/OSR-Datasets-v1.3-c0`. Acquisition root: `D:/OSR-Datasets`. Planned training root: `C:/OSR-Training/v1.3-c0` (absent at inspection). See [verified relocation procedure](storage/SSD_MIGRATION_AUDIT.md).
+Active dataset root: `v1.3-c0`. Acquisition root: `acquisition`. Planned training root: `C:/OSR-Training/v1.3-c0` (absent at inspection). See [verified relocation procedure](storage/SSD_MIGRATION_AUDIT.md).
 
 ## Workload and readiness snapshot
 

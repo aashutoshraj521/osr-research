@@ -76,7 +76,7 @@ def _make_centred_square_record(
 
 class NoiseTests(unittest.TestCase):
     def test_1000_wnid_uniqueness_and_seed_v1_parity(self):
-        devkit_meta = Path("D:/OSR-Datasets/devkit/data/meta.mat")
+        devkit_meta = Path("C:/OSR-Training/acquisition/devkit/data/meta.mat")
         source = devkit_meta if devkit_meta.is_file() else _synthetic_wnids(1000)
         wnids = noise.load_canonical_wnids(source, expected_count=1000)
         self.assertEqual(len(wnids), 1000)
@@ -761,9 +761,9 @@ class ExposureTests(unittest.TestCase):
 
 class SmokeIntegrationTests(unittest.TestCase):
     def test_smoke_v12_instances_end_to_end(self):
-        smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
+        smoke_root = Path("C:/OSR-Training/acquisition/smoke-v1.2")
         if not (smoke_root / "ImageNet-Instance-Foreground/annotations/metadata.parquet").is_file():
-            self.skipTest("D:/OSR-Datasets-v1.2/smoke-v1.2 not present")
+            self.skipTest("C:/OSR-Training/acquisition/smoke-v1.2 not present")
 
         import pyarrow.parquet as pq
 
@@ -772,7 +772,7 @@ class SmokeIntegrationTests(unittest.TestCase):
         rows = pq.read_table(fg_dir / "annotations/metadata.parquet").to_pylist()
         self.assertEqual(len(rows), 7)
 
-        wnids = noise.load_canonical_wnids(Path("D:/OSR-Datasets/devkit/data/meta.mat"), expected_count=1000)
+        wnids = noise.load_canonical_wnids(Path("C:/OSR-Training/acquisition/devkit/data/meta.mat"), expected_count=1000)
         gen = noise.ClassNoiseGenerator(wnids)
 
         for r in rows:
@@ -810,11 +810,11 @@ class SmokeIntegrationTests(unittest.TestCase):
 
 class EdgeCasesAndErrorPathsTests(unittest.TestCase):
     def test_noise_inventory_loaders_and_boundary_sizes(self):
-        train_json = Path("D:/OSR-Datasets/inventory/train.json")
+        train_json = Path("C:/OSR-Training/acquisition/inventory/train.json")
         if train_json.is_file():
             w_inv = noise.load_canonical_wnids(train_json, expected_count=1000)
             self.assertEqual(len(w_inv), 1000)
-        cmap = Path("D:/OSR-Datasets-v1.2/smoke-v1.2/ImageNet-BBox/metadata/class_mapping.json")
+        cmap = Path("C:/OSR-Training/acquisition/smoke-v1.2/ImageNet-BBox/metadata/class_mapping.json")
         if cmap.is_file():
             w_cmap = noise.load_canonical_wnids(cmap, expected_count=1000)
             self.assertEqual(len(w_cmap), 1000)
@@ -950,9 +950,9 @@ class EdgeCasesAndErrorPathsTests(unittest.TestCase):
         )
         self.assertEqual(proc.stdout.strip(), "9")
 
-        smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
+        smoke_root = Path("C:/OSR-Training/acquisition/smoke-v1.2")
         if not (smoke_root / "ImageNet-Instance-Foreground/annotations/metadata.parquet").is_file():
-            self.skipTest("D:/OSR-Datasets-v1.2/smoke-v1.2 not present")
+            self.skipTest("C:/OSR-Training/acquisition/smoke-v1.2 not present")
 
         import pyarrow.parquet as pq
         from experiments import bucketing, sampler
@@ -960,7 +960,7 @@ class EdgeCasesAndErrorPathsTests(unittest.TestCase):
         rows = pq.read_table(smoke_root / "ImageNet-Instance-Foreground/annotations/metadata.parquet").to_pylist()
         bbox_dir = smoke_root / "ImageNet-BBox"
         fg_dir = smoke_root / "ImageNet-Instance-Foreground"
-        wnids = noise.load_canonical_wnids(Path("D:/OSR-Datasets/devkit/data/meta.mat"), expected_count=1000)
+        wnids = noise.load_canonical_wnids(Path("C:/OSR-Training/acquisition/devkit/data/meta.mat"), expected_count=1000)
         gen = noise.ClassNoiseGenerator(wnids)
 
         buckets_model = {
@@ -1001,7 +1001,7 @@ class EdgeCasesAndErrorPathsTests(unittest.TestCase):
                     views["E5"].rgb_uint8[views["E5"].mask],
                 )
 
-        smoke_v13 = Path("D:/OSR-Datasets-v1.3/smoke-v1.3")
+        smoke_v13 = Path("C:/OSR-Training/acquisition/smoke-v1.3")
         if (smoke_v13 / "ImageNet-Instance-Foreground/annotations/metadata.parquet").is_file():
             rows13 = pq.read_table(smoke_v13 / "ImageNet-Instance-Foreground/annotations/metadata.parquet").to_pylist()
             for r in rows13:

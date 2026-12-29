@@ -69,6 +69,6 @@ No synthetic fixtures, random image experiments, production recognition training
 | --- | --- |
 | Validation JPEG archive | Manifest complete, 6,744,924,160 bytes, MD5 `29b22e2961454d5413ddabcf34fc5622`. This session read the manifest and performed no new archive digest or decode. |
 | Training JPEG archive | Active download. Torrent state recorded 11,850 of 70,524 pieces verified and 24,851,251,200 of 147,897,477,120 bytes. The partial file exposed 24,851,251,200 bytes. No final digest is available. |
-| Downloader and disk | Two related Python launch processes were observed. The zero-byte writer lock file was present and was not acquired. D: had 954,891,575,296 bytes free in the snapshot. |
+| Downloader and disk | Two related Python launch processes were observed. The zero-byte writer lock file was present and was not acquired. HDD had 954,891,575,296 bytes free in the snapshot. |
 
 No process, lock, manifest, archive or partial download was modified during this task.

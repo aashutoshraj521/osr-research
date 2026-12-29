@@ -19,6 +19,7 @@ SRC_DIR = REPO_ROOT / "src"
 _src_norm = str(SRC_DIR.resolve()).casefold()
 sys.path[:] = [p for p in sys.path if str(Path(p).resolve()).casefold() != _src_norm]
 sys.path.insert(0, str(SRC_DIR))
+from workspace import DATASET_ROOT, live_path, check_config_paths
 
 from experiments.atlas import atlas_generator, atlas_geometry  # noqa: E402
 from experiments.bucketing import generate_candidate_buckets  # noqa: E402
@@ -34,19 +35,20 @@ def verify_smoke_v13(
     *,
     config_path: Path = Path("configs/production.yaml"),
     smoke_dir: Path | None = None,
-    legacy_smoke_dir: Path = Path("D:/OSR-Datasets-v1.2/smoke-v1.2"),
+    legacy_smoke_dir: Path = Path("C:/OSR-Training/acquisition/smoke-v1.2"),
     devkit_dir: Path | None = None,
     epochs: int = 8,
 ) -> dict[str, Any]:
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    cfg = yaml.safe_load(live_path(config_path).read_text(encoding="utf-8"))
+    check_config_paths(cfg)
     if smoke_dir is not None:
-        smoke_root = Path(smoke_dir).resolve()
+        smoke_root = live_path(smoke_dir)
     else:
         pv_cfg = str(cfg.get("preprocessing_version", "1.2"))
         strat_cfg = str(cfg.get("component_filtering_strategy") or ("C0" if pv_cfg == "1.3" else "C2"))
         default_smoke = "smoke-v1.3-c0" if (str(cfg.get("schema_version", "1.3.0")) == "1.3.0" and strat_cfg == "C0") else "smoke-v1.3"
-        smoke_root = (Path(cfg["destination"]) / str(cfg.get("smoke_dir", default_smoke))).resolve()
-    legacy_smoke_root = Path(legacy_smoke_dir).resolve()
+        smoke_root = (live_path(cfg.get("destination") or DATASET_ROOT) / str(cfg.get("smoke_dir", default_smoke))).resolve()
+    legacy_smoke_root = live_path(legacy_smoke_dir)
 
     devkit = Path(devkit_dir) if devkit_dir is not None else Path(cfg["devkit"])
     fg_root = smoke_root / "ImageNet-Instance-Foreground"
@@ -455,11 +457,14 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/production.yaml"))
     parser.add_argument("--smoke-dir", type=Path, default=None)
-    parser.add_argument("--legacy-smoke-dir", type=Path, default=Path("D:/OSR-Datasets-v1.2/smoke-v1.2"))
+    parser.add_argument("--legacy-smoke-dir", type=Path, default=Path("C:/OSR-Training/acquisition/smoke-v1.2"))
     parser.add_argument("--devkit", type=Path, default=None)
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--output-json", type=Path, default=None)
     args = parser.parse_args(argv)
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
 
     summary = verify_smoke_v13(
         config_path=args.config,

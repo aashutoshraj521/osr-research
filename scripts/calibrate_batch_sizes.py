@@ -1,9 +1,9 @@
 """CLI entry point for bounded 11-stage real-data GPU batch-size calibration.
 
 Examples:
-    # Bounded provisional diagnostic on verified D: known_train slice (non-approvable):
-    python scripts/calibrate_batch_sizes.py --mode provisional-d \
-        --dataset-root D:/OSR-Datasets-v1.3-c0 \
+    # Bounded provisional diagnostic on an explicitly selected local known_train slice (non-approvable):
+    python scripts/calibrate_batch_sizes.py --mode provisional \
+        --dataset-root C:/OSR-Training/v1.3-c0 \
         --class-manifest docs/cand_700k_100uv_200u.json \
         --output .cache/batch-calibration/provisional_report.json
 
@@ -70,8 +70,8 @@ def _parse_hw_list(spec: str) -> list[tuple[int, int]]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="11-stage real-data GPU batch-size calibration")
-    parser.add_argument("--mode", choices=("provisional-d", "final"), required=True)
-    parser.add_argument("--dataset-root", type=Path, default=Path("D:/OSR-Datasets-v1.3-c0"))
+    parser.add_argument("--mode", choices=("provisional", "final"), required=True)
+    parser.add_argument("--dataset-root", type=Path, default=None)
     parser.add_argument("--class-manifest", type=Path, default=Path("docs/cand_700k_100uv_200u.json"))
     parser.add_argument("--dataset-json", type=Path, default=None)
     parser.add_argument("--dataset-receipt", type=Path, default=None)
@@ -95,6 +95,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
 
+    from workspace import live_path
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
+    if args.mode == "provisional" and args.dataset_root is None:
+        parser.error("Provisional diagnostics require an explicit --dataset-root outside the study")
     gate_digests = {}
     bank_data = None
     is_final = args.mode == "final"

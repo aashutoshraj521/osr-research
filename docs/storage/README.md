@@ -4,7 +4,7 @@
 
 ## Capacity sample
 
-[Measured rates and distributions](sample.json) come from 128 validation sources with 206 prompts. Master seed 42, operation capacity, run v1.2 and stream validation yielded 584151453 for NumPy PCG64. A systematic random start on records sorted by object count capped at four, image area in 50,000-pixel bins, largest box area in 10,000-pixel bins and ID gave 1 to 10 boxes per source. Occupancy and canvas dimensions were measured after inference, spanning 2.882% to 91.322% and 31 to 1,337 pixels. Exact IDs are local at D:/OSR-Datasets/capacity-v1.2/selection.json with digest in sample.json. Temporary measurement files were removed.
+[Measured rates and distributions](sample.json) come from 128 validation sources with 206 prompts. Master seed 42, operation capacity, run v1.2 and stream validation yielded 584151453 for NumPy PCG64. A systematic random start on records sorted by object count capped at four, image area in 50,000-pixel bins, largest box area in 10,000-pixel bins and ID gave 1 to 10 boxes per source. Occupancy and canvas dimensions were measured after inference, spanning 2.882% to 91.322% and 31 to 1,337 pixels. Exact IDs are local at acquisition/capacity-v1.2/selection.json with digest in sample.json. Temporary measurement files were removed.
 
 | Sample category | Bytes |
 | --- | ---: |
@@ -36,7 +36,7 @@ Devkit verification confirmed `1,000` unique WNIDs (`1..1000`) in `meta.mat` and
 
 ### Itemized retained storage & peak simultaneous disk usage (`low_localized.streaming_classwise`)
 
-Using the 128-source / 206-instance empirical rates from [sample.json](sample.json) and the reconciled `573,966` source / `673,650` box counts (decimal GB / binary GiB; `D:` free space measured at `986,521,346,048` bytes = `986.52 GB` / `918.77 GiB`):
+Using the 128-source / 206-instance empirical rates from [sample.json](sample.json) and the reconciled `573,966` source / `673,650` box counts (decimal GB / binary GiB; `HDD` free space measured at `986,521,346,048` bytes = `986.52 GB` / `918.77 GiB`):
 
 | Category | Bytes | Decimal GB | Role |
 | --- | ---: | ---: | --- |
@@ -51,10 +51,10 @@ Using the 128-source / 206-instance empirical rates from [sample.json](sample.js
 | Classwise streaming extraction buffer | 2,100,000,000 | 2.10 GB | Transient (`155.10 GB` if full unpacking) |
 | Transient SQLite mask BLOBs & `VACUUM` overhead | 12,358,315,241 | 12.36 GB | Transient (`10,259,423,801` + `2,098,891,440`) |
 | 15% safety allowance | 20,395,253,177 | 20.40 GB | Buffer |
-| **Peak simultaneous disk usage on `D:` (streaming)** | **325,464,324,211** | **325.46 GB** | **303.11 GiB** (fits `D:` with `661.06 GB` / `615.66 GiB` margin) |
+| **Peak simultaneous disk usage on `HDD` (streaming)** | **325,464,324,211** | **325.46 GB** | **303.11 GiB** (fits `HDD` with `661.06 GB` / `615.66 GiB` margin) |
 
-- Existing local inputs across volumes total `7,862,603,701` bytes (`23,429,997` bytes already on `D:` for `ILSVRC2012_devkit_t12.tar.gz` and `ILSVRC2012_bbox_train_v2.tar.gz`, plus `7,839,173,704` bytes on the historical input volume for the damaged validation tar, `ILSVRC2012_bbox_val_v3.tgz`, and `7,961` cached validation JPEGs). Peak total across volumes is `333,326,927,912` bytes (`333.33 GB`).
-- Sensitivity scenarios also fit on `D:`: full extraction of `low_localized` peaks at `478,464,324,211` bytes (`478.46 GB`); the all-`1,331,167`-image `high_upper_bound` stress case requires `361,100,723,602` bytes (`361.10 GB`) steady-state, `610,899,024,846` bytes (`610.90 GB`) streaming peak, or `763,899,024,846` bytes (`763.90 GB`) full-extraction peak.
+- Existing local inputs across volumes total `7,862,603,701` bytes (`23,429,997` bytes already on `HDD` for `ILSVRC2012_devkit_t12.tar.gz` and `ILSVRC2012_bbox_train_v2.tar.gz`, plus `7,839,173,704` bytes on the historical input volume for the damaged validation tar, `ILSVRC2012_bbox_val_v3.tgz`, and `7,961` cached validation JPEGs). Peak total across volumes is `333,326,927,912` bytes (`333.33 GB`).
+- Sensitivity scenarios also fit on `HDD`: full extraction of `low_localized` peaks at `478,464,324,211` bytes (`478.46 GB`); the all-`1,331,167`-image `high_upper_bound` stress case requires `361,100,723,602` bytes (`361.10 GB`) steady-state, `610,899,024,846` bytes (`610.90 GB`) streaming peak, or `763,899,024,846` bytes (`763.90 GB`) full-extraction peak.
 
 ### Superseded provisional estimate (pre-inventory, 8 December 2026)
 

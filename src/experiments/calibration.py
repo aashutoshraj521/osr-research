@@ -6,7 +6,7 @@ gradient accumulation schedules. Reuses ``standard_vit.resources``, ``dinov3``,
 ``convnextv2``, ``resnet50``, ``vit_supcon``, ``hiera_mae``, and ``siglip2`` directly.
 
 Two strictly separated modes:
-- ``provisional-d``: Bounded read-only diagnostic against verified ``D:/OSR-Datasets-v1.3-c0``
+- ``provisional``: Bounded read-only diagnostic against a separately designated local dataset
   ``known_train`` samples. Always writes ``provisional: true, approved: false``. Refuses to
   read or benchmark ``C:/OSR-Training/``.
 - ``final``: Fail-closed gate requiring verified ``dataset.json``, ``dataset-receipt.json``,
@@ -23,6 +23,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from workspace import live_path
 import platform
 from statistics import median
 import subprocess
@@ -67,9 +68,9 @@ from vit_supcon.model import build_stage1_model, build_stage2_probe
 
 from ablation import letterbox
 
-PROVISIONAL_MEASUREMENT = "provisional_real_data_d_hdd_calibration"
+PROVISIONAL_MEASUREMENT = "provisional_local_calibration"
 FINAL_MEASUREMENT = "final_real_data_nvme_bucketed_calibration"
-DEFAULT_PROVISIONAL_KNOWN_TRAIN_COUNT = 412_594  # Historical provisional D: report baseline (pre-14 near-dup exclusion).
+DEFAULT_PROVISIONAL_KNOWN_TRAIN_COUNT = 412_594  # Historical provisional report baseline (pre-14 near-dup exclusion).
 POST_EXCLUSION_PROVISIONAL_KNOWN_TRAIN_COUNT = 412_580  # Post-BUG-024 + post-14-confirmed-near-dup provisional count.
 NVME_WORKER_SWEEP: tuple[int, ...] = (0, 2, 4, 8, 12, 16)
 APPROVED_PROVISIONAL_CANDIDATES: dict[str, dict[str, Any]] = {
@@ -441,7 +442,7 @@ def accumulation_for(stage_key: str, config: Mapping[str, Any], physical_b: int)
 def review_flags_for(stage_key: str, candidate_b: int, baseline_b: int, *, provisional: bool) -> list[str]:
     flags: list[str] = []
     if provisional:
-        flags.append("provisional_d_hdd_not_for_approval")
+        flags.append("provisional_not_for_approval")
     if stage_key == "resnet50:train" and candidate_b != baseline_b:
         flags.append("batchnorm_statistics_change_with_physical_b")
     if stage_key == "vit:supcon_stage1" and candidate_b != baseline_b:
@@ -530,11 +531,11 @@ def select_candidate(
 
 
 def _assert_not_relocated_root(dataset_root: Path) -> None:
-    resolved = Path(dataset_root).resolve()
+    resolved = live_path(dataset_root)
     reloc = RELOCATED_TRAINING_ROOT.resolve()
     if resolved == reloc or reloc in resolved.parents:
         raise ValueError(
-            f"Refusing provisional-d access under relocated C: root {reloc}; "
+            f"Refusing provisional access under relocated C: root {reloc}; "
             "wait for Codex migration verification to pass and use --mode final."
         )
 
@@ -557,7 +558,7 @@ def validate_final_gate(
         ("bucket_bank", bucket_bank),
         ("noise_atlas", noise_atlas),
     ):
-        if path is None or not Path(path).is_file():
+        if path is None or not live_path(path).is_file():
             missing.append(label)
             continue
         p = Path(path)
@@ -578,11 +579,11 @@ def validate_final_gate(
         import yaml
         from experiments.relocation import validate_relocation_evidence
 
-        ds_path = Path(dataset_json).resolve()
+        ds_path = live_path(dataset_json)
         ds_spec = json.loads(ds_path.read_text(encoding="utf-8-sig"))
-        prod_cfg_path = (ds_path.parent / ds_spec["production_config"]).resolve()
-        bbox_root = (ds_path.parent / ds_spec["bbox_root"]).resolve()
-        fg_root = (ds_path.parent / ds_spec["foreground_root"]).resolve()
+        prod_cfg_path = live_path(ds_path.parent / ds_spec["production_config"])
+        bbox_root = live_path(ds_path.parent / ds_spec["bbox_root"])
+        fg_root = live_path(ds_path.parent / ds_spec["foreground_root"])
         production = yaml.safe_load(prod_cfg_path.read_text(encoding="utf-8-sig"))
         repro_manifest = json.loads((fg_root / "reports" / "REPRODUCIBILITY_MANIFEST.json").read_text(encoding="utf-8-sig"))
         integrity_report = fg_root / "reports" / "DATASET_INTEGRITY_REPORT.md"
@@ -687,7 +688,7 @@ def estimate_training_durations(
         "provisional": provisional,
         "basis_known_train_count": known_train_count,
         "conditions_per_architecture": conditions_per_arch,
-        "note": "Training compute time only (excludes validation, checkpoint I/O, OSR feature export, and HDD/NVMe variance).",
+        "note": "Training compute time only (excludes validation, checkpoint I/O, OSR feature export, and storage variance).",
         "stages": rows,
         "single_condition_hours_by_architecture": {k: round(v, 3) for k, v in sorted(arch_configured_hours.items())},
         "total_30_runs_configured_budget_hours": round(total_configured_single_hours * conditions_per_arch, 2),
@@ -737,7 +738,7 @@ def load_provisional_d_samples(
     import pyarrow.parquet as pq
 
     _assert_not_relocated_root(dataset_root)
-    dataset_root = Path(dataset_root)
+    dataset_root = live_path(dataset_root)
     fg_root = dataset_root / "ImageNet-Instance-Foreground"
     bb_root = dataset_root / "ImageNet-BBox"
     cand = json.loads(Path(class_manifest).read_text(encoding="utf-8"))

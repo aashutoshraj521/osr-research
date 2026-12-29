@@ -19,6 +19,7 @@ sys.path.insert(0, str(SRC))
 
 import yaml
 
+from workspace import live_path
 from completion import FG, REPRO, digest_file
 from experiments.relocation import publish_relocation_receipt, validate_relocation_evidence
 
@@ -55,8 +56,8 @@ def main(argv=None) -> None:
         print(json.dumps({"receipt": str(args.output), "sha256": digest_file(args.output), "payload": payload}, indent=2))
         return
 
-    production = yaml.safe_load(args.production_config.read_text(encoding="utf-8-sig"))
-    dest = args.destination_root.resolve()
+    production = yaml.safe_load(live_path(args.production_config).read_text(encoding="utf-8-sig"))
+    dest = live_path(args.destination_root)
     repro = json.loads((dest / REPRO).read_text(encoding="utf-8-sig"))
     result = validate_relocation_evidence(
         args.relocation,

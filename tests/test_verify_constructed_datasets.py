@@ -283,7 +283,7 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
         return path
 
     def test_smoke_v12_passes_full_integrity_and_reconciliation(self):
-        smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
+        smoke_root = Path("C:/OSR-Training/acquisition/smoke-v1.2")
         cfg_path = self._smoke_config(smoke_root, "1.2.0")
 
         report = verify_constructed_datasets(
@@ -303,7 +303,7 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
         self.assertEqual(report["multi_instance_source_histogram"], {"1": 3, "2": 2})
 
     def test_production_mode_fails_closed_when_incomplete(self):
-        smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
+        smoke_root = Path("C:/OSR-Training/acquisition/smoke-v1.2")
         cfg_path = self._smoke_config(smoke_root, "1.2.0")
 
         # Passing smoke tree without --smoke must fail production count reconciliation (5 < 573036)
@@ -327,7 +327,7 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
             self.assertGreaterEqual(len(report["errors"]), 1)
 
     def test_detects_corrupted_foreground_png(self):
-        smoke_root = Path("D:/OSR-Datasets-v1.2/smoke-v1.2")
+        smoke_root = Path("C:/OSR-Training/acquisition/smoke-v1.2")
         cfg_path = self._smoke_config(smoke_root, "1.2.0")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -347,7 +347,7 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
             self.assertGreater(report["integrity_checks"]["png_mask_errors"], 0)
 
     def test_smoke_v13_passes_if_present(self):
-        smoke_root = Path("D:/OSR-Datasets-v1.3/smoke-v1.3")
+        smoke_root = Path("C:/OSR-Training/acquisition/smoke-v1.3")
         cfg_path = self._smoke_config(smoke_root, "1.3.0")
         report = verify_constructed_datasets(config_path=cfg_path, smoke=True, full_pixel_check=True)
         self.assertTrue(report["passed"], msg=report["errors"])
@@ -358,10 +358,10 @@ class VerifyConstructedDatasetsTests(unittest.TestCase):
         self.assertEqual(report["integrity_checks"]["source_rgb_reconstruction_errors"], 0)
 
     def test_smoke_v13_c0_passes_if_present(self):
-        smoke_root = Path("D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0")
+        smoke_root = Path("C:/OSR-Training/v1.3-c0/smoke-v1.3-c0")
         cfg_path = REPO_ROOT / "configs/production.yaml"
         if not smoke_root.is_dir() or not cfg_path.is_file():
-            self.skipTest("D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0 not present")
+            self.skipTest("C:/OSR-Training/v1.3-c0/smoke-v1.3-c0 not present")
         report = verify_constructed_datasets(config_path=cfg_path, smoke=True, full_pixel_check=True)
         self.assertTrue(report["passed"], msg=report["errors"])
         self.assertEqual(report["status"], "SMOKE_VERIFIED")

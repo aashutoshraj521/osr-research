@@ -2,12 +2,12 @@
 
 Supports both:
 1. Full ``ImageNet-BBox`` + ``ImageNet-Instance-Foreground`` Parquet manifests
-   (including ``D:/OSR-Datasets/smoke-v1.2``), separating tight foreground
+   (including ``C:/OSR-Training/acquisition/smoke-v1.2``), separating tight foreground
    rectangles ``(crop_h, crop_w)``, stored square canvases ``(canvas_size, canvas_size)``,
    genuine foreground pixel counts, internal non-object background, and external
    padding on square or bucketed canvases.
 2. Verified external audit SQLite + localization XML archives
-   (``D:/OSR-Datasets/inventory/dataset-audit/`` + CLS-LOC XMLs + devkit),
+   (``C:/OSR-Training/acquisition/inventory/dataset-audit/`` + CLS-LOC XMLs + devkit),
    reporting ``train`` and ``validation`` strictly separately.
 """
 

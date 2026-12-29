@@ -13,12 +13,12 @@ In a project environment with [base requirements](../../requirements.txt), insta
 ```powershell
 $python = '.\.venv\Scripts\python.exe'
 $config = 'configs/siglip2.json'
-$study = 'D:/OSR-Datasets/studies/siglip2/dataset.json'
-$runs = 'D:/OSR-Datasets/runs/siglip2'
-$results = 'D:/OSR-Datasets/results/siglip2'
-$split = 'D:/OSR-Datasets/studies/siglip2/classes.json'
-$mapping = 'D:/OSR-Datasets/ImageNet-BBox/metadata/class_mapping.json'
-$cache = '.cache/siglip2'
+$study = 'C:/OSR-Training/study/dataset.json'
+$runs = 'C:/OSR-Training/runs/siglip2'
+$results = 'C:/OSR-Training/analysis/siglip2'
+$split = 'C:/OSR-Training/study/class_split.json'
+$mapping = 'C:/OSR-Training/v1.3-c0/ImageNet-BBox/metadata/class_mapping.json'
+$cache = 'C:/OSR-Training/study/siglip2_text_cache'
 $runner = 'scripts/siglip2.py'
 & $python -m pip install -r requirements-siglip2.txt
 & $python -B $runner validate-config --config $config
@@ -67,7 +67,7 @@ foreach ($condition in @('original', 'foreground')) {
     --condition original --partition known_train --representation pooled --output "$results/known-train.parquet"
 
 & $python -B $runner predict @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 `
-    --image 'D:/OSR-Datasets/studies/siglip2/example.jpg' --output "$results/prediction.json"
+    --image 'C:/OSR-Training/analysis/siglip2/example.jpg' --output "$results/prediction.json"
 ```
 
 The default scores are MLS, MSP, negative energy, maximum image-text cosine, maximum sigmoid and MCM. Negative energy uses raw matching logits. MCM uses cosine and defaults to temperature 1.0 as in the published scoring convention. For one checkpoint, let c be maximum cosine, s the positive exponential scale and b the shared bias. MLS is s·c+b and maximum sigmoid is sigmoid(s·c+b). Both transforms are increasing, so all three give the same mathematical ranking and corresponding validation quantiles. Finite-precision ties, especially sigmoid saturation, can change numerical ranking metrics. The report labels the equivalent scores as one family of ranking evidence. Sigmoid values express concept compatibility. The evaluator reports known classification and confusion, test-swept AUROC, OSCR and FPR/TNR@95TPR, and stratified detection when the split labels the hard and easy unknowns.
@@ -79,7 +79,7 @@ The optional centroid scorer and retrieval comparison use normalized visual embe
 The background diagnostic consumes the existing native-mask probe format. Supply a JSON with held-out `instance_ids` and, for background swaps, `swap_donors` mapping each target instance to a distinct held-out donor or a deterministic `swap_seed`. It reports the original, background-only, foreground-only at original geometry, matched natural crop and available background-swap views. The shared field names `cls_cosine` and `cls_l2` contain distances between unit-normalized native pooled SigLIP 2 embeddings. Pass `--attribution` to add absolute target-logit input-gradient mass within the foreground.
 
 ```powershell
-$probes = 'D:/OSR-Datasets/studies/siglip2/probes.json'
+$probes = 'C:/OSR-Training/analysis/siglip2/probes.json'
 & $python -B $runner diagnostics @studyArgs --run-dir $runs --profile SIGLIP2-E1 --repeat 1 `
     --probes $probes --output "$results/background-probes.json"
 ```

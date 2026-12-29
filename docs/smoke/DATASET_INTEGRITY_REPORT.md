@@ -1,6 +1,6 @@
 # Smoke only — checks passed
 
-D:\OSR-Datasets\smoke-v1.1
+acquisition\smoke-v1.1
 
 5034942 bytes at audit, 2.67 seconds this invocation. Seed 42.
 

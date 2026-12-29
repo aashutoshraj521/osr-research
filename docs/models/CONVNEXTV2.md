@@ -43,9 +43,9 @@ Historical `standard_fcmae` and `--supervised-only` execution paths were removed
 
 ~~~powershell
 $python = ".\.venv\Scripts\python.exe"
-$data = "D:/OSR-Runs/convnextv2/dataset.json"
-$recipe = "D:/OSR-Runs/convnextv2/approved-fg-recipe.json"
-$runRoot = "D:/OSR-Runs/convnextv2/paired-fg-run"
+$data = "C:/OSR-Training/study/dataset.json"
+$recipe = "C:/OSR-Training/study/approval_package/recipes/convnextv2.resolved.json"
+$runRoot = "C:/OSR-Training/runs/convnextv2"
 $entry = "scripts/convnextv2.py"
 $common = @("--data", $data, "--config", $recipe, "--run-dir", $runRoot, "--device", "cuda:0")
 $original = $common + @("--profile", "CONVNEXTV2-E1")

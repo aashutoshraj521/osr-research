@@ -48,11 +48,11 @@ The read-only smoke run averaged 12.09 ms per original decode plus foreground/ma
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
 $env:PYTHONPATH = 'src;tests'
-$a = 'D:/OSR-Datasets-v1.2-analysis'
+$a = 'historical baseline-analysis'
 & $py -B scripts/analyze_resnet50_buckets.py explore --sources "$a/train_eligible_sources.parquet" --boxes "$a/train_eligible_boxes.parquet" --output "$a/resnet50_dynamic_v2_bucket_analysis.json"
-& $py -B scripts/verify_resnet50_dynamic.py --smoke D:/OSR-Datasets-v1.2/smoke-v1.2 --analysis "$a/resnet50_dynamic_v2_bucket_analysis.json" --prior-resampling "$a/smoke_v1_2_resampling_audit.json" --devkit D:/OSR-Datasets/devkit/data/meta.mat --device cuda:0 --output "$a/resnet50_dynamic_v2_verification.json"
+& $py -B scripts/verify_resnet50_dynamic.py --smoke historical baseline/smoke-v1.2 --analysis "$a/resnet50_dynamic_v2_bucket_analysis.json" --prior-resampling "$a/smoke_v1_2_resampling_audit.json" --devkit acquisition/devkit/data/meta.mat --device cuda:0 --output "$a/resnet50_dynamic_v2_verification.json"
 & $py -B -m unittest test_resnet50_dynamic test_resnet50 test_experiments_e1_e5 test_geometry_and_bucketing test_production_approval -v
-& $py -B scripts/regression.py --config D:/osr_v12.yaml --read-only
+& $py -B scripts/regression.py --config osr_v12.yaml --read-only
 ```
 
 The focused suite passed 41 tests in 32.192 s, exit 0. The baseline reproduced the existing ResNet-50 semantic export error. After the shared export provenance fix, the legacy evaluation and feature artifacts passed semantic comparison, and the new E5 profile exported a deterministic foreground reference with 2,048 features without opening a class atlas. Legacy and dynamic software fixtures verified exact checkpoint resume. Historical preprocessing regression passed seven instances and one diagnostic replay. Inputs preflight also passed with 544,546 training and 50,000 validation XMLs.

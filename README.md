@@ -32,27 +32,25 @@ $py = '.\.venv\Scripts\python.exe'
 & $py -B scripts/run_study.py --validate
 $env:PYTHONPATH = "src;tests"
 & $py -B -m unittest discover -s tests -v
-& $py -B src/build.py --config configs/production.yaml --estimate-storage
-& $py -B src/build.py --config configs/production.yaml --smoke
-& $py -B scripts/regression.py --config configs/production.yaml
 ~~~
 
-The extraction template expects the pinned HQ-SAM 2 checkout under `.cache/sam-hq`, the checkpoint under `checkpoints`, and the five smoke JPEGs, XMLs and label CSV under `data`. Use the verified NVMe acquisition copy. The historical smoke output is at `D:/OSR-Datasets-v1.3-c0/smoke-v1.3-c0`. Class indices are diagnostic only. Method-aware C0 regression verifies SAM determinism against `D:/OSR-Datasets-v1.3/smoke-v1.3`, `raw_mask == filtered_mask`, `D_adapt` expansion, `packbits_v1` masks, tight-rect RGB fidelity, and zero DINOv2. For temporary diagnostic regeneration substitute a real instance ID below.
+## Verified study and new builds
+
+Use only C: and the external workspace at C:/OSR-Training/. The study reads study/dataset.json, the verified v1.3-c0 dataset and the acquisition copies. Use runs/ for checkpoints and logs. The signed study YAML and recorded source paths are provenance. The [experiment plan](docs/EXPERIMENT_PLAN.md) governs the 30-run queue. Launch requires separate researcher authorization.
+
+The approved v1.3 production run completed on 27 December 2026. See the [dataset card](docs/DATASET_CARD.md) and [production results](docs/PROJECT_STATUS.md#c0--d_adapt-production-complete-and-verified-2026-12-27).
+
+For a separately authorized construction, copy configs/production.yaml to a new local YAML outside Git. Set its null destination to a fresh absolute directory under C:/OSR-Training/builds/. Use the pinned HQ-SAM 2 source under .cache/sam-hq, the checkpoint under checkpoints and the five smoke JPEGs, XMLs and label CSV under data. Set $buildConfig to the local YAML and $buildRoot to its destination. Run the checks in order from the checkout root.
 
 ~~~powershell
-& $py -B src/build.py --config configs/production.yaml --smoke --diagnose-instance ID --diagnose-out D:/OSR-Diagnostics
+& $py -B src/build.py --config $buildConfig --estimate-storage
+& $py -B src/build.py --config $buildConfig --smoke
+& $py -B scripts/regression.py --config $buildConfig
+& $py -B scripts/verify_constructed_datasets.py --config $buildConfig --smoke --full-pixel-check
+& $py -B scripts/build_supervisor.py verify --config $buildConfig --root $buildRoot --no-scheduler --json
 ~~~
 
-The approved v1.3 production run completed on 27 December 2026. The [build supervisor](docs/BUILD_SUPERVISOR.md) confirmed the construction checksums, independent full-pixel verification and descriptive geometry. The [dataset card](docs/DATASET_CARD.md) describes the saved data. See the [production results](docs/PROJECT_STATUS.md#c0--d_adapt-production-complete-and-verified-2026-12-27) for counts, dispositions, resources and geometry. The commands below use the current extraction template. For a new build, first select a fresh destination in a local configuration copy. The signed study YAML is reserved for provenance.
-
-~~~powershell
-& $py -B scripts/verify_constructed_datasets.py --config configs/production.yaml --smoke --full-pixel-check
-& $py -B scripts/benchmark_v13.py --config configs/production.yaml --output D:/OSR-Datasets-v1.3-c0-analysis/resource_recalc_v13_c0.json
-& $py -B scripts/qc_sample_v13.py --config configs/production.yaml --output-dir D:/OSR-Datasets-v1.3-c0-analysis/qc_sample
-& $py -B scripts/build_supervisor.py verify --config configs/production.yaml --no-scheduler --json
-~~~
-
-Use one writer. Repeat the same build command to resume. SQLite tracks sources and instances. The pipeline validates PNGs and packed masks, rehydrates compacted records from Parquet and rebuilds reports. Use a fresh destination for changed inputs, configuration, pipeline code or environment. Inspect warnings, audit results, duplicate candidates and active split lists before use.
+Use a single writer and the same configuration to resume an incomplete build. The [build supervisor](docs/BUILD_SUPERVISOR.md) requires matching smoke evidence. The [acquisition runbook](docs/DOWNLOADS.md) describes the verified inputs.
 
 ## Post-training OSR scoring
 

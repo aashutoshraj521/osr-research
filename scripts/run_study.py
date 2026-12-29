@@ -47,6 +47,7 @@ from hiera_mae.config import load_profiles as load_hiera_mae_profiles, validate_
 from resnet50.config import ADAPTIVE_DEFAULT, DYNAMIC_PROFILES, load_config as load_resnet50_config
 from resnet50.trainer import checkpoint_format_for
 from siglip2.config import load_config as load_siglip2_config
+from workspace import live_path
 from standard_vit.config import read_json
 from standard_vit.repro import digest, exclusive_writer, json_digest, repeat_policy, write_json
 from vit_supcon.config import load_profiles as load_vit_supcon_profiles, validate_recipe as validate_vit_supcon_recipe
@@ -58,9 +59,9 @@ def _resolve_approval_entry(approval_map: dict[str, Any], approval_map_path: Pat
     for key in keys:
         entry = approval_map.get(key)
         if isinstance(entry, dict) and entry.get("path") and entry.get("sha256"):
-            appr_file = Path(entry["path"])
+            appr_file = live_path(entry["path"]) if Path(entry["path"]).is_absolute() else Path(entry["path"])
             if not appr_file.is_absolute() and approval_map_path is not None:
-                appr_file = (approval_map_path.parent / appr_file).resolve()
+                appr_file = live_path(approval_map_path.parent / appr_file)
             return {"path": str(appr_file), "sha256": str(entry["sha256"])}, key
     return None, None
 
@@ -853,7 +854,7 @@ def build_resnet50_execution_plan(
         if isinstance(appr_entry, dict) and "path" in appr_entry and "sha256" in appr_entry:
             appr_file = Path(appr_entry["path"])
             if not appr_file.is_absolute() and approval_map_path is not None:
-                appr_file = (approval_map_path.parent / appr_file).resolve()
+                appr_file = live_path(approval_map_path.parent / appr_file)
             receipt_placeholder = str(data_path.parent / "dataset-receipt.json") if data_path else "<DATASET_RECEIPT_JSON>"
             cmd.extend(["--receipt", receipt_placeholder, "--approval", str(appr_file), "--approval-sha256", str(appr_entry["sha256"])])
         else:
@@ -1020,7 +1021,7 @@ def _load_arch_path_map(map_path: Path | None) -> dict[str, Path]:
         p = Path(val)
         if not p.is_absolute():
             p = (map_path.parent / p).resolve()
-        resolved[arch] = p
+        resolved[arch] = live_path(p)
     return resolved
 
 
@@ -1136,6 +1137,9 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
 
     blockers: list[str] = []
     verified: dict[str, Any] = {"experiments": {}}
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
     if not args.run_dir:
         blockers.append("Missing --run-dir")
     if not (args.data and args.data.is_file()):
@@ -1156,7 +1160,7 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
     if args.data and args.data.is_file():
         spec = read_json(args.data)
         split_path = (
-            (args.data.parent / spec["class_split"]).resolve()
+            live_path(args.data.parent / spec["class_split"])
             if isinstance(spec, dict) and isinstance(spec.get("class_split"), str)
             else None
         )
@@ -1351,7 +1355,7 @@ def preflight_selection(args, entries: list[dict[str, Any]], *, allow_dirty_repo
             if resolved is None:
                 blockers.append(f"{exp_id}:{sid}: missing approval entry in --approval-map")
                 continue
-            appr_file = Path(resolved["path"])
+            appr_file = live_path(resolved["path"])
             if cfg is not None and early_only(stage_options(cfg, f"{arch}:{sid}")):
                 approval = approval_map[key]
                 if (approval.get("recipe_sha256") != json_digest(cfg)

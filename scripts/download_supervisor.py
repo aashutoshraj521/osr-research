@@ -42,13 +42,13 @@ except ImportError:
     from scripts import download_imagenet, download_torrent
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_ROOT = Path("D:/OSR-Datasets/downloads")
+DEFAULT_ROOT = Path("C:/OSR-Training/acquisition/downloads")
 DEFAULT_FILENAME = "ILSVRC2012_img_train.tar"
 DEFAULT_INFO_HASH = "a306397ccf9c2ead27155983c254227c0fd938e2"
 DEFAULT_PLAN = REPO_ROOT / "configs" / "images.plan.json"
 DEFAULT_TORRENT = DEFAULT_ROOT / "torrents" / f"{DEFAULT_FILENAME}-{DEFAULT_INFO_HASH}.torrent"
 DEFAULT_TASK_NAME = "OSR-ImageNet-Download-Supervisor"
-DEFAULT_AUDIT_OUTPUT = Path("D:/OSR-Datasets/inventory/dataset-audit")
+DEFAULT_AUDIT_OUTPUT = Path("C:/OSR-Training/acquisition/inventory/dataset-audit")
 DEFAULT_VALIDATION_XML = Path("C:/OSR-Training/acquisition/external/ILSVRC2012_bbox_val_v3.tgz")
 DEFAULT_EXTERNAL_CONFIG = REPO_ROOT / ".cache" / "acquisition.yaml"
 DEFAULT_PYTHON_312 = REPO_ROOT / ".venv" / "Scripts" / "python.exe"
@@ -154,7 +154,7 @@ def utc_now_iso() -> str:
 
 def resolve_python_exe(explicit: Path | None = None) -> Path:
     if explicit is not None:
-        return explicit.resolve()
+        return download_imagenet.live_path(explicit)
     exe = Path(sys.executable)
     if exe.name.lower() == "pythonw.exe":
         sibling = exe.with_name("python.exe")
@@ -167,7 +167,7 @@ def resolve_python_exe(explicit: Path | None = None) -> Path:
 
 def resolve_inventory_python_exe(explicit: Path | None = None, fallback: Path | None = None) -> Path:
     if explicit is not None:
-        return explicit.resolve()
+        return download_imagenet.live_path(explicit)
     if DEFAULT_INVENTORY_PYTHON.is_file():
         return DEFAULT_INVENTORY_PYTHON.resolve()
     if fallback is not None and fallback.is_file():
@@ -446,15 +446,16 @@ def cmd_matches_script_and_root(cmd: str, script_name: str, root: Path) -> bool:
             break
         j += 1
 
-    target_root_resolved = os.path.normcase(str(root.resolve()))
-    is_default = root.resolve() == DEFAULT_ROOT.resolve()
+    root = download_imagenet.live_path(root)
+    target_root_resolved = os.path.normcase(str(root))
+    is_default = root == DEFAULT_ROOT.resolve()
     if root_arg is not None:
         try:
-            if os.path.normcase(str(Path(root_arg).resolve())) == target_root_resolved:
+            if os.path.normcase(str(download_imagenet.live_path(root_arg))) == target_root_resolved:
                 return True
-        except OSError:
-            pass
-        return os.path.normcase(os.path.abspath(root_arg)) == target_root_resolved
+        except (OSError, ValueError):
+            return False
+        return False
 
     fwd, bwd = _norm_path_for_cmd_match(root)
     cmd_lower = cmd.lower()
@@ -960,21 +961,24 @@ def build_canonical_external_config(
     filename: str,
     validation_xml: Path,
     inventory_python: Path,
-    destination: Path | None = None,
 ) -> Path:
     """Create/update external production YAML (e.g., .cache/acquisition.yaml) without altering historical configs."""
-    dest_dir = (destination or root.parent).resolve()
+    root = download_imagenet.live_path(root)
+    dest_dir = root.parent
     verified_json = dest_dir / "inventory" / "verified.json"
     updates = {
-        "destination": dest_dir.as_posix(),
-        "download_root": root.resolve().as_posix(),
-        "train_archive": (root.resolve() / "completed" / filename).as_posix(),
-        "validation_archive": (root.resolve() / "completed" / "ILSVRC2012_img_val.tar").as_posix(),
-        "train_xml": (root.resolve() / "completed" / "ILSVRC2012_bbox_train_v2.tar.gz").as_posix(),
-        "validation_xml": validation_xml.resolve().as_posix(),
-        "validation_xml_archive": validation_xml.resolve().as_posix(),
+        "destination": None,
+        "inventory_dir": (dest_dir / "inventory").as_posix(),
+        "download_root": root.as_posix(),
+        "train_archive": (root / "completed" / filename).as_posix(),
+        "train_images": (root / "completed" / filename).as_posix(),
+        "validation_images": (root / "completed" / "ILSVRC2012_img_val.tar").as_posix(),
+        "validation_archive": (root / "completed" / "ILSVRC2012_img_val.tar").as_posix(),
+        "train_xml": (root / "completed" / "ILSVRC2012_bbox_train_v2.tar.gz").as_posix(),
+        "validation_xml": download_imagenet.live_path(validation_xml).as_posix(),
+        "validation_xml_archive": download_imagenet.live_path(validation_xml).as_posix(),
         "devkit": (dest_dir / "devkit" / "data").as_posix(),
-        "devkit_archive": (root.resolve() / "completed" / "ILSVRC2012_devkit_t12.tar.gz").as_posix(),
+        "devkit_archive": (root / "completed" / "ILSVRC2012_devkit_t12.tar.gz").as_posix(),
         "train_expected_xml": 544546,
         "validation_expected_xml": 50000,
         "verified_inventory": verified_json.as_posix(),
@@ -1237,16 +1241,16 @@ class DownloadSupervisor:
         sleep_fn=None,
         now_mono_fn=None,
     ):
-        self.root = root.resolve()
-        self.plan_path = plan.resolve()
-        self.torrent_path = torrent.resolve()
+        self.root = download_imagenet.live_path(root)
+        self.plan_path = download_imagenet.live_path(plan)
+        self.torrent_path = download_imagenet.live_path(torrent)
         self.expected_info_hash = download_torrent.normalize_expected_info_hash(expected_info_hash) or ""
-        self.python_exe = python_exe.resolve()
-        self.inventory_python_exe = inventory_python_exe.resolve()
-        self.audit_output = audit_output.resolve()
+        self.python_exe = download_imagenet.live_path(python_exe)
+        self.inventory_python_exe = download_imagenet.live_path(inventory_python_exe)
+        self.audit_output = download_imagenet.live_path(audit_output)
         self.audit_workers = int(audit_workers)
-        self.validation_xml = validation_xml.resolve()
-        self.external_config = external_config.resolve()
+        self.validation_xml = download_imagenet.live_path(validation_xml)
+        self.external_config = download_imagenet.live_path(external_config)
         self.task_name = task_name
         self.poll_seconds = max(0.05, float(poll_seconds))
         self.stall_seconds = max(0.5, float(stall_seconds))
@@ -2285,7 +2289,6 @@ class DownloadSupervisor:
                     filename=filename,
                     validation_xml=self.validation_xml,
                     inventory_python=self.inventory_python_exe,
-                    destination=self.root.parent,
                 )
             except Exception as exc:
                 post["inventory_status"] = "failed"
@@ -2950,7 +2953,7 @@ def collect_live_status(
     task_name: str,
     use_scheduler: bool = True,
 ) -> dict:
-    root = root.resolve()
+    root = download_imagenet.live_path(root)
     state_path = root / SUPERVISOR_STATE_NAME
     manifest_path = root / "download_manifest.json"
     stop_marker_path = root / SUPERVISOR_STOP_NAME
@@ -3130,7 +3133,7 @@ def collect_live_status(
         },
         "paths": {
             "root": str(root),
-            "plan": str(plan.resolve()),
+            "plan": str(download_imagenet.live_path(plan)),
             "torrent": str(torrent_path.resolve()),
             "expected_info_hash": expected_info_hash,
             "supervisor_state": str(state_path),
@@ -3200,7 +3203,7 @@ def format_status_human(st: dict) -> str:
 
 
 def _cmd_stop(args) -> int:
-    root = args.root.resolve()
+    root = download_imagenet.live_path(args.root)
     root.mkdir(parents=True, exist_ok=True)
     stop_marker = root / SUPERVISOR_STOP_NAME
     dl_stop = root / DOWNLOADER_STOP_NAME
@@ -3258,7 +3261,7 @@ def _cmd_stop(args) -> int:
 
 
 def _cmd_resume(args) -> int:
-    root = args.root.resolve()
+    root = download_imagenet.live_path(args.root)
     stop_marker = root / SUPERVISOR_STOP_NAME
     dl_stop = root / DOWNLOADER_STOP_NAME
     stop_marker.unlink(missing_ok=True)
@@ -3356,7 +3359,7 @@ def _cmd_resume(args) -> int:
 
 
 def _cmd_start(args) -> int:
-    root = args.root.resolve()
+    root = download_imagenet.live_path(args.root)
     stop_marker = root / SUPERVISOR_STOP_NAME
     dl_stop = root / DOWNLOADER_STOP_NAME
     if stop_marker.exists() or dl_stop.exists():
@@ -3423,7 +3426,7 @@ def _cmd_start(args) -> int:
 
 
 def _cmd_verify(args) -> int:
-    root = args.root.resolve()
+    root = download_imagenet.live_path(args.root)
     python_exe = resolve_python_exe(args.python)
     inv_python = resolve_inventory_python_exe(args.inventory_python, fallback=python_exe)
     sup = DownloadSupervisor(
@@ -3522,7 +3525,7 @@ def _cmd_verify(args) -> int:
 
 
 def _cmd_logs(args) -> int:
-    root = args.root.resolve()
+    root = download_imagenet.live_path(args.root)
     logs_dir = root / "logs"
     sup_log = logs_dir / SUPERVISOR_LOG_NAME
     tail = max(1, int(args.tail))
@@ -3589,6 +3592,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    for key in ("root", "plan", "torrent", "python", "inventory_python", "audit_output", "validation_xml", "external_config"):
+        if getattr(args, key) is not None:
+            download_imagenet.live_path(getattr(args, key))
     if args.action == "status":
         st = collect_live_status(
             root=args.root,

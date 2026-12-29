@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -514,8 +515,13 @@ class BuildSupervisorUnitTests(unittest.TestCase):
 
     def test_c0_defaults_and_provenance_signature_parity_with_build(self):
         self.assertEqual(build_supervisor.DEFAULT_CONFIG, build_supervisor.REPO_ROOT / "configs" / "production.yaml")
-        self.assertEqual(build_supervisor.DEFAULT_ROOT, Path("D:/OSR-Datasets-v1.3-c0"))
-        self.assertEqual(build_supervisor.DEFAULT_ANALYSIS_OUTPUT, Path("D:/OSR-Datasets-v1.3-c0-analysis"))
+        self.assertIsNone(build_supervisor.DEFAULT_ROOT)
+        from workspace import DATASET_ROOT, build_destination
+        with self.assertRaisesRegex(ValueError, "new build directory"):
+            build_destination({"destination": str(DATASET_ROOT)})
+        with self.assertRaisesRegex(ValueError, "explicit fresh"):
+            build_supervisor._resolve_root_from_config(build_supervisor.DEFAULT_CONFIG)
+        self.assertEqual(build_supervisor.DEFAULT_ANALYSIS_OUTPUT, Path("C:/OSR-Training/analysis/builds"))
         self.assertEqual(build_supervisor.DEFAULT_TASK_NAME, "OSR-ImageNet-Build-v13-C0-Supervisor")
         self.assertEqual(
             set(build_supervisor.EXPECTED_SAM_HASHES),
@@ -548,10 +554,13 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         td = tempfile.TemporaryDirectory()
         self.addCleanup(td.cleanup)
         self.base = Path(td.name).resolve()
-        self.root = self.base / "OSR-Datasets-v1.3-c0"
+        workspace = mock.patch("workspace.WORKSPACE", self.base)
+        workspace.start()
+        self.addCleanup(workspace.stop)
+        self.root = self.base / "builds" / "fixture"
         self.root.mkdir(parents=True, exist_ok=True)
-        self.analysis_dir = self.base / "OSR-Datasets-v1.3-c0-analysis"
-        self.v12_analysis_dir = self.base / "OSR-Datasets-v1.2-analysis"
+        self.analysis_dir = self.base / "analysis"
+        self.v12_analysis_dir = self.base / "legacy-analysis"
         self.audit_summary = self.base / "dataset-audit" / "summary.json"
         _write_canonical_audit_summary(self.audit_summary)
 
@@ -1217,6 +1226,13 @@ class BuildSupervisorIntegrationTests(unittest.TestCase):
         st_ver = json.loads((self.root / "supervisor_state.json").read_text(encoding="utf-8"))
         self.assertEqual(st_ver["status"], build_supervisor.STATE_BLOCKED)
         self.assertEqual(st_ver["blocker_kind"], "post_build_verify_failed")
+
+    def test_completed_destination_cannot_be_rebuilt(self):
+        from workspace import build_destination
+        (self.root / "construction_complete.json").write_text("{}", encoding="utf-8")
+        with self.assertRaisesRegex(FileExistsError, "Completed dataset protected"):
+            build_destination(self.cfg, writing=True)
+        self.assertEqual(build_destination(self.cfg), self.root)
 
     def test_verify_cli_checks_and_never_autoclears_locks(self):
         import readiness

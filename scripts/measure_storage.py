@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from workspace import DATASET_ROOT, live_path, check_config_paths
 from build import (
     build_methodology,
     git,
@@ -42,7 +43,8 @@ def measure(
     output_path: Path | None = None,
     smoke_dir: Path | None = None,
 ):
-    cfg = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    cfg = yaml.safe_load(live_path(config_path).read_text(encoding="utf-8"))
+    check_config_paths(cfg)
     schema_version, preprocessing_version, filtering_strategy, expansion_strategy = resolve_methodology(cfg)
     methodology = build_methodology(schema_version, preprocessing_version, filtering_strategy, expansion_strategy)
     methodology_sha = methodology_digest(methodology)
@@ -66,17 +68,17 @@ def measure(
         raise ValueError(f"Refusing to overwrite historical {output_path.resolve()}")
 
     parquet_compression = str(cfg.get("parquet_compression", "zstd"))
-    base = Path(cfg["destination"])
+    base = live_path(cfg.get("destination") or DATASET_ROOT)
     default_smoke_name = (
         "smoke-v1.3-c0"
         if (schema_version == "1.3.0" and filtering_strategy == "C0")
         else ("smoke-v1.3" if schema_version == "1.3.0" else "smoke-v1.2")
     )
-    smoke_root = smoke_dir.resolve() if smoke_dir is not None else (base / str(cfg.get("smoke_dir", default_smoke_name)))
+    smoke_root = live_path(smoke_dir) if smoke_dir is not None else (base / str(cfg.get("smoke_dir", default_smoke_name)))
 
     proof = json.loads((smoke_root / "passed.json").read_text(encoding="utf-8"))
     for k, digest in proof["source"].items():
-        if sha(k) != digest:
+        if sha(live_path(k)) != digest:
             raise ValueError("Run smoke on current code first")
     if not (smoke_root / "regression.json").exists():
         raise ValueError("Regression required")
@@ -307,4 +309,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--smoke-dir", type=Path, default=None)
     args = parser.parse_args()
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
     measure(config_path=args.config, output_path=args.output, smoke_dir=args.smoke_dir)

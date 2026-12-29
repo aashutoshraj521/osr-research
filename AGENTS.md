@@ -9,6 +9,7 @@
 ## Repository Identity
 
 - **Single repository**: https://github.com/aashutoshraj521/osr-research (`osr-research`). Conduct all research, experiments, implementation, testing, training and documentation here on `main` using the project `.venv`.
+- All local execution, datasets, checkpoints, logs, caches, temporary files, training and evaluation outputs must use C:. The canonical external workspace is C:/OSR-Training/. Use the verified study and acquisition copies there. Keep historical paths in signed evidence inert. For a new dataset, explicitly designate a fresh directory under C:/OSR-Training/builds/ in a local YAML copy. Protect the completed dataset. Never revive legacy scheduled actions or depend on another repository or volume.
 - The approved production foreground extraction policy is **`C0 + D_adapt`** (preprocessing specification v1.3, zero DINOv2 during extraction), superseding historical `C2 + D_adapt` (v1.2) and experimental `C2 + D0`.
 
 ## Mandatory 11-Step Startup Procedure
@@ -24,7 +25,7 @@ Execute these steps in order at the start of every task and session before editi
 6. **Read scientific & experimental boundaries**: Read [`docs/IMPLEMENTATION_RECORD.md`](docs/IMPLEMENTATION_RECORD.md) (frozen v1.3 `C0 + D_adapt` methodology), [`docs/EXPERIMENT_PLAN.md`](docs/EXPERIMENT_PLAN.md) (approved 5-condition scope and pending-review boundaries), and relevant research questions and decisions in [`docs/RESEARCH_DECISIONS.md`](docs/RESEARCH_DECISIONS.md).
 7. **Read current state, bugs & acquisition context**: Read [`docs/BUG_TRACKER.md`](docs/BUG_TRACKER.md), [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md), [`docs/RECOVERY_AUDIT.md`](docs/RECOVERY_AUDIT.md), and [`docs/DOWNLOADS.md`](docs/DOWNLOADS.md).
 8. **Inspect task-relevant code & configs**: Read relevant `configs/`, `src/`, `scripts/`, and `tests/` files for the requested scope.
-9. **Inspect runtime & external disk state**: Check active Python processes (`Win32_Process`), `D:/OSR-Datasets/downloads/writer.lock`, `Get-PSDrive D`, and manifest/partial state without mutating healthy ongoing processes or data.
+9. **Inspect runtime & external disk state**: Check active Python processes (`Win32_Process`), `C:/OSR-Training/acquisition/downloads/writer.lock`, `Get-PSDrive C`, scheduled actions, runtime environment paths, and manifest/partial state without mutating healthy ongoing processes or data.
 10. **Confirm prompt authorization**: Verify exact task scope solely from the researcher's prompt (plus recorded standing approvals); report any conflict before changing methodology or scope.
 11. **Continuous adherence without session memory**: Maintain continuous adherence throughout the task **without relying on previous AI conversation history, account identity, or session memory** — treat repository files, Git history, and verified disk state as the sole ground truth.
 

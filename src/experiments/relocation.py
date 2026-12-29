@@ -20,6 +20,7 @@ from typing import Any
 
 import yaml
 
+from workspace import live_path, provenance_path
 from completion import (
     BBOX,
     CONSTRUCTION_RECEIPT,
@@ -58,7 +59,7 @@ def _reject_symlink_chain(path: Path, stop_at: Path | None = None) -> None:
 
 
 def _norm_root(path: Path | str) -> Path:
-    return Path(path).resolve()
+    return live_path(path)
 
 
 def _check_snapshot_dict(value: Any, label: str) -> dict[str, Any]:
@@ -92,7 +93,7 @@ def publish_relocation_receipt(
     orig = _norm_root(original_root)
     dest = _norm_root(destination_root)
     cfg_path = _norm_root(production_config_path)
-    out = Path(output_path)
+    out = live_path(output_path)
     if orig == dest:
         raise ValueError("Relocation destination_root must differ from original_root")
     if out.exists():
@@ -104,7 +105,7 @@ def publish_relocation_receipt(
     production = yaml.safe_load(cfg_path.read_text(encoding="utf-8-sig"))
     if not isinstance(production, dict):
         raise ValueError("Effective production config must be a YAML mapping")
-    if _norm_root(production["destination"]) != orig:
+    if provenance_path(production["destination"]) != orig:
         raise ValueError("original_root disagrees with effective production config destination")
 
     cfg_sha = digest_file(cfg_path)
@@ -118,7 +119,7 @@ def publish_relocation_receipt(
 
     orig_repro = json.loads(orig_repro_path.read_text(encoding="utf-8"))
     signature = provenance_signature(orig_repro)
-    if orig_repro.get("config_sha256") != cfg_sha or _norm_root(orig_repro["root"]) != orig:
+    if orig_repro.get("config_sha256") != cfg_sha or provenance_path(orig_repro["root"]) != orig:
         raise ValueError("Original reproducibility manifest disagrees with production config or root")
 
     orig_receipt, _ = read_construction(orig, signature, deep=deep)
@@ -158,7 +159,7 @@ def publish_relocation_receipt(
         "original_snapshot": orig_snap,
         "destination_snapshot": dest_snap,
         "deep_verified": bool(deep),
-        "migration_log_path": str(Path(migration_log_path).resolve()) if migration_log_path else None,
+        "migration_log_path": str(live_path(migration_log_path)) if migration_log_path else None,
         "verified_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     atomic_json(out, payload)
@@ -178,7 +179,9 @@ def validate_relocation_evidence(
     deep: bool = False,
 ) -> dict[str, Any]:
     """Fail-closed validation of relocation evidence binding alternate roots to original provenance."""
-    rel_path = Path(relocation_path)
+    rel_path = live_path(relocation_path)
+    production_config_path = live_path(production_config_path)
+    integrity_report_path = live_path(integrity_report_path)
     if not rel_path.is_file():
         raise FileNotFoundError(f"Relocation evidence file missing: {rel_path}")
     expected_sha = _require_sha256(trusted_sha256, "relocation_evidence_sha256")
@@ -214,15 +217,19 @@ def validate_relocation_evidence(
     if rec["schema"] != RELOCATION_SCHEMA or rec["kind"] != RELOCATION_KIND:
         raise ValueError(f"Unsupported relocation evidence schema/kind: {rec['schema']!r} / {rec['kind']!r}")
 
-    orig_root = _norm_root(production["destination"])
+    orig_root = provenance_path(production["destination"])
     dest_root = _norm_root(rec["destination_root"])
     bbox = _norm_root(bbox_root)
     fg = _norm_root(foreground_root)
     cfg_sha = digest_file(production_config_path)
     signature = provenance_signature(repro_manifest)
 
-    if _norm_root(rec["original_root"]) != orig_root:
+    if provenance_path(rec["original_root"]) != orig_root:
         raise ValueError("Relocation evidence original_root disagrees with production config destination")
+    if rec.get("original_construction_receipt_path") and (
+        provenance_path(rec["original_construction_receipt_path"]) != orig_root / CONSTRUCTION_RECEIPT
+    ):
+        raise ValueError("Original receipt provenance path disagrees with original root")
     if orig_root == dest_root:
         raise ValueError("Relocation evidence destination_root must differ from original_root")
     _reject_symlink_chain(dest_root)
@@ -238,7 +245,7 @@ def validate_relocation_evidence(
         raise ValueError("Relocation evidence production config SHA-256 mismatch")
     if repro_manifest.get("config_sha256") != cfg_sha:
         raise ValueError("Reproducibility manifest config SHA-256 disagrees with production config")
-    if _norm_root(repro_manifest["root"]) != orig_root:
+    if provenance_path(repro_manifest["root"]) != orig_root:
         raise ValueError(
             "Reproducibility manifest root was altered; relocated data must retain original production root"
         )
@@ -280,11 +287,6 @@ def validate_relocation_evidence(
 
     if any(not (dest_root / rel).is_file() for rel in REQUIRED_FILES):
         raise ValueError("Relocated dataset root is missing required completion artifacts")
-
-    # When original root is still mounted/readable, cross-check its construction receipt too.
-    orig_rcpt_path = orig_root / CONSTRUCTION_RECEIPT
-    if orig_rcpt_path.is_file() and digest_file(orig_rcpt_path) != orig_rcpt_sha:
-        raise ValueError("Original construction_complete.json digest disagrees with relocation evidence")
 
     return {
         "verified": True,

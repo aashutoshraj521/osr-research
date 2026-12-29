@@ -24,11 +24,11 @@ $python = '.\.venv\Scripts\python.exe'
 # After dataset verification, cohort receipt, and researcher approval JSONs are finalized:
 & $python -B scripts/analyze_resnet50_buckets.py freeze --data $study --receipt $receipt `
     --approval $freezeApproval --approval-sha256 $freezeSha `
-    --measurements 'D:/OSR-Datasets/studies/resnet50/bucket-measurements-adaptive.json' `
-    --output 'D:/OSR-Datasets/studies/resnet50/bucket-bank-adaptive.json'
+    --measurements 'C:/OSR-Training/analysis/resnet50/bucket-measurements-adaptive.json' `
+    --output 'C:/OSR-Training/analysis/resnet50/bucket-bank-adaptive.json'
 & $python -B scripts/analyze_resnet50_buckets.py atlases --data $study --receipt $receipt `
-    --bank 'D:/OSR-Datasets/studies/resnet50/bucket-bank-adaptive.json' --bank-sha256 $bankSha `
-    --output 'D:/OSR-Datasets/studies/resnet50/noise-atlas-adaptive'
+    --bank 'C:/OSR-Training/analysis/resnet50/bucket-bank-adaptive.json' --bank-sha256 $bankSha `
+    --output 'C:/OSR-Training/analysis/resnet50/noise-atlas-adaptive'
 & $python -B scripts/resnet50.py validate-config --config $adaptiveDynamicConfig
 # Production train / resume (only once stage approvals and resource budget pass):
 # & $python -B scripts/resnet50.py train --profile RESNET-E1 --repeat 1 --config $adaptiveDynamicConfig `

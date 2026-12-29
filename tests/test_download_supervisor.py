@@ -528,7 +528,7 @@ class SupervisorUnitTests(unittest.TestCase):
             cmd_test_file = f'python.exe tests\\test_download_supervisor.py --root "{real_root}"'
             self.assertFalse(download_supervisor.cmd_matches_script_and_root(cmd_test_file, "download_supervisor.py", real_root))
 
-            cmd_other_root = 'python.exe scripts\\download_torrent.py start --root "D:\\Other\\downloads"'
+            cmd_other_root = 'python.exe scripts\\download_torrent.py start --root "C:\\Other\\downloads"'
             self.assertFalse(download_supervisor.cmd_matches_script_and_root(cmd_other_root, "download_torrent.py", real_root))
 
     def test_rejects_training_plan_with_peer_wire_enabled(self):
@@ -934,9 +934,9 @@ class SupervisorLoopbackIntegrationTests(unittest.TestCase):
                 filename=self.filename,
                 validation_xml=val_xml,
                 inventory_python=Path(sys.executable),
-                destination=self.base,
             )
             loaded = yaml.safe_load(ext_cfg.read_text(encoding="utf-8"))
+            self.assertIsNone(loaded["destination"])
             self.assertEqual(loaded["train_expected_xml"], 544546)
             self.assertEqual(loaded["validation_expected_xml"], 50000)
             self.assertEqual(loaded["verified_inventory"], (self.base.resolve() / "inventory" / "verified.json").as_posix())

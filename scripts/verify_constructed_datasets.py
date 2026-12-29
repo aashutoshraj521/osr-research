@@ -37,6 +37,7 @@ import sys
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+from workspace import DATASET_ROOT, live_path, check_config_paths
 
 from storage import (decode, inventory, load_instance_rgb_and_mask, load_schema,
                      official_class_mapping, parse, source_sha, tar_images)  # noqa: E402
@@ -51,7 +52,7 @@ EXPECTED_VAL_BOXES = 80_364
 EXPECTED_TOTAL_SOURCES = EXPECTED_TRAIN_SOURCES + EXPECTED_VAL_SOURCES  # 573,036
 EXPECTED_TOTAL_BOXES = EXPECTED_TRAIN_BOXES + EXPECTED_VAL_BOXES  # 672,578
 
-DEFAULT_ANALYSIS_DIR = Path("D:/OSR-Datasets-v1.2-analysis")
+DEFAULT_ANALYSIS_DIR = Path("C:/OSR-Training/analysis/v1.2")
 
 _NULL_SQUARE_FIELDS_V13 = (
     "canvas_size",
@@ -206,12 +207,13 @@ def verify_constructed_datasets(
     analysis_dir: Path | str | None = DEFAULT_ANALYSIS_DIR,
 ) -> dict[str, Any]:
     """Audit and reconcile constructed ImageNet-BBox and ImageNet-Instance-Foreground datasets."""
-    cfg_path = Path(config_path)
+    cfg_path = live_path(config_path)
     cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    check_config_paths(cfg)
     if dataset_root is not None:
-        root = Path(dataset_root).resolve()
+        root = live_path(dataset_root)
     else:
-        dest = Path(cfg["destination"]).resolve()
+        dest = live_path(cfg.get("destination") or DATASET_ROOT)
         pv = str(cfg.get("preprocessing_version", ""))
         strat = str(cfg.get("component_filtering_strategy", ""))
         if pv == "1.3" or strat == "C0":
@@ -1081,6 +1083,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--analysis-dir", type=Path, default=DEFAULT_ANALYSIS_DIR)
     parser.add_argument("--output-json", type=Path, default=None)
     args = parser.parse_args(argv)
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
 
     result = verify_constructed_datasets(
         config_path=args.config,

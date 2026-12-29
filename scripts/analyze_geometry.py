@@ -27,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
+from workspace import live_path
 
 from experiments.bucketing import (  # noqa: E402
     assign_buckets,
@@ -677,21 +678,14 @@ def _generate_figures(
 
 def run_analysis(args: argparse.Namespace) -> dict[str, Any]:
     t_start = time.perf_counter()
-    out_dir = Path(args.output_dir).resolve()
+    out_dir = live_path(args.output_dir)
 
     # Safety boundary: never write inside git repo or read-only input/dataset directories
     forbidden_parents = [
         REPO_ROOT.resolve(),
-        Path(args.audit_dir).resolve(),
+        live_path(args.audit_dir),
         Path("C:/OSR-Training/v1.3-c0").resolve(),
         Path("C:/OSR-Training/acquisition").resolve(),
-        Path("C:/OSR-Training/acquisition").resolve(),
-        Path("C:/OSR-Training/v1.3-c0").resolve(),
-        Path("D:/OSR-Datasets/smoke-v1.2").resolve(),
-        Path("D:/OSR-Datasets/inventory").resolve(),
-        Path("D:/OSR-Datasets-v1.2").resolve(),
-        Path("D:/OSR-Datasets-v1.3").resolve(),
-        Path("D:/OSR-Datasets-v1.3-c0").resolve(),
     ]
     for fp in forbidden_parents:
         if out_dir == fp or out_dir.is_relative_to(fp):
@@ -1211,6 +1205,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--skip-plots", action="store_true")
     args = parser.parse_args(argv)
+    for value in vars(args).values():
+        if isinstance(value, Path):
+            live_path(value)
     summary = run_analysis(args)
     print(
         json.dumps(

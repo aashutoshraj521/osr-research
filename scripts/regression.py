@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import torch  # noqa: F401 — import torch before numpy/pyarrow on Windows
+from workspace import build_destination, check_config_paths, live_path
 from build import build_methodology, methodology_digest, resolve_methodology
 from instance import diagnose_instance
 from storage import decode, load_final_sample, np, unpack_mask, write
@@ -86,12 +87,10 @@ def _normalize_val(val):
 def _resolve_default_baseline(base: Path, smoke_dir_name: str, *, prefer_v13_c2: bool = False) -> Path:
     candidates = []
     if prefer_v13_c2:
-        candidates.append(Path("D:/OSR-Datasets-v1.3/smoke-v1.3"))
+        candidates.append(base / "smoke-v1.3")
     candidates.extend([
-        Path("D:/OSR-Datasets-v1.2/smoke-v1.2"),
-        Path("D:/OSR-Datasets/smoke-v1.2"),
-        Path("D:/OSR-Datasets/smoke-v1.1"),
-        base / "smoke-v1.3",
+        Path("C:/OSR-Training/acquisition/smoke-v1.2"),
+        Path("C:/OSR-Training/acquisition/smoke-v1.1"),
         base / "smoke-v1.2",
         base / "smoke-v1.1",
     ])
@@ -102,7 +101,7 @@ def _resolve_default_baseline(base: Path, smoke_dir_name: str, *, prefer_v13_c2:
 
 
 def _find_v11_root(base: Path, baseline: Path) -> Path | None:
-    for cand in (baseline, Path("D:/OSR-Datasets/smoke-v1.1"), base / "smoke-v1.1"):
+    for cand in (baseline, Path("C:/OSR-Training/acquisition/smoke-v1.1"), base / "smoke-v1.1"):
         if (cand / "ImageNet-Instance-Foreground/annotations/final_image_manifest.parquet").is_file():
             return cand
     return None
@@ -125,7 +124,8 @@ def _baseline_value_for_field(row: dict, key: str, is_v11: bool):
 
 
 def _compare_v12(cfg, config: Path, *, baseline: Path | None, read_only: bool):
-    base = Path(cfg["destination"])
+    check_config_paths(cfg)
+    base = build_destination(cfg)
     legacy = baseline if baseline is not None else (base / "smoke-v1.1")
     current = base / str(cfg.get("smoke_dir", "smoke-v1.2"))
     old, new = [p / "ImageNet-Instance-Foreground" for p in (legacy, current)]
@@ -193,7 +193,8 @@ def _compare_v12(cfg, config: Path, *, baseline: Path | None, read_only: bool):
 
 
 def _compare_v13(cfg, config: Path, *, baseline: Path | None, read_only: bool):
-    base = Path(cfg["destination"])
+    check_config_paths(cfg)
+    base = build_destination(cfg)
     smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3"))
     current = base / smoke_dir_name
     base_dir = baseline if baseline is not None else _resolve_default_baseline(base, smoke_dir_name)
@@ -310,7 +311,7 @@ def _compare_v13(cfg, config: Path, *, baseline: Path | None, read_only: bool):
     baseline_png = _png_bytes(old, f if is_v11_baseline else a)
 
     v12_root = next(
-        (p for p in (base_dir, Path("D:/OSR-Datasets-v1.2/smoke-v1.2"), Path("D:/OSR-Datasets/smoke-v1.2"))
+        (p for p in (base_dir, Path("C:/OSR-Training/acquisition/smoke-v1.2"))
          if (p / "ImageNet-Instance-Foreground/annotations/metadata.parquet").is_file()
          and not (p / "ImageNet-Instance-Foreground/annotations/final_image_manifest.parquet").is_file()),
         None,
@@ -364,7 +365,8 @@ def _compare_v13(cfg, config: Path, *, baseline: Path | None, read_only: bool):
 
 
 def _compare_v13_c0(cfg, config: Path, *, baseline: Path | None, read_only: bool):
-    base = Path(cfg["destination"])
+    check_config_paths(cfg)
+    base = build_destination(cfg)
     smoke_dir_name = str(cfg.get("smoke_dir", "smoke-v1.3-c0"))
     current = base / smoke_dir_name
     new = current / "ImageNet-Instance-Foreground"
@@ -627,6 +629,9 @@ def _compare_v13_c0(cfg, config: Path, *, baseline: Path | None, read_only: bool
 
 
 def compare(config, *, baseline=None, read_only=False):
+    config = live_path(config)
+    if baseline is not None:
+        baseline = live_path(baseline)
     cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
     schema_version, preprocessing_version, filtering_strategy, _ = resolve_methodology(cfg)
     if schema_version == "1.3.0" and filtering_strategy == "C0" and preprocessing_version == "1.3":
