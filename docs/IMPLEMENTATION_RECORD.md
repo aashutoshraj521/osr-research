@@ -2,7 +2,7 @@ CONTROLLED RESEARCH RECORD
 
 # OSR Research Implementation Record
 
-Version 2.7  \|  29 December 2026  \|  Finalized 6-architecture, 1-pipeline-each, 30-run study (`VIT-E1..E5`, `HIERA-E1..E5`, `DINOV3-E1..E5`, `CONVNEXTV2-E1..E5`, `SIGLIP2-E1..E5`, `RESNET-E1..E5`), master seed `42`, initial repeat `1`, preprocessing specification v1.3 (`C0 + D_adapt`), native schema `1.3.0`, complete 10-step OSR evaluation lifecycle with unconditional common bucketing, verified recipe/approval preflight, verified NVMe relocation contract (`BUG-018` software gate), and main-only development policy
+Version 2.8  \|  29 December 2026  \|  Finalized 6-architecture, 1-pipeline-each, 30-run study (`VIT-E1..E5`, `HIERA-E1..E5`, `DINOV3-E1..E5`, `CONVNEXTV2-E1..E5`, `SIGLIP2-E1..E5`, `RESNET-E1..E5`), master seed `42`, initial repeat `1`, preprocessing specification v1.3 (`C0 + D_adapt`), native schema `1.3.0`, complete 10-step OSR evaluation lifecycle with unconditional common bucketing, verified recipe/approval preflight, verified NVMe relocation contract (`BUG-018` software gate), and main-only development policy
 
 Purpose: authoritative, cumulative implementation instructions for the clean OSR Research repository. Recreate the selected method directly; do not rerun model comparisons, threshold sweeps or ablation studies. This document describes adopted decisions only, not future work.
 
@@ -333,6 +333,7 @@ PREPROCESSING_VALIDATION_REVIEW.zip (uploaded 05 Dec 2026; ZIP CRC check passed)
 
 | Version / date | Decision change |
 | --- | --- |
+| 2.8 / 2026-12-29 | Recorded the researcher's nine accepted batch, accumulation and LR settings for Q8. Preprocessing remains v1.3, schema 1.3.0. |
 | 2.7 / 2026-12-29 | Adopted the Q8 early-stopping-only policy for 11 stages, the three loss thresholds, continuation schedules and duration-based queue ordering. Preprocessing remains v1.3, schema 1.3.0. |
 | 2.3 / 2026-12-23 | Recorded researcher-approved class partition methodology and source-role policy (RD-016). Preprocessing remains v1.3, schema 1.3.0. |
 | 2.2 / 2026-12-23 | Completed final pre-training integration corrections directly on `main` (new main-only development policy, no additional feature branches): (1) completed full 10-step automatic OSR evaluation lifecycle in `scripts/evaluate_study.py` (`schema: 2`, `osr_common_evaluation_v3`, `--execute-all`, verified `.provenance.json` + SHA-256 artifact reuse, fail-closed tamper rejection, gated oracle excluded) and generalized `src/osr/artifacts.py` + `src/standard_vit/features.py` (`reference_condition` override) for canonical `E1`–`E5` / `RESNET-E1..E5` dynamic exports; (2) enforced unconditional common `--bucket-bank` across all five conditions (`E1`–`E5`) during evaluation (`allow_rect` on `E1` inference in `src/{vit_supcon,hiera_mae}/study.py`) and fixed `vit`/`hiera` `--output` directory resolution; (3) strengthened `scripts/run_study.py` fail-closed preflight (clean repo, dataset/relocation gate, receipt, approved class partition, resolved recipe/config validity, resource report, bucket bank/noise atlas, `pair.json`, actual approval file existence + SHA-256 + full stage payload binding), parent/config checkpoint post-verification, and `final-model-registry.json` (`schema: 2`) recipe binding via `load_registered_recipe()` (preventing silent pilot fallback in evaluation); and (4) implemented verified NVMe relocation-evidence contract (`src/experiments/relocation.py`, `scripts/verify_relocation.py`, `src/standard_vit/study.py::load_cohort()`, `BUG-018` software gate) preserving immutable original production provenance. Dataset extraction (`C0 + D_adapt`, `v1.3`, schema `1.3.0`) and actual NVMe files remain untouched. |
@@ -491,10 +492,10 @@ On `2026-12-21` (finalized `2026-12-23`), the researcher established two-stage s
 - **Preservation boundaries**:
   - **ResNet-50**: Authorized `adaptive_progressive_cosine_v1` (`src/resnet50/schedule.py`, `configs/resnet50_adaptive.json`) is the sole active recipe and remains unmodified.
   - **DINOv3 SSL/Gram**: Exposes read-only `reference_lr_scaling_info()` (`sqrt_wrt_1024`, actual scaled LR `~1.77e-4` at `B=32`) and preserves EMA, teacher-temperature, weight-decay (`0.04 → 0.4`), layer-decay, patch-LR multiplier, KoLeo (`micro_batch_size >= 2`), and prototype-freeze schedules. Progressive batch transitions are **not** activated.
-  - **SigLIP 2**: Retains fixed-batch fine-tuning (`B=32, lr=1e-5, wd=0.01, warmup=1/10`) as the recommended initial policy.
+  - **SigLIP 2**: Fixed-batch fine-tuning uses `B=32, lr=5e-6, wd=0.01, warmup=1/10`.
   - **ViT-SupCon**: Preserves physical contrastive batch `8×4=32` (`64` views, `64×64` similarity matrix; accumulation **never** expands the similarity matrix), 768-D CLS primary OSR representation, and 128-D projection diagnostic-only separation.
   - **Hiera-MAE & ConvNeXt V2**: Preserve sparse Hiera MAE (`q_pool=3`, decoder `512/8/16`, `mask_ratio=0.60`, padding-aware FP32 MSE) and ConvNeXt V2 FG-FCMAE (`b=0`, foreground-weighted normalized reconstruction) objectives and mask policies unchanged.
-- **Pilot vs approved settings**: Machine-readable table [`configs/optimization_policies.json`](../configs/optimization_policies.json) and schema-valid pilot templates under `configs/recipes/*_pilot.json` record proposed pilot hyperparameters (with fail-closed null templates in `configs/*_recipe.template.json` and `configs/convnextv2.json` preserved). Pilot settings are **not** empirically verified or approved production budgets; final epochs, micro-batches, warmup counts, and training launch remain gated on dataset verification, GPU memory profiling, bounded pilot results ([`EXPERIMENT_PLAN.md §8`](EXPERIMENT_PLAN.md#8-faster-convergence-optimization-pilot-protocol-guarded--pending-verified-dataset)), and explicit researcher approval.
+- **Recipe resolution**: [`configs/optimization_policies.json`](../configs/optimization_policies.json) and `configs/recipes/*_pilot.json` supply pilot defaults. The [Q8 builder](../scripts/build_approval_package.py) applies the researcher-approved settings below and binds each resolved recipe to its checkpoint policy and resource evidence.
 
 
 ## Unified validation checkpoint selection (researcher authorization, 2026-12-23)
@@ -530,3 +531,21 @@ The 28 December decisions cover initialization, geometry, data loading and commo
 Cosine schedules hold their final positive LR beyond the horizon. ResNet-50 holds the final 1,024 effective batch and a reference LR floor of 1% before batch scaling. The DINOv3 linear probe has a 1% LR floor. DINOv3 SSL and Gram hold the scaled minimum LR, final weight decay and teacher temperature, with teacher momentum capped at 0.9999. Prototype unfreezing and the configured Gram refreshes retain their original update coordinates and grace windows.
 
 The resolved recipe binds the policy and schedule. Resume checks the saved validation cadence, grace, anchor, patience and checkpoint lineage. The latest durable checkpoint supplies optimizer and scheduler state. Downstream stages and evaluation use the validated best weights. Queue state binds the exact sequence of experiment IDs and approval digest.
+
+### Researcher-approved Q8 configurations (2026-12-29)
+
+Each row applies to all five conditions. Physical batch counts images per forward pass. Accumulation counts micro-batches per optimizer update. The learning rate is the peak for AdamW and the adaptive reference for SGD.
+
+| Stage | Optimizer | Physical batch | Accumulation | LR |
+| --- | --- | ---: | --- | ---: |
+| ResNet-50 | Progressive SGD | 32 | 8 → 16 → 32 | 0.1 |
+| ViT SupCon | AdamW | 32 | 4 | 0.000125 |
+| ViT linear probe | AdamW | 64 | 2 | 0.002 |
+| Hiera MAE | AdamW | 64 | 2 | 0.00015 |
+| Hiera fine-tuning | AdamW | 64 | 2 | 0.000125 |
+| ConvNeXt V2 FG-FCMAE | AdamW | 16 | 8 | 0.00015 |
+| ConvNeXt V2 fine-tuning | AdamW | 16 | 8 | 0.000125 |
+| SigLIP 2 fine-tuning | AdamW | 16 | 2 | 0.000005 |
+| DINOv3 linear probe | AdamW | 16 | 1 | 0.001 |
+
+The SSL and Gram optimizer uses AdamW with effective batch 32. At the reference base LR of 0.001, one application of √(32/1024) yields a peak of 0.0001767766952966369 before group multipliers and prototype freezing. Stage signatures, resource approval and launch authorization are separate gates.

@@ -32,6 +32,35 @@ def _load_train_queue():
 
 
 class LaunchIntegrationTests(unittest.TestCase):
+    def test_q8_checks_every_stage_binding_even_when_map_is_rehashed(self):
+        tq = _load_train_queue()
+        hashes = {arch: arch for arch in tq.APPROVED_QUEUE_ORDER}
+        bindings = {"resolved_recipes": hashes, "recipe_files": hashes, "resource_reports": hashes,
+                    "checkpoint_policy_sha256": "policy"}
+        stages = {key: {"configuration_status": "pending_researcher_review",
+                        "stage_options_sha256": key, "runtime_selection": {"stage": key}}
+                  for key in tq.STAGES}
+        budget = {"bindings": bindings, "stages": stages}
+        approvals = {}
+        for entry in tq.load_registry()["experiments"].values():
+            arch = entry["architecture"]
+            for stage in entry["stages"]:
+                sid = stage["stage_id"]
+                if sid == "cache_text":
+                    continue
+                row = stages[f"{arch}:{sid}"]
+                approvals[run_study._approval_lookup_keys(entry, sid)[0]] = {
+                    "configuration_status": row["configuration_status"],
+                    "recipe_sha256": arch, "recipe_file_sha256": arch, "resource_report_sha256": arch,
+                    "stage_options_sha256": row["stage_options_sha256"],
+                    "runtime_selection_sha256": json_digest(row["runtime_selection"]),
+                    "checkpoint_policy_sha256": "policy",
+                }
+        self.assertEqual(tq._verify_stage_bindings(budget, approvals), 55)
+        approvals["DINOV3-E4:gram"]["resource_report_sha256"] = "other"
+        with self.assertRaisesRegex(ValueError, "DINOV3-E4:gram"):
+            tq._verify_stage_bindings(budget, approvals)
+
     def test_verify_resource_report_rejects_mismatched_recipe_hash(self):
         cfg = json.loads((ROOT / "configs" / "dinov3.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as td:

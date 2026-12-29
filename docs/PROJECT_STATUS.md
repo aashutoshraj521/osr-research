@@ -1,5 +1,21 @@
 # Project status
 
+## Q8 configuration acceptance and evidence checks (2026-12-29)
+
+- **Last updated** 2026-12-29 IST.
+- **Phase** Bounded pilots and production approval preparation.
+- **Approved work** Apply nine approved configurations across E1–E5, integrate corrected SSL and Gram evidence and verify the 30-run package.
+- **Implementation** The builder excludes historical double-scaled screens, recomputes group LRs, verifies parent SHA-256s and reconciles both ledgers. The queue checks all stage bindings, resolved recipe bytes and resource reports. See [RD-024](RESEARCH_DECISIONS.md).
+- **Files** scripts/build_approval_package.py, scripts/train_queue.py, tests/test_approval_package.py, tests/test_launch_integration.py and the decision, implementation, experiment, status, bug and change records.
+- **Commands** Project venv `python -B -m unittest test_bounded_pilots test_approval_package test_launch_integration` with the eight targeted methods for paired rates, tail handling, queue order, resume, approvals and preflight listed in the final verification record. Checked historical evidence, resolved recipes and four-shape throughput inputs using the builder helpers.
+- **Measurements** Nine historical stages matched their accepted settings. All 44 chosen calibration measurements passed. The first three corrected arms recorded 634.970 seconds in the new ledger.
+- **Verification** 24 focused tests passed in 3.896 s with exit 0. Full package validation awaits the completed comparison.
+- **Limitations** The first arms provide bounded training observations. The researcher's signed stage records and launch approval remain outstanding.
+- **Next action** Monitor the existing comparison through Gram. After exit, run `python -B scripts/build_approval_package.py` and the receipt-bound 30-run preflight.
+- **Review** DINOv3 LR and batch, calibration and resource approvals, stage signatures, Q8 and launch.
+- **Evidence** C:/OSR-Training/pilots/q8-dinov3-corrected-v1/budget_ledger.json and C:/OSR-Training/study/final_nvme_batch_calibration_report.json.
+- **Git** Pilot runner 89151cb. Locate the builder checkpoint via `git log -1 --format=%H -- scripts/build_approval_package.py`.
+
 ## Corrected DINOv3 pilot authorization (2026-12-29)
 
 - **Last updated** 2026-12-29 IST.
@@ -10,7 +26,7 @@
 - **Commands** Project venv `python -B -m unittest test_bounded_pilots test_q8_early_only.EarlyOnlyTests.test_dino_schedule_pilot_scaling_and_comparison test_q8_early_only.EarlyOnlyTests.test_bounded_dino_arm_records_actual_schedule_and_discards_partial_updates -v` and `scripts/run_bounded_pilots.py --dino-comparison --dry-run-plan`.
 - **Measurements** The 112 historical segments sum to 27,937.230 seconds. The 58,462.770 seconds remaining cover 87 SSL and 43 Gram updates per comparison arm and view, plus the three-rate screens. The verified receipt matches the historical pilot cohort.
 - **Verification** Eight tests passed in 0.478 s. The plan returned exit 0 and retained the 0.001 unscaled base rate, effective batch 32 and common foreground validation.
-- **Limitations** The plan establishes the schedule. Measured representation quality requires the GPU comparison. The historical probe's reported selection differs from its highest score.
+- **Limitations** The plan establishes the schedule. Measured representation quality requires the GPU comparison. The historical probe summary labels require checking against the paired curves.
 - **Next action** Execute `python -B -u scripts/run_bounded_pilots.py --dino-comparison --authorize-pilots --max-gpu-hours 24` once. Validate evidence and generate the approval package.
 - **Review** SSL and Gram batch and LR choices, stage approvals, resource sign-off and launch.
 - **Evidence** C:/OSR-Training/pilots/q8-bounded-v1/budget_ledger.json and C:/OSR-Training/v1.3-c0/dataset-receipt.json.

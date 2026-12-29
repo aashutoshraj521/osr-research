@@ -147,7 +147,55 @@ def _check_order(spec):
     return ids
 
 
-def _verify_q8(budget, verified, data_path, recipes_map_path):
+def _verify_stage_bindings(budget, approvals):
+    from run_study import _approval_lookup_keys
+
+    binding = budget["bindings"]
+    seen = set()
+    for entry in load_registry()["experiments"].values():
+        arch = entry["architecture"]
+        for stage in entry["stages"]:
+            sid = stage["stage_id"]
+            if sid == "cache_text":
+                continue
+            key = _approval_lookup_keys(entry, sid)[0]
+            row = budget["stages"][f"{arch}:{sid}"]
+            expected = {
+                "configuration_status": row["configuration_status"],
+                "recipe_sha256": binding["resolved_recipes"][arch],
+                "recipe_file_sha256": binding["recipe_files"][arch],
+                "resource_report_sha256": binding["resource_reports"][arch],
+                "stage_options_sha256": row["stage_options_sha256"],
+                "runtime_selection_sha256": json_digest(row["runtime_selection"]),
+                "checkpoint_policy_sha256": binding["checkpoint_policy_sha256"],
+            }
+            if key not in approvals or any(approvals[key].get(k) != v for k, v in expected.items()):
+                raise ValueError(f"Q8 stage binding mismatch for {key}")
+            seen.add(key)
+    if len(seen) != 55 or seen != approvals.keys():
+        raise ValueError("Expected exactly 55 stage bindings")
+    return len(seen)
+
+
+def _stage_settings(key, recipe):
+    options = stage_options(recipe, key)
+    if key == "vit:supcon_stage1":
+        sampler = recipe["sampler"]
+        batch = sampler["classes_per_batch"] * sampler["samples_per_class"]
+        return batch, options["accumulation"], options["lr"]
+    if key == "dinov3:linear_probe":
+        return options["batch_size"], 1, options["lr"]
+    runtime = recipe.get("runtime", options)
+    if key.startswith("dinov3:"):
+        rate = recipe["optimizer"]["lr"] * math.sqrt(32 / 1024)
+    elif key == "resnet50:train":
+        rate = options["reference_lr"]
+    else:
+        rate = options["lr"]
+    return runtime["micro_batch_size"], runtime["accumulation"], rate
+
+
+def _verify_q8(budget, verified, data_path, recipes_map_path, approval_map_path):
     """Bind the approved queue and all eleven effective policies to live recipe content."""
     bindings = budget["bindings"]
     if budget.get("stopping_mode") != EARLY_ONLY or budget.get("selection_condition") != "foreground":
@@ -158,6 +206,7 @@ def _verify_q8(budget, verified, data_path, recipes_map_path):
         raise ValueError("Checkpoint policy file changed")
     package = recipes_map_path.parent
     for field, file in (("queue_sha256", "sequential_30run_queue.json"),
+                        ("comparison_report_sha256", "dinov3_comparison_report.json"),
                         ("comparison_plan_sha256", "dinov3_comparison_plan.json")):
         if bindings[field] != _sha256(package / file):
             raise ValueError(f"Q8 {field} changed")
@@ -165,18 +214,60 @@ def _verify_q8(budget, verified, data_path, recipes_map_path):
         raise ValueError("Calibration report changed")
     if bindings["class_split_sha256"] != verified.get("class_split_sha256"):
         raise ValueError("Class split changed")
+    comparison = json.loads((package / "dinov3_comparison_report.json").read_text(encoding="utf-8"))
+    if (comparison.get("kind") != "osr_corrected_dinov3_comparison_report" or comparison.get("dry_run") is not False
+            or comparison["dataset_identity_sha256"] != verified.get("dataset_identity_sha256")
+            or comparison["receipt_sha256"] != bindings["dataset_receipt_sha256"]
+            or comparison["shared_recommendation"] != budget["dinov3_recommendation"]
+            or comparison["plan"] != json.loads((package / "dinov3_comparison_plan.json").read_text(encoding="utf-8"))
+            or comparison["cumulative_gpu_seconds"] > 86400
+            or round(comparison["cumulative_gpu_seconds"] / 3600, 4) != budget["pilot_compute_consumed_gpu_hours"]):
+        raise ValueError("Corrected comparison differs from the Q8 evidence")
     mapping = json.loads(recipes_map_path.read_text(encoding="utf-8"))
     recipes = {arch: json.loads((recipes_map_path.parent / path).read_text(encoding="utf-8"))
                for arch, path in mapping.items()}
     if set(recipes) != set(APPROVED_QUEUE_ORDER):
         raise ValueError("Q8 needs six production recipes")
     for arch, recipe in recipes.items():
-        if json_digest(recipe) != bindings["resolved_recipes"][arch]:
+        if (json_digest(recipe) != bindings["resolved_recipes"][arch]
+                or bindings["recipe_files"][arch] != verified["resolved_recipes"][arch]["file_sha256"]):
             raise ValueError(f"Recipe hash changed for {arch}")
+        report = json.loads(Path(verified["resource_reports"][arch]["path"]).read_text(encoding="utf-8"))
+        stage_keys = {k for k in STAGES if k.startswith(arch + ":")}
+        if (report["architecture"] != arch or report["recipe_sha256"] != bindings["resolved_recipes"][arch]
+                or report["recipe_file_sha256"] != bindings["recipe_files"][arch]
+                or report["checkpoint_policy_sha256"] != bindings["checkpoint_policy_sha256"]
+                or report["calibration_report_sha256"] != bindings["calibration_report_sha256"]
+                or report["stopping_mode"] != EARLY_ONLY or set(report["verified_measurements"]) != stage_keys
+                or set(report["pilot_evidence"]) != stage_keys
+                or not all(math.isfinite(report[k]) and report[k] > 0 for k in
+                           ("gpu_peak_allocated_bytes", "host_peak_rss_bytes", "images_per_second", "peak_reserved_bytes_nvme"))
+                or (arch == "resnet50" and (report["max_effective_batch_size_tested"] < 1024
+                                            or report["covers_accumulation_transitions"] is not True))):
+            raise ValueError(f"Resource report binding mismatch for {arch}")
+        for k in stage_keys:
+            row = budget["stages"][k]
+            if (report["verified_measurements"][k]["avg5c_ips"] != row["bucket_weighted_5c_ips"]
+                    or report["pilot_evidence"][k] != row["pilot_evidence"]):
+                raise ValueError(f"Resource evidence differs for {k}")
+    accepted = budget["researcher_accepted_configurations"]
+    if set(accepted) != set(STAGES) - {"dinov3:ssl", "dinov3:gram"}:
+        raise ValueError("Incorrect researcher configuration approvals")
     for key in STAGES:
         arch = key.split(":")[0]
         options = stage_options(recipes[arch], key)
         row = budget["stages"][key]
+        batch, accum, rate = _stage_settings(key, recipes[arch])
+        if (row["physical_batch_size"] != batch or row["accumulation"] != accum
+                or row["effective_batch_size"] != batch * accum or rate != row["proposed_lr"]):
+            raise ValueError(f"Resolved batch or LR mismatch for {key}")
+        if key in accepted:
+            if (row["configuration_status"] != "researcher_accepted" or accepted[key] != {
+                    "physical_batch_size": batch, "accumulation_schedule": row["accumulation_schedule"], "lr": rate}):
+                raise ValueError(f"Configuration approval mismatch for {key}")
+        elif (row["pilot_evidence"]["stage_report_json_sha256"] != json_digest(comparison["stages"][key])
+              or row["pilot_evidence"]["findings"] != comparison["findings"][key]):
+            raise ValueError(f"Corrected evidence mismatch for {key}")
         policy = stage_policy(key)
         updates = budget["known_train_count"] // row["effective_batch_size"]
         runtime = planning_monitor(key, recipes[arch], updates)
@@ -196,6 +287,10 @@ def _verify_q8(budget, verified, data_path, recipes_map_path):
             or budget["ordered_experiment_ids"] != queue["ordered_experiment_ids"]
             or bindings["queue_order_sha256"] != queue["order_sha256"]):
         raise ValueError("Q8 order does not match the recorded estimates")
+    verified["stage_bindings_checked"] = _verify_stage_bindings(
+        budget, json.loads(approval_map_path.read_text(encoding="utf-8")))
+    verified["resource_reports_checked"] = len(recipes)
+    verified["comparison_report_sha256"] = bindings["comparison_report_sha256"]
 
 
 def _verify_budget_bindings(
@@ -255,7 +350,10 @@ def _verify_budget_bindings(
             proof = json.loads(receipt_path.read_text(encoding="utf-8"))
             if budget["known_train_count"] != proof["exposures"]["samples"]["known_train"]:
                 raise ValueError("Q8 training count differs from receipt")
-            _verify_q8(budget, verified_preflight, data_path, recipes_map_path)
+            _verify_q8(budget, verified_preflight, data_path, recipes_map_path, approval_map_path)
+            calibration = json.loads((data_path.parent / "final_nvme_batch_calibration_report.json").read_text(encoding="utf-8"))
+            if calibration.get("approved") is not True:
+                errors.append("NVMe calibration report lacks researcher approved=true")
         except (ValueError, KeyError, TypeError, OSError) as exc:
             errors.append(f"Q8 binding error: {exc}")
         if (budget.get("koleo_batch_choice") in (None, "pending_researcher_review")

@@ -1,5 +1,7 @@
 # Change log
 
+- 2026-12-29 — Recorded the nine accepted configurations in implementation record 2.8 and added corrected evidence, rate and lineage verification to the Q8 builder. Expanded preflight to check 55 stage bindings and six resource reports. The 24 focused tests passed.
+
 - 2026-12-29 — Recorded corrected DINOv3 pilot authorization, reconciled the 24-hour allowance and added matched masks, per-view parent verification and isolated accounting. Eight focused tests and the dry plan passed.
 
 - 2026-12-29 — Implemented Q8 patience-only stopping and continuation schedules across 11 stages, corrected DINOv3 pilot LR scaling, bound the resolved checkpoint policies and queue order, and refreshed the unapproved 30-run package. The no-training preflight found zero non-approval blockers. Pilot and production authorization remain off.

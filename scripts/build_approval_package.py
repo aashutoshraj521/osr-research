@@ -4,7 +4,7 @@ Reads:
 - Verified C:/OSR-Training/v1.3-c0/dataset-receipt.json
 - C:/OSR-Training/study/{dataset.json,cohort.csv,bucket_bank.json,noise_atlas/manifest.json,
   final_nvme_batch_calibration_report.json,class_split.json}
-- Bounded pilot outputs under C:/OSR-Training/pilots/q8-bounded-v1/{pilot_summary.json,budget_ledger.json}
+- Historical bounded pilots and the separate q8-dinov3-corrected-v1 comparison
 
 Writes under C:/OSR-Training/study/approval_package/ (never sets approved=true):
 - recipes/{resnet50,vit,hiera,convnextv2,siglip2,dinov3}.resolved.json
@@ -39,11 +39,21 @@ from experiments.checkpointing import planning_monitor
 from train_queue import build_queue, order_by_duration
 from experiments.study_registry import CONDITIONS, load_registry
 from standard_vit.repro import digest, json_digest, write_json
-from run_bounded_pilots import DEFAULT_PILOT_SPECS, dino_comparison_plan
-from run_study import _load_architecture_config, _verify_siglip2_assets
+from run_bounded_pilots import (
+    CORRECTED_PILOTS, DEFAULT_PILOT_SPECS, DINO_STAGES, DINO_VIEWS, dino_comparison_plan,
+    dino_pilot_config, dinov3_schedules, historical_usage, load_dinov3_config, reconcile_ledger,
+)
+from run_study import _approval_lookup_keys, _load_architecture_config, _verify_siglip2_assets
 
 KNOWN_TRAIN_COUNT = 412_580
 ARCHITECTURES = ("resnet50", "vit", "hiera", "convnextv2", "siglip2", "dinov3")
+ACCEPTED_RATES = {
+    "resnet50:train": 0.1,
+    "vit:supcon_stage1": 0.000125, "vit:linear_probe": 0.002,
+    "hiera:mae_pretrain": 0.00015, "hiera:finetune": 0.000125,
+    "convnextv2:fcmae_pretrain": 0.00015, "convnextv2:finetune": 0.000125,
+    "siglip2:finetune": 0.000005, "dinov3:linear_probe": 0.001,
+}
 
 # Recommended NVMe physical batch / accumulation pairs (Section 4).
 RECOMMENDED_BATCH: dict[str, tuple[int, int]] = {
@@ -99,15 +109,23 @@ def _weighted_throughputs(cal: dict[str, Any], bb: dict[str, Any]) -> dict[str, 
         for sname, sdata in st["shapes"].items():
             rows = sdata.get("measurements", []) if isinstance(sdata, dict) else sdata
             for r in rows:
-                if (r.get("micro_batch_size") == b_rec and r.get("status") == "ok"
-                        and r.get("accumulation") == RECOMMENDED_BATCH[sk][1]):
+                if (r.get("micro_batch_size") == b_rec and r.get("accumulation") == RECOMMENDED_BATCH[sk][1]):
+                    if (r["status"] != "ok" or r["oom"] or r["amp_overflows"] or r["provisional"]
+                            or not r["finite_loss"] or not r["finite_grads"] or r["effective_batch_size"] != b_rec * RECOMMENDED_BATCH[sk][1]
+                            or r["headroom_fraction_total"] < 0.15 or not 0 < r["peak_allocated_bytes"] <= r["peak_reserved_bytes"]
+                            or not math.isfinite(r["images_per_second"]) or r["images_per_second"] <= 0
+                            or sname in tps_map):
+                        raise ValueError(f"Invalid calibration for {sk} at {sname}")
                     tps_map[sname] = float(r["images_per_second"])
                     peak_res = max(peak_res, int(r.get("peak_reserved_bytes") or 0))
+        if set(tps_map) != {"224x224", "192x256", "160x320", "96x512"}:
+            raise ValueError(f"Missing calibrated shapes for {sk}")
         t_e1 = tps_map["224x224"]
         t_e2 = 1.0 / sum((v["samples"] / e2_tot) / tps_map[_closest_measured_bucket(bn)] for bn, v in e2_pb.items())
         t_e3 = 1.0 / sum((v["samples"] / e3_tot) / tps_map[_closest_measured_bucket(bn)] for bn, v in e3_pb.items())
         t_5c = 5.0 / (1.0 / t_e1 + 1.0 / t_e2 + 3.0 / t_e3)
-        out[sk] = {"E1_ips": t_e1, "E2_ips": t_e2, "E3E5_ips": t_e3, "avg5c_ips": t_5c, "peak_reserved_bytes": peak_res}
+        out[sk] = {"E1_ips": t_e1, "E2_ips": t_e2, "E3E5_ips": t_e3, "avg5c_ips": t_5c,
+                   "peak_reserved_bytes": peak_res, "shape_ips": tps_map}
     return out
 
 
@@ -152,6 +170,8 @@ def _pilot_evidence(pilot_dir: Path, identity: dict, specs: dict):
         elif stage and result:
             if not matched or result.get("stage_key") != key or result.get("spec") != spec:
                 reason = "Cohort, scope or pilot settings mismatch"
+            elif key in DINO_STAGES and result.get("lr_scaling") != "sqrt_wrt_1024_once":
+                reason = "Historical double scaling (BUG-032). Excluded from LR and batch selection."
             elif result.get("summary") != stage:
                 reason = "Stage report disagrees with summary"
             else:
@@ -178,6 +198,11 @@ def _pilot_evidence(pilot_dir: Path, identity: dict, specs: dict):
     }
 
 
+def _paired_scores(result, spec, metric):
+    return {m: sum(result["runs"][f"{condition}:lr_{m}x"]["history"][-1][metric]
+                   for condition in DINO_VIEWS) / 2 for m in spec["lr_mults"]}
+
+
 def _check_curves(result: dict, spec: dict) -> str:
     """Require the paired LR screen, its continuations and the selected foreground curve."""
     summary = result["summary"]
@@ -189,10 +214,8 @@ def _check_curves(result: dict, spec: dict) -> str:
     loss = spec["kind"] in {"reconstruction", "contrastive"}
     metric = {"reconstruction": "val_loss", "contrastive": "val_loss",
               "classification": "val_balanced_acc"}.get(spec["kind"], "val_knn_bal_acc")
-    scores = {}
     for mult in spec["lr_mults"]:
-        values = []
-        for condition in ("original", "foreground"):
+        for condition in DINO_VIEWS:
             run = runs.get(f"{condition}:lr_{mult}x", {})
             history = run.get("history", [])
             if (run.get("condition") != condition or run.get("lr") != mult * spec["ref_lr"]
@@ -206,14 +229,17 @@ def _check_curves(result: dict, spec: dict) -> str:
                     expected = spec["B"] * (2 ** (i // 2) if spec.get("adaptive_check") else 1)
                     if row.get("effective_batch_size") != expected:
                         return "Pilot effective batch mismatch"
-            values.append(history[-1][metric])
-        scores[mult] = sum(values) / 2
-    for condition in ("original", "foreground"):
+    for condition in DINO_VIEWS:
         lengths = [len(runs[f"{condition}:lr_{m}x"]["history"]) for m in spec["lr_mults"]]
         if lengths.count(spec["epochs"]) != (3 if is_dino else 2):
             return "Missing pilot continuation"
+    scores = _paired_scores(result, spec, metric)
     if selected != (min if loss else max)(scores, key=scores.get):
         return "Selected LR disagrees with paired curves"
+    if spec["kind"] == "classification":
+        reported = summary.get("lr_selection_scores", {})
+        if any(abs(reported.get(f"{m}x", math.inf) - score) > 1e-6 for m, score in scores.items()):
+            return "Reported LR scores disagree with paired curves"
     if is_dino:
         for b in (4, 16):
             for condition in ("original", "foreground"):
@@ -229,6 +255,179 @@ def _check_curves(result: dict, spec: dict) -> str:
         if summary.get("min_delta_calibration", {}).get("calibrated_min_delta") != delta:
             return "Loss threshold disagrees with foreground curve"
     return ""
+
+
+def _verify_dino_arm(run, config, key, view, batch, mult, epochs, plan, parent, initial_sha):
+    """Recompute the schedule and each applied group rate from the unscaled reference."""
+    cfg = dino_pilot_config(config, config["optimizer"]["lr"] * mult, batch, 32 // batch)
+    opt = cfg["optimizer"]
+    peak = opt["lr"] * math.sqrt(32 / 1024)
+    updates = plan["train_samples"] // 32
+    history = run["history"]
+    groups = run["optimizer_groups"]
+    if (run["condition"] != view or run["diverged"] is not False or len(history) != epochs
+            or run["physical_batch_size"] != batch or run["accumulation"] != 32 // batch
+            or run["initial_sha256"] != initial_sha or run["parent_sha256"] != parent
+            or run["base_lr"] != opt["lr"] or run["lr"] != peak or run["effective_peak_lr"] != peak
+            or not groups or not any(g["lr_multiplier"] == 1 and not g["last_layer"] for g in groups)):
+        raise ValueError(f"Invalid corrected arm for {key} {view}")
+    observed = []
+    for epoch, row in enumerate(history, 1):
+        if (row["eq_epoch"] != epoch or row["optimizer_updates"] != updates or row["samples"] != updates * 32
+                or (row["physical_batch_size"], row["accumulation"]) != (batch, 32 // batch)
+                or len(row["lr_history"]) != updates or len(row["grad_norms"]) != updates
+                or not 0 <= row["val_knn_bal_acc"] <= 1 or row["images_per_second"] <= 0
+                or not 0 < row["peak_allocated_bytes"] <= row["peak_reserved_bytes"]
+                or not all(math.isfinite(v) and v >= 0 for v in row["grad_norms"])
+                or not all(math.isfinite(row[k]) for k in ("total_loss", "koleo_loss", "dino_loss", "ibot_loss", "gram_loss"))):
+            raise ValueError(f"Missing or invalid telemetry for {key} {view}")
+        for diag, count in (("collapse_ref", plan["train_samples"]),
+                            ("collapse_val", plan["validation_samples"])):
+            d = row[diag]
+            warning = d["mean_unit_feature_std"] < 1e-3 or d["effective_rank"] < 2 or d["near_zero_norm_fraction"] > 0.01
+            if d["count"] != count or d["collapse_warning"] is not warning:
+                raise ValueError(f"Inconsistent collapse diagnostics for {key} {view}")
+        for record in row["lr_history"]:
+            step = len(observed)
+            scheduled = dinov3_schedules(cfg, step, updates * epochs)["lr"]
+            expected = [0.0 if group["last_layer"] and step < opt["freeze_last_steps"]
+                        else scheduled * group["lr_multiplier"] for group in groups]
+            if (record["update"] != step or record["scheduled_lr"] != scheduled
+                    or record["optimizer_group_lrs"] != expected):
+                raise ValueError(f"Scheduled or applied LR mismatch for {key} {view} update {step}")
+            observed.append(scheduled)
+    if not math.isclose(max(observed), peak, rel_tol=1e-12):
+        raise ValueError(f"Expected one LR scaling operation for {key} {view}")
+
+
+def _corrected_comparison(path, historical, receipt_path, classes):
+    """Validate a complete, isolated comparison before making any production draft changes."""
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    prior = historical_usage(historical, receipt["dataset"])
+    summary = json.loads((path / "pilot_summary.json").read_text(encoding="utf-8"))
+    ledger_path = path / "budget_ledger.json"
+    ledger = reconcile_ledger(ledger_path)
+    seconds = ledger["consumed_gpu_seconds"]
+    cumulative = round(prior["seconds"] + seconds, 3)
+    identity = json_digest(receipt["dataset"])
+    plan = dino_comparison_plan({k: classes * DEFAULT_PILOT_SPECS[k]["train_per_class"] for k in DINO_STAGES},
+                                validation_count=classes * DEFAULT_PILOT_SPECS[DINO_STAGES[0]]["val_per_class"])
+    if (summary.get("kind") != "osr_corrected_dinov3_comparison" or summary.get("complete") is not True
+            or summary["master_seed"] != 42 or summary["plan"] != plan or summary["receipt_sha256"] != digest(receipt_path)
+            or summary["dataset_identity_sha256"] != identity or summary["historical"] != prior or ledger["historical"] != prior
+            or summary["unknown_test_used"] is not False or summary["production_runs_modified"] is not False
+            or summary["launch_authorized"] is not False or summary["approved"] is not False
+            or summary["ledger_sha256"] != digest(ledger_path) or summary["consumed_gpu_seconds"] != seconds
+            or summary["cumulative_gpu_seconds"] != cumulative or not 0 < cumulative <= ledger["cumulative_cap_hours"] * 3600 <= 86400
+            or set(summary["stages"]) != set(DINO_STAGES)):
+        raise ValueError("Inconsistent corrected comparison identity, authorization, or budget")
+    config = load_dinov3_config(ROOT / "configs/dinov3.json")
+    entries = {e["label"]: e for e in ledger["entries"]}
+    if len(entries) != len(ledger["entries"]):
+        raise ValueError("Duplicate corrected pilot ledger entries")
+    reports = {}
+    validation_sha = None
+    for key in DINO_STAGES:
+        stage_dir = path / key.replace(":", "_")
+        report_path = stage_dir / "pilot_results.json"
+        result = json.loads(report_path.read_text(encoding="utf-8"))
+        spec = DEFAULT_PILOT_SPECS[key]
+        evidence = summary["stages"][key]
+        validation = result["validation"]
+        stage_plan = plan["stages"][key]
+        if (digest(report_path) != evidence["report_sha256"] or result["summary"] != evidence["summary"]
+                or result["dataset_identity_sha256"] != identity or result["config_sha256"] != json_digest(config)
+                or result["master_seed"] != 42 or result["stage_key"] != key or result["spec"] != spec
+                or result["lr_scaling"] != "sqrt_wrt_1024_once" or digest(stage_dir / "initial.pt") != result["initial_sha256"]
+                or validation["selection_condition"] != "foreground" or validation["validation_samples"] != stage_plan["validation_samples"]
+                or validation["reference_samples"] != classes * stage_plan["reference_per_class"]
+                or any(validation[k] != value for k, value in plan["validation"].items())
+                or (validation_sha and validation_sha != validation["validation_instance_ids_sha256"])):
+            raise ValueError(f"Invalid corrected evidence binding for {key}")
+        validation_sha = validation["validation_instance_ids_sha256"]
+        gap = _check_curves(result, spec)
+        if gap or len(result["runs"]) != 6 or len(result["koleo_ab"]) != 4:
+            raise ValueError(f"{key}: {gap}")
+        orders = {}
+        for view in DINO_VIEWS:
+            parent = None if key == DINO_STAGES[0] else summary["ssl_parents"][view]["sha256"]
+            arms = [(result["koleo_ab"][f"b{b}_{view}"], b, 1.0, 1) for b in (4, 16)]
+            arms += [(result["runs"][f"{view}:lr_{m}x"], 16, m, spec["epochs"]) for m in spec["lr_mults"]]
+            for run, batch, mult, epochs in arms:
+                _verify_dino_arm(run, config, key, view, batch, mult, epochs, stage_plan, parent, result["initial_sha256"])
+                entry = entries.pop(f"{key}:{run['label']}")
+                if (entry["diverged"] is not False or entry["parent_sha256"] != parent
+                        or entry["optimizer_updates"] != epochs * (stage_plan["train_samples"] // 32)
+                        or entry["seconds"] < run["elapsed_seconds"]):
+                    raise ValueError(f"Ledger disagrees with {key} {run['label']}")
+                for row in run["history"]:
+                    if orders.setdefault(row["eq_epoch"], row["order_sha256"]) != row["order_sha256"]:
+                        raise ValueError(f"Unmatched order in {key}")
+        scores = _paired_scores(result, spec, "val_knn_bal_acc")
+        if result["summary"]["lr_selection_knn_scores"] != {f"{m}x": round(v, 6) for m, v in scores.items()}:
+            raise ValueError(f"Inconsistent corrected LR rankings for {key}")
+        if key == DINO_STAGES[0]:
+            selected = result["summary"]["selected_lr_multiplier"]
+            for view in DINO_VIEWS:
+                parent = result["runs"][f"{view}:lr_{selected}x"]["checkpoint"]
+                if (parent != summary["ssl_parents"][view] or parent != result["ssl_parents"][view]
+                        or parent["file"] != f"{view}_{selected}x.pt" or digest(stage_dir / parent["file"]) != parent["sha256"]):
+                    raise ValueError("Incorrect SSL parent lineage")
+        reports[key] = result
+    if entries:
+        raise ValueError("Unregistered corrected pilot ledger entries")
+    return {
+        "schema": 1, "kind": "osr_corrected_dinov3_comparison_report", "dry_run": False,
+        "launch_authorized": False, "approved": False, "plan": plan, "dataset_identity_sha256": identity,
+        "receipt_sha256": digest(receipt_path), "pilot_summary_sha256": digest(path / "pilot_summary.json"),
+        "ledger_sha256": digest(ledger_path), "historical": prior, "ssl_parents": summary["ssl_parents"],
+        "gpu": summary["gpu"], "gpu_total_bytes": summary["gpu_total_bytes"],
+        "corrected_gpu_seconds": seconds, "cumulative_gpu_seconds": cumulative, "remaining_gpu_seconds": round(86400 - cumulative, 3),
+        "stages": reports, "ledger_entries": ledger["entries"],
+    }
+
+
+def _summarize_comparison(comparison, throughputs):
+    """Keep measured screen rankings distinct from a recommendation and researcher approval."""
+    recommendations = {}
+    for key, stage in comparison["stages"].items():
+        runs = list(stage["koleo_ab"].values()) + list(stage["runs"].values())
+        rows = [row for run in runs for row in run["history"]]
+        warnings = [run["label"] for run in runs if any(
+            row["collapse_ref"]["collapse_warning"] or row["collapse_val"]["collapse_warning"]
+            for row in run["history"])]
+        selected = stage["summary"]["selected_lr_multiplier"]
+        batch_scores = {view: {str(b): stage["koleo_ab"][f"b{b}_{view}"]["history"][-1]["val_knn_bal_acc"]
+                               for b in (4, 16)} for view in DINO_VIEWS}
+        scores = {view: {str(m): stage["runs"][f"{view}:lr_{m}x"]["history"][-1]["val_knn_bal_acc"]
+                         for m in stage["spec"]["lr_mults"]} for view in DINO_VIEWS}
+        reasons = []
+        if warnings:
+            reasons.append("Representation collapse warnings require researcher review.")
+        if any(s["16"] < s["4"] for s in batch_scores.values()):
+            reasons.append("Physical batch 16 trails batch 4 in at least one view.")
+        if any(s[str(selected)] <= max(v for m, v in s.items() if m != str(selected)) for s in scores.values()):
+            reasons.append("No unique LR winner shared by both views.")
+        ips = {}
+        for view in DINO_VIEWS:
+            curves = [row for r in stage["runs"].values() if r["condition"] == view for row in r["history"]]
+            ips[view] = sum(r["samples"] for r in curves) / sum(r["train_seconds"] for r in curves)
+        wt = throughputs[key]
+        wt["avg5c_ips"] = 5 / (1 / ips["original"] + 1 / ips["foreground"] + 1 / wt["E2_ips"] + 2 / wt["E3E5_ips"])
+        recommendations[key] = {
+            "batch_knn": batch_scores, "lr_knn": scores, "collapse_warnings": warnings,
+            "recommendation": None if reasons else {"physical_batch_size": 16, "accumulation": 2, "lr_multiplier": selected},
+            "review_reasons": reasons, "square_screen_ips": ips,
+            "peak_allocated_bytes": max(r["peak_allocated_bytes"] for r in rows),
+            "peak_reserved_bytes": max(r["peak_reserved_bytes"] for r in rows),
+            "host_peak_rss_bytes": max(r["host_peak_rss_bytes"] for r in rows),
+            "gpu_seconds": round(sum(e["seconds"] for e in comparison["ledger_entries"] if e["label"].startswith(key + ":")), 3),
+        }
+    choices = [r["recommendation"] for r in recommendations.values()]
+    shared = choices[0] if choices[0] == choices[1] else None
+    comparison.update(findings=recommendations, shared_recommendation=shared,
+                      lr_choice="pending_researcher_review", koleo_batch_choice="pending_researcher_review")
+    return shared
 
 
 def _approval_flags(value):
@@ -247,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--study-dir", type=Path, default=Path("C:/OSR-Training/study"))
     parser.add_argument("--receipt", type=Path, default=Path("C:/OSR-Training/v1.3-c0/dataset-receipt.json"))
     parser.add_argument("--pilot-dir", type=Path, default=Path("C:/OSR-Training/pilots/q8-bounded-v1"))
+    parser.add_argument("--corrected-dir", type=Path, default=CORRECTED_PILOTS)
     parser.add_argument("--output-dir", type=Path, default=Path("C:/OSR-Training/study/approval_package"))
     args = parser.parse_args(argv)
 
@@ -291,13 +491,29 @@ def main(argv: list[str] | None = None) -> int:
     if receipt["dataset"]["class_split"] != cal["gate_digests"]["class_manifest"]:
         raise ValueError("Receipt class split differs from calibration")
     pstages, evidence, pilot = _pilot_evidence(args.pilot_dir, receipt["dataset"], DEFAULT_PILOT_SPECS)
-
+    if set(ACCEPTED_RATES) - pstages.keys():
+        raise ValueError("Incomplete historical pilot evidence for accepted configurations")
+    classes = len(json.loads(split_path.read_text(encoding="utf-8"))["known_train"])
+    comparison = _corrected_comparison(args.corrected_dir, args.pilot_dir, args.receipt, classes)
     wt = _weighted_throughputs(cal, bb)
-
-    def _p_lr(sk: str, fallback: float) -> float:
-        s = pstages.get(sk) or {}
-        val = s.get("selected_lr") if sk not in {"dinov3:ssl", "dinov3:gram"} else None
-        return float(val) if val else float(fallback)
+    recommendation = _summarize_comparison(comparison, wt)
+    for key in DINO_STAGES:
+        result = comparison["stages"][key]
+        finding = comparison["findings"][key]
+        evidence[key] = {
+            "status": "complete", "source": "corrected_dinov3_comparison",
+            "historical": evidence[key], "stage_report_json_sha256": json_digest(result),
+            "recorded_segments": 10, "recorded_gpu_hours": round(finding["gpu_seconds"] / 3600, 4),
+            "pilot_settings": result["spec"], "screen_ranking": result["summary"]["lr_selection_knn_scores"],
+            "findings": finding,
+        }
+        pstages[key] = finding
+    pilot.update(historical_gpu_hours=pilot["recorded_gpu_hours"],
+                 corrected_gpu_hours=round(comparison["corrected_gpu_seconds"] / 3600, 4),
+                 recorded_gpu_hours=round(comparison["cumulative_gpu_seconds"] / 3600, 4),
+                 remaining_gpu_hours=round(comparison["remaining_gpu_seconds"] / 3600, 4),
+                 corrected_summary_sha256=comparison["pilot_summary_sha256"],
+                 corrected_ledger_sha256=comparison["ledger_sha256"])
 
     def _p_val_sec(sk: str, fallback_frac: float, train_s_ep: float) -> float:
         s = pstages.get(sk) or {}
@@ -306,7 +522,7 @@ def main(argv: list[str] | None = None) -> int:
             return float(fv)
         return train_s_ep * fallback_frac
 
-    # 1. Draft recipes with reference rates wherever pilot evidence is unavailable.
+    # 1. Bind the researcher's accepted settings and keep the DINOv3 proposal reviewable.
     resolved_cfgs: dict[str, dict[str, Any]] = {}
 
     # ResNet-50 (preserves approved 90-ep adaptive progressive SGD schedule!)
@@ -324,8 +540,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # ViT-SupCon
     v_cfg = json.loads((ROOT / "configs" / "recipes" / "vit_supcon_pilot.json").read_text(encoding="utf-8"))
-    v_s1_lr = _p_lr("vit:supcon_stage1", v_cfg["stage1"]["lr"])
-    v_s2_lr = _p_lr("vit:linear_probe", v_cfg["stage2"]["lr"])
+    v_s1_lr = ACCEPTED_RATES["vit:supcon_stage1"]
+    v_s2_lr = ACCEPTED_RATES["vit:linear_probe"]
     v_s1_ep = SCHEDULES["vit:supcon_stage1"]["horizon"]
     v_s2_ep = SCHEDULES["vit:linear_probe"]["horizon"]
     v_cfg["stage1"].update({
@@ -343,8 +559,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Hiera-MAE
     h_cfg = json.loads((ROOT / "configs" / "recipes" / "hiera_mae_pilot.json").read_text(encoding="utf-8"))
-    h_s1_lr = _p_lr("hiera:mae_pretrain", h_cfg["stage1"]["lr"])
-    h_s2_lr = _p_lr("hiera:finetune", h_cfg["stage2"]["lr"])
+    h_s1_lr = ACCEPTED_RATES["hiera:mae_pretrain"]
+    h_s2_lr = ACCEPTED_RATES["hiera:finetune"]
     h_s1_ep = SCHEDULES["hiera:mae_pretrain"]["horizon"]
     h_s2_ep = SCHEDULES["hiera:finetune"]["horizon"]
     h_cfg["stage1"].update({
@@ -362,8 +578,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # ConvNeXt V2
     c_cfg = json.loads((ROOT / "configs" / "recipes" / "convnextv2_pilot.json").read_text(encoding="utf-8"))
-    c_s1_lr = _p_lr("convnextv2:fcmae_pretrain", c_cfg["pretrain"]["lr"])
-    c_s2_lr = _p_lr("convnextv2:finetune", c_cfg["finetune"]["lr"])
+    c_s1_lr = ACCEPTED_RATES["convnextv2:fcmae_pretrain"]
+    c_s2_lr = ACCEPTED_RATES["convnextv2:finetune"]
     c_s1_steps = _updates_for_stage("convnextv2:fcmae_pretrain", SCHEDULES["convnextv2:fcmae_pretrain"]["horizon"], 128)
     c_s2_steps = _updates_for_stage("convnextv2:finetune", SCHEDULES["convnextv2:finetune"]["horizon"], 128)
     c_cfg["runtime"].update({"micro_batch_size": 16, "accumulation": 8, "workers": 4, "pin_memory": True, "precision": "bf16"})
@@ -373,7 +589,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # SigLIP 2
     s_cfg = json.loads((ROOT / "configs" / "siglip2.json").read_text(encoding="utf-8"))
-    s_lr = _p_lr("siglip2:finetune", s_cfg["training"]["lr"])
+    s_lr = ACCEPTED_RATES["siglip2:finetune"]
     s_ep = SCHEDULES["siglip2:finetune"]["horizon"]
     s_cfg["runtime"].update({"micro_batch_size": 16, "accumulation": 2, "workers": 4, "pin_memory": True})
     s_cfg["training"].update({"epochs": s_ep, "warmup_epochs": max(1, round(s_ep * 0.10)), "lr": s_lr, "min_lr": s_lr * 0.10})
@@ -393,9 +609,8 @@ def main(argv: list[str] | None = None) -> int:
     d_cfg = json.loads((ROOT / "configs" / "dinov3.json").read_text(encoding="utf-8"))
     d_ssl_steps = _updates_for_stage("dinov3:ssl", SCHEDULES["dinov3:ssl"]["horizon"], 32)
     d_gram_steps = _updates_for_stage("dinov3:gram", SCHEDULES["dinov3:gram"]["horizon"], 32)
-    d_ssl_ref_lr = _p_lr("dinov3:ssl", d_cfg["optimizer"]["lr"] * math.sqrt(32 / 1024))
-    # Config stores unscaled base lr (scaled by sqrt(32/1024) inside trainer if lr_scaling='sqrt_wrt_1024').
-    d_base_lr = d_ssl_ref_lr / math.sqrt(32 / 1024)
+    d_base_lr = d_cfg["optimizer"]["lr"] * (recommendation["lr_multiplier"] if recommendation else 1.0)
+    d_ssl_ref_lr = d_base_lr * math.sqrt(32 / 1024)
     d_cfg["runtime"].update({"micro_batch_size": 16, "accumulation": 2, "workers": 4, "pin_memory": True})
     d_cfg["optimizer"].update({
         "steps": d_ssl_steps,
@@ -413,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
     d_cfg["validation"]["interval_steps"] = KNOWN_TRAIN_COUNT // 32
     d_cfg["linear"].update({
         "epochs": SCHEDULES["dinov3:linear_probe"]["horizon"],
-        "lr": _p_lr("dinov3:linear_probe", d_cfg["linear"]["lr"]),
+        "lr": ACCEPTED_RATES["dinov3:linear_probe"],
         "batch_size": 16,
     })
     resolved_cfgs["dinov3"] = d_cfg
@@ -421,6 +636,7 @@ def main(argv: list[str] | None = None) -> int:
     resolved_cfgs = {arch: revised_recipe(cfg, arch) for arch, cfg in resolved_cfgs.items()}
     recipes_map: dict[str, str] = {}
     recipes_sha: dict[str, str] = {}
+    recipe_file_sha: dict[str, str] = {}
     resource_reports_map: dict[str, str] = {}
     resource_reports_sha: dict[str, str] = {}
 
@@ -432,6 +648,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"Resolved recipe changed during validation for {arch}")
         recipes_map[arch] = str(rp)
         recipes_sha[arch] = json_digest(resolved_cfgs[arch])
+        recipe_file_sha[arch] = digest(rp)
 
         # Build per-architecture resource report bound to exact resolved recipe SHA-256 (approved=False!).
         primary_stage = {
@@ -453,17 +670,20 @@ def main(argv: list[str] | None = None) -> int:
             "checkpoint_policy_sha256": digest(ROOT / "configs/checkpoint_policy.json"),
             "recipe_path": str(rp),
             "recipe_sha256": recipes_sha[arch],
+            "recipe_file_sha256": recipe_file_sha[arch],
             "calibration_report_sha256": digest(cal_path),
+            "verified_measurements": {k: v for k, v in wt.items() if k.startswith(arch + ":")},
             "measurement_source": "final_nvme_bucketed_calibration",
             "pilot_evidence": {k: v for k, v in evidence.items() if k.startswith(arch + ":")},
-            "throughput_source": "estimated weighted blend of NVMe measurements",
+            "throughput_source": ("corrected E1/E4 screens and NVMe rectangular estimates" if arch == "dinov3"
+                                  else "estimated weighted blend of NVMe measurements"),
             "peak_reserved_bytes_nvme": w_info["peak_reserved_bytes"],
             "gpu_peak_allocated_bytes": ps.get("peak_allocated_bytes"),
             "host_peak_rss_bytes": ps.get("host_peak_rss_bytes"),
             "images_per_second": round(w_info["avg5c_ips"], 3),
             "physical_micro_batch_size": phys_b,
             "accumulation": accum,
-            "max_effective_batch_size_tested": ps.get("max_effective_batch_size_tested"),
+            "max_effective_batch_size_tested": ps.get("max_effective_batch_size_tested", phys_b * accum),
             "covers_accumulation_transitions": ps.get("covers_accumulation_transitions"),
             "dataloader": {"num_workers": 4, "persistent_workers": True, "pin_memory": True, "non_blocking": True, "prefetch_factor": 2},
         }
@@ -505,7 +725,7 @@ def main(argv: list[str] | None = None) -> int:
         overhead = STAGE_PILOT_SPECS[sk]["validation_overhead_fraction"]
         val_s = _p_val_sec(sk, overhead, train_s)
         measured_val = bool(pstages.get(sk, {}).get("full_known_validation_seconds"))
-        measured_lr = sk in pstages and sk not in {"dinov3:ssl", "dinov3:gram"}
+        accepted = sk in ACCEPTED_RATES
         monitor = planning_monitor(sk, cfg, per_epoch)
         grace_end = max([monitor.warmup, *(end for _, end in monitor.transition_windows)])
         periodic = cfg["runtime"]["checkpoint_every"] if STAGES[sk][1] == "steps" else None
@@ -533,7 +753,8 @@ def main(argv: list[str] | None = None) -> int:
             "schedule_horizon_intervals": intervals,
             "schedule_unit": spec["kind"],
             "schedule_optimizer_updates_estimate": _updates_for_stage(sk, intervals, eff_b),
-            "throughput_source": "NVMe calibration, weighted blend of four measured shapes",
+            "throughput_source": ("corrected E1/E4 screens and NVMe rectangular estimates" if sk in DINO_STAGES
+                                  else "NVMe calibration, weighted blend of four measured shapes"),
             "screening_scope": "E1/E4, known-only, foreground validation",
             "calibrated_square_ips": round(wt[sk]["E1_ips"], 2),
             "validation_time_source": "pilot_full_known_validation" if measured_val else "fallback_fraction_of_train",
@@ -549,11 +770,12 @@ def main(argv: list[str] | None = None) -> int:
             "primary_metric": monitor.primary_metric,
             "min_delta": monitor.min_delta,
             "min_delta_source": "researcher_approved_relative_floor" if monitor.mode == "min" else "policy_fixed_0.001",
-            "pilot_selected_lr_multiplier": (pstages.get(sk) or {}).get("selected_lr_multiplier") if measured_lr else None,
+            "pilot_selected_lr_multiplier": pstages[sk].get("selected_lr_multiplier") if accepted else None,
             "proposed_lr": proposed_rates[sk],
-            "lr_source": "measured_pilot_selection" if measured_lr else "reference_recipe_fallback",
-            "lr_gap": "Historical double scaling. Corrected SSL/Gram comparison pending review."
-                      if sk in {"dinov3:ssl", "dinov3:gram"} else None,
+            "configuration_status": "researcher_accepted" if accepted else "pending_researcher_review",
+            "lr_source": ("researcher_accepted" if accepted else "corrected_comparison_recommendation"
+                          if recommendation else "reference_pending_review"),
+            "lr_gap": None if accepted else "Shared SSL/Gram LR and KoLeo batch require researcher review.",
             "train_seconds_per_interval": train_s,
             "validation_seconds_per_interval": val_s,
             "scenarios": scenarios,
@@ -563,11 +785,9 @@ def main(argv: list[str] | None = None) -> int:
     queue["architecture_hours"] = architecture_hours
     queue_path = out_dir / "sequential_30run_queue.json"
     write_json(queue_path, queue)
-    classes = len(json.loads(split_path.read_text(encoding="utf-8"))["known_train"])
-    comparison = dino_comparison_plan(
-        {key: classes * DEFAULT_PILOT_SPECS[key]["train_per_class"] for key in ("dinov3:ssl", "dinov3:gram")},
-        validation_count=classes * DEFAULT_PILOT_SPECS["dinov3:ssl"]["val_per_class"])
-    comparison_path = out_dir / "dinov3_comparison_plan.json"
+    plan_path = out_dir / "dinov3_comparison_plan.json"
+    write_json(plan_path, comparison["plan"])
+    comparison_path = out_dir / "dinov3_comparison_report.json"
     write_json(comparison_path, comparison)
 
     # 3. Stage approval map template (all awaiting researcher approval).
@@ -580,19 +800,14 @@ def main(argv: list[str] | None = None) -> int:
                 sid = st["stage_id"]
                 if sid == "cache_text":
                     continue
-                if arch == "resnet50":
-                    key = f"train:{entry['experiment_id']}"
-                elif arch == "dinov3" and sid == "linear_probe":
-                    key = f"{entry['experiment_id']}:linear:gram"
-                elif arch == "siglip2" and sid == "finetune":
-                    key = f"{entry['experiment_id']}:train"
-                else:
-                    key = f"{entry['experiment_id']}:{sid}"
+                key = _approval_lookup_keys(entry, sid)[0]
                 stage_map_template[key] = {
                     "path": f"<RESEARCHER_SIGNED_APPROVAL_{entry['experiment_id']}_{sid}.json>",
                     "sha256": "<SHA256_OF_SIGNED_APPROVAL_FILE>",
                     "approved": False,
+                    "configuration_status": stage_table[f"{arch}:{sid}"]["configuration_status"],
                     "recipe_sha256": recipes_sha[arch],
+                    "recipe_file_sha256": recipe_file_sha[arch],
                     "resource_report_sha256": resource_reports_sha[arch],
                     "stage_options_sha256": stage_table[f"{arch}:{sid}"]["stage_options_sha256"],
                     "runtime_selection_sha256": json_digest(stage_table[f"{arch}:{sid}"]["runtime_selection"]),
@@ -611,6 +826,12 @@ def main(argv: list[str] | None = None) -> int:
         "pilot_authorized": False,
         "known_train_count": KNOWN_TRAIN_COUNT,
         "dinov3_lr_choice": "pending_researcher_review",
+        "dinov3_recommendation": recommendation,
+        "researcher_accepted_configurations": {key: {
+            "physical_batch_size": RECOMMENDED_BATCH[key][0],
+            "accumulation_schedule": stage_table[key]["accumulation_schedule"],
+            "lr": rate,
+        } for key, rate in ACCEPTED_RATES.items()},
         "approved_architecture_order": order,
         "ordered_experiment_ids": queue["ordered_experiment_ids"],
         "architecture_hours": architecture_hours,
@@ -632,7 +853,9 @@ def main(argv: list[str] | None = None) -> int:
             "checkpoint_policy_sha256": digest(ROOT / "configs/checkpoint_policy.json"),
             "queue_order_sha256": queue["order_sha256"],
             "queue_sha256": digest(queue_path),
-            "comparison_plan_sha256": digest(comparison_path),
+            "comparison_plan_sha256": digest(plan_path),
+            "comparison_report_sha256": digest(comparison_path),
+            "recipe_files": recipe_file_sha,
             "dataset_sha256": digest(data_path) if data_path.is_file() else None,
             "dataset_receipt_sha256": digest(args.receipt) if args.receipt.is_file() else None,
             "cohort_sha256": digest(cohort_path) if cohort_path.is_file() else None,
@@ -679,10 +902,14 @@ def main(argv: list[str] | None = None) -> int:
         "approved_architecture_order": order,
         "queue": str(queue_path),
         "queue_order_sha256": queue["order_sha256"],
-        "dinov3_comparison_plan": str(comparison_path),
+        "dinov3_comparison_plan": str(plan_path),
+        "dinov3_comparison_report": str(comparison_path),
+        "dinov3_comparison_report_sha256": digest(comparison_path),
+        "dinov3_recommendation": recommendation,
+        "researcher_accepted_configurations": budget_doc["researcher_accepted_configurations"],
         "dinov3_lr_choice": "pending_researcher_review",
         "koleo_batch_choice": "pending_researcher_review",
-        "note": "All researcher-controlled approval flags remain strictly false pending explicit researcher sign-off.",
+        "note": "Nine stage configurations accepted. DINOv3 SSL/Gram, resource reports, stage signatures, Q8 and launch await researcher approval.",
     }
     if len(stage_map_template) != 55:
         raise ValueError("Expected 55 stage approvals")
