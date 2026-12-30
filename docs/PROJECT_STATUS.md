@@ -1,4 +1,20 @@
 # Project status
+## SigLIP 2 E1 CPU pilot checkpoint (2026-12-30)
+
+- **Last updated** 2026-12-30 IST.
+- **Phase** E1 inference verification during E2 epoch 9.
+- **Approved work** E1 CPU pilot through known-validation calibration.
+- **Implementation** Verified the E1 registry, checkpoint, study metadata, receipt and approvals. Used an isolated snapshot and a single-process CPU loader with the approved bucket sampler.
+- **Files** [Verification report](SIGLIP2_E1_CPU_VERIFICATION.md) and [plan](SIGLIP2_E1_CPU_PILOT.md).
+- **Commands** Ran the isolated project Python with `-B`, four logical CPUs and CUDA hidden. Used `verified_study_metadata`, `restore_best`, `export_features` and `Features.inspect`.
+- **Measurements** 64 known-validation rows from 46 sources in 5.582 s, 11.47 instances/s and 2.25 GiB peak working set.
+- **Verification** Source hashes, raw logits, original predictions, parameter reconstruction and native scores passed. CUDA initialization was false.
+- **Limitations** The bounded sample cannot establish a canonical threshold or sustained training impact.
+- **Pending work** Export both complete known partitions, bind operation approvals, fit MLS and verify the independent calibration.
+- **Research decisions** Final held-out evaluation remains separately gated.
+- **Evidence** [Pilot measurements](SIGLIP2_E1_CPU_VERIFICATION.md) and [training progress](training-progress.md).
+- **Git** Inference used `fd4d2d2`. Training remains pinned to `fc4dc0f`.
+
 ## SSB-inspired evaluation integration (2026-12-30)
 
 - **Last updated** 2026-12-30 IST, after the 20:00 training publication.
