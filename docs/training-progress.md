@@ -1,12 +1,12 @@
 # Training progress
 
-Updated 2026-12-30T21:00:01+05:30 · seed 42 · repeat 1
+Updated 2026-12-30T22:00:01+05:30 · seed 42 · repeat 1
 
 **training** · process running · queue PID 18316 · supervisor PID 40696
 
-Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 4.0 s · pending issue posts 0
+Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 4.9 s · pending issue posts 0
 
-GPU 27% · 72 °C · VRAM 5196/20475 MiB · RAM 34.58 GiB used · disk 405.36 GiB free
+GPU 65% · 75 °C · VRAM 5196/20475 MiB · RAM 34.24 GiB used · disk 403.55 GiB free
 
 ## Architecture progress
 
@@ -24,7 +24,7 @@ GPU 27% · 72 °C · VRAM 5196/20475 MiB · RAM 34.58 GiB used · disk 405.36 Gi
 | Position | Experiment | Stage | Status | Epochs | Best | Latest | Patience left |
 |---:|---|---|---|---:|---:|---:|---:|
 | 1 | SIGLIP2-E1 | finetune | completed | 17 | 1 | 17 | 0 |
-| 2 | SIGLIP2-E2 | finetune | running | 7 | 1 | 7 | 10 |
+| 2 | SIGLIP2-E2 | finetune | running | 8 | 1 | 8 | 9 |
 | 3 | SIGLIP2-E3 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 4 | SIGLIP2-E4 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 5 | SIGLIP2-E5 | finetune | queued | 0 | unavailable | unavailable | unavailable |
@@ -84,28 +84,28 @@ Post-training evaluation unavailable.
 
 ### SIGLIP2-E2
 
-Training and validation seconds 26476.50676960002 · stage seconds 32873.1 · current epoch 8 · within-epoch progress unavailable · completion estimate unavailable
+Training and validation seconds 30263.91799060002 · stage seconds 36473.0 · current epoch 9 · within-epoch progress unavailable · completion estimate unavailable
 
-Early stopping tracking · optimizer steps 90251
+Early stopping tracking · optimizer steps 103144
 
 Best checkpoint verified · `427dab19a861d088f37792c8549d0f34f001ad658cb5eae0a85068b746841fc7`
 
-Latest checkpoint verified · `5a5441680790e2a4e5d65deb941d3e18cfab0e83f1fb7ae126fc8f6664f7a806`
+Latest checkpoint verified · `3c970e72bdab0dbacde2d70d2c9fa1dbb0102b21716f4f021a5cb94e9f1517ea`
 
 | Metric | Best | Latest |
 |---|---:|---:|
-| train_loss | 0.00149533 | 0.0002583112 |
-| train_top1 | 0.8586782 | 0.9729044 |
-| validation_loss | 0.00360458 | 0.004514271 |
-| validation_balanced_accuracy | 0.6664731 | 0.6573056 |
-| validation_top1 | 0.6362977 | 0.6260337 |
-| validation_top5 | 0.7951545 | 0.7781445 |
-| validation_macro_precision | 0.694737 | 0.7012985 |
-| validation_macro_recall | 0.6664731 | 0.6573056 |
-| validation_macro_f1 | 0.6543927 | 0.6499928 |
-| validation_auroc | 0.7531412 | 0.7145174 |
-| validation_oscr | 0.5595658 | 0.5406353 |
-| validation_pr_auc | 0.9062572 | 0.8922543 |
+| train_loss | 0.00149533 | 0.000204504 |
+| train_top1 | 0.8586782 | 0.9793638 |
+| validation_loss | 0.00360458 | 0.004714811 |
+| validation_balanced_accuracy | 0.6664731 | 0.6480472 |
+| validation_top1 | 0.6362977 | 0.6168214 |
+| validation_top5 | 0.7951545 | 0.7718337 |
+| validation_macro_precision | 0.694737 | 0.7009651 |
+| validation_macro_recall | 0.6664731 | 0.6480472 |
+| validation_macro_f1 | 0.6543927 | 0.641871 |
+| validation_auroc | 0.7531412 | 0.7134108 |
+| validation_oscr | 0.5595658 | 0.5321206 |
+| validation_pr_auc | 0.9062572 | 0.8910437 |
 | validation_tnr_at_95_tpr | unavailable | unavailable |
 
 Post-training evaluation unavailable.
