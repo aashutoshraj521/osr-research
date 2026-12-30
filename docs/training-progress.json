@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-30T15:41:55+05:30",
+  "updated_at": "2026-12-30T16:00:01+05:30",
   "training_commit": "fc4dc0f465b8f02bc201c960ff628091d0860ef2",
   "repeat": 1,
   "master_seed": 42,
@@ -410,7 +410,7 @@
       "stage": "finetune",
       "completed_epochs": 2,
       "current_epoch_progress": "unavailable",
-      "elapsed_stage_seconds": 13784.8,
+      "elapsed_stage_seconds": 14871.2,
       "latest_optimizer_step": 25786,
       "latest_epoch": 2,
       "best_epoch": 1,
@@ -2336,14 +2336,14 @@
     }
   ],
   "issues": [
-    "22 EXIF warnings recorded in training logs"
+    "23 EXIF warnings recorded in training logs"
   ],
   "monitor": {
     "task": "OSR-Phase1-SigLIP2-Hourly",
     "interval_minutes": 60,
     "status": "ok",
-    "previous_success": "unavailable",
-    "previous_commit": "unavailable",
+    "previous_success": "2026-12-30T15:41:55+05:30",
+    "previous_commit": "a62232e51207732762d32fc3f8a6e14f03d9d925",
     "pending_issue_publications": 0
   },
   "process": {
@@ -2351,16 +2351,16 @@
     "queue_pid": 18316,
     "supervisor_pid": 40696,
     "attempt": 1,
-    "heartbeat_age_seconds": 13.5,
+    "heartbeat_age_seconds": 0.4,
     "observer_active": true
   },
   "resources": {
-    "util_pct": 71,
-    "gpu_temp_c": 73,
+    "util_pct": 59,
+    "gpu_temp_c": 74,
     "vram_mib": 5196,
     "vram_total_mib": 20475,
-    "ram_used_gib": 33.71,
-    "ram_free_gib": 93.94,
+    "ram_used_gib": 32.8,
+    "ram_free_gib": 94.85,
     "disk_used_gib": 542.15,
     "disk_free_gib": 410.48
   }
