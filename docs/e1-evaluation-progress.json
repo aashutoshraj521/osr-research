@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-30T23:06:12+05:30",
+  "updated_at": "2026-12-31T00:12:12+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -7,10 +7,10 @@
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
   "phase": "running",
-  "active": "known_validation",
+  "active": "known_train",
   "stages": {
-    "known_validation": "running",
-    "known_train": "queued",
+    "known_validation": "completed",
+    "known_train": "running",
     "mls-calibration": "queued",
     "msp-fit": "queued",
     "msp-verify": "queued",
@@ -78,27 +78,27 @@
     "representation": "queued",
     "final": "queued"
   },
-  "elapsed_seconds": 1917,
+  "elapsed_seconds": 5877,
   "known_instances": {
-    "known_train": 0,
-    "known_validation": 17900
+    "known_train": 23028,
+    "known_validation": 27572
   },
   "known_targets": {
     "known_train": 412580,
     "known_validation": 27572
   },
-  "known_export_rate": 9.027,
-  "known_export_hours_remaining": 12.99,
+  "known_export_rate": 9.631,
+  "known_export_hours_remaining": 11.24,
   "training": "SIGLIP2-E2",
-  "training_epoch": 9,
-  "training_instances_per_second": 108.12,
+  "training_epoch": 10,
+  "training_instances_per_second": 97.58,
   "resources": {
-    "system_cpu_pct": 15.0,
-    "available_gib": 89.94610977172852,
-    "disk_free_gib": 403.398250579834,
-    "disk_io_mib_sec": 5.571977044086346,
-    "training_gpu_rolling_pct": 52.416666666666664,
-    "pilot_rss_gib": 2.2554664611816406
+    "system_cpu_pct": 13.4,
+    "available_gib": 89.62561416625977,
+    "disk_free_gib": 402.8332633972168,
+    "disk_io_mib_sec": 1.6822316570168918,
+    "training_gpu_rolling_pct": 55.166666666666664,
+    "pilot_rss_gib": 3.3091392517089844
   },
   "cpu_affinity": [
     44,
