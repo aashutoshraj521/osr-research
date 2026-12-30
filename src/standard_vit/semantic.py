@@ -132,8 +132,11 @@ def feature_report(reference, test, *, projection=None):
     nearest = [value for block in queries[~known].split(256) for value in (block @ centres.T).amax(1).tolist()]
     by_difficulty = defaultdict(list)
     unknown_rows = [row for row in test_rows if not row["known"]]
+    from osr.semantic import tier
+
     for row, value in zip(unknown_rows, nearest, strict=True):
-        by_difficulty[row["difficulty"] or "unlabeled"].append(value)
+        group = tier(row["difficulty"]) if row["difficulty"] else "unlabeled"
+        by_difficulty[group].append(value)
 
     def describe(values):
         return {"count": len(values), "mean_cosine": sum(values) / len(values) if values else None}

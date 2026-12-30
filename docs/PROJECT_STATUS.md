@@ -1,4 +1,20 @@
 # Project status
+## SSB-inspired evaluation integration (2026-12-30)
+
+- **Last updated** 2026-12-30 IST, after the 20:00 training publication.
+- **Phase** Evaluation software verification alongside SigLIP 2 E2 training. The monitor reported E1 complete and E2 at epoch 6.
+- **Approved work** Extend evaluation across all six architectures and prepare an E1 CPU pilot plan.
+- **Implementation** Added paired source intervals for all scalar endpoints, verified report reuse, native concept score exports, class-level CSV and plots. The study plan reuses frozen detector outputs for the primary model summaries.
+- **Files** [Scoring](models/OSR_SCORING.md), [experiment plan](EXPERIMENT_PLAN.md), [semantic analysis](SEMANTIC_ANALYSIS.md), [evaluation lifecycle](../scripts/evaluate_study.py), [tests](../tests/test_semantic_difficulty.py) and [E1 CPU plan](SIGLIP2_E1_CPU_PILOT.md).
+- **Commands** Used the isolated project virtual environment with `CUDA_VISIBLE_DEVICES=-1`, single-threaded numerical libraries and `python -B -m unittest`. Ran the semantic suite and targeted tests in `test_pretraining_integration`, `test_osr_comprehensive`, `test_standard_vit`, `test_siglip2` and `test_e1_e5_adapters`. Checked `git diff --check` and ran `build_common_evaluation_plan` on the study metadata.
+- **Measurements** 19 tests passed in 8.884 s. The study plan produced 6 architectures, 30 checkpoints, 60 primary cells, 660 detector evaluations and 1,980 group summaries. Both fit and calibration views matched per checkpoint. The two manifest copies matched after canonical JSON normalization.
+- **Verification** Parquet fixtures exercised MLS on all six model contracts and both views. Synthetic detector outputs covered all 11 routes. The tests checked tied scores, identical known instances, frozen calibration, missing tiers, duplicate rows, paired intervals, historical reports, plots, CSV and verified reuse. CUDA initialization was false.
+- **Limitations** No real checkpoint was scored. The detector fixtures establish shared evaluator behavior. Actual fitting feasibility, resource consumption and held-out performance remain unmeasured.
+- **Pending work** Use the separate CPU pilot plan for the completed E1 checkpoint when authorized. Validate artifacts before any subsequent held-out run.
+- **Research decisions** RD-026 retains Overall AUOSCR as primary. Semantic difficulty endpoints are secondary. Final test evaluation requires separate authorization.
+- **Evidence** [RD-026](RESEARCH_DECISIONS.md), [bug tracker](BUG_TRACKER.md) and [hourly progress](training-progress.md).
+- **Git** The first implementation was published at `79d6be9`. The development clone incorporated monitor commit `b5dc540` before this integration checkpoint. The training checkout is pinned at `fc4dc0f`.
+
 ## Semantic difficulty scoring checkpoint (2026-12-30)
 
 - **Last updated** 2026-12-30 IST.

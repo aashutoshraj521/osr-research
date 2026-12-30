@@ -2,6 +2,14 @@
 
 The classifier exports retain native pooled feature vectors and raw logits with model, experiment, seed, checkpoint, recipe and dataset identities. Rows include condition, partition, source and instance IDs, and WNID and class index. SigLIP 2's optional alignment export names its unit L2 representation explicitly. In the default pooled export it keeps the native attention-pooled vector. ConvNeXt V2's reconstruction-only encoder marks its spatial average and non-affine normalization and has no classifier logits.
 
+## Taxonomic proximity and operational rejection
+
+The [approved manifest](cand_700k_100uv_200u.json) provides the nearest known WNID and maximum DAG-safe WordNet Wu–Palmer similarity for every unknown test class. The [semantic join](../src/osr/semantic.py) uses the recorded `semantically_adjacent` and `semantically_distant` values for Hard and Easy. It verifies the partition and similarity evidence before scoring. Predictions, embeddings and visual distances play no role in assigning tiers.
+
+Each class contributes one point to the plot of Wu–Palmer similarity against rejection at the frozen threshold. The corresponding exploratory Spearman coefficient relates similarity to **false acceptance**, with equal weight per represented unknown class and average ranks for ties. It is null if either variable is constant. A positive coefficient indicates more false acceptances at greater taxonomic proximity. The coefficient describes association within this partition. It gives no causal estimate or measure of visual resemblance.
+
+Feature analysis reports centroid and neighbour distances separately. These measures depend on the learned representation. A named historical `unlabeled` category remains available for older representation diagnostics. Approved study scoring rejects missing or incompatible annotations. The [scoring runbook](models/OSR_SCORING.md) describes the plots, source pairing and operational threshold.
+
 ## Analyze matched held-out views
 
 Run from the repository with the pinned environment. Use the same checkpoint, feature representation and cohort in every input. Use its training image condition for the known-training reference. For SigLIP 2's unfine-tuned reference, use the fixed reference view declared by the study.

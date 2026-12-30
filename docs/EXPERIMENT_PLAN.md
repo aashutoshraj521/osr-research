@@ -70,6 +70,14 @@ The researcher authorized the corrected DINOv3 comparison on 2026-12-29 within t
 
 All 30 primary runs share the researcher-approved RD-016 700/100/200 class policy at seed 42. The [approved manifest](cand_700k_100uv_200u.json) (`approved: true`, `class_lists_sha256: 46fb70a6799d4464c83b7eccc44dca4cb485ed1eef4549aa67616978026fa4d6`) received explicit researcher sign-off on `2026-12-28`. Known training comes from official train; official validation is split by source 50/50 between known validation and known test. Proxy unknown validation is limited to explicitly approved recipe selection and final unknown test classes remain held out. Two equal taxonomic tiers use DAG-safe Wu-Palmer similarity. The six architectures and five conditions retain one initial repeat and 60 primary model/view evaluation cells. Diagnostic probes are inference-only on the final recognition checkpoints.
 
+## SSB-inspired secondary analysis approved 2026-12-30
+
+Each of the six architectures contributes five checkpoints and two common test views. The eleven detectors give 660 evaluations and 1,980 group summaries. The 30 primary experiments retain one initial repeat. Overall AUOSCR is the primary endpoint. Easy, Hard, Easy minus Hard and per-class proximity analyses are secondary. The pretrained SigLIP 2 reference is reported separately because external image-text pretraining may have exposed it to unknown classes.
+
+Within each matched architecture, seed, view and detector, report the second condition minus the first for all six approved comparisons. Prioritize E3 versus E4 for geometry-matched background removal. E1 versus E4 includes framing and geometry effects. E4 versus E5 tests the training background signal under common label-independent views. Report Hard AUOSCR, AUROC and rejection, plus the change in each Easy minus Hard gap. A negative gap change indicates a narrowing difference. Inspect both component scores to distinguish Hard improvement from Easy deterioration. Source bootstrap intervals describe test-sample variation conditional on the trained checkpoints. A single seed provides no estimate of training-seed variability.
+
+The study adapts the semantic difficulty question from [Vaze et al., Open-Set Recognition: a Good Closed-Set Classifier is All You Need?, ICLR 2022, arXiv:2110.06207](https://arxiv.org/abs/2110.06207). It uses the project's own ImageNet partition and WordNet taxonomy. The original SSB dataset has a different construction. Taxonomic proximity and visual similarity measure different properties.
+
 ## Execution decisions through 2026-12-29
 
 - **Common validation checkpoint selection (`RD-023`, Option B)**: Shared `selection_condition = "foreground"` across all 6 architectures and `E1`–`E5` (no `E5` class noise, no `unknown_test`); final evaluation retains both `original` and `foreground` views.

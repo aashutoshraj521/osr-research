@@ -555,7 +555,8 @@ def unknown_separability(
     by_diff: dict[str, Any] = {}
     from osr.semantic import tier
 
-    diff_values = [tier(row.get("difficulty")) if row["label"] < 0 else "" for row in test_rows]
+    # Historical representation reports retain unannotated samples in their own category.
+    diff_values = [tier(row["difficulty"]) if row.get("difficulty") else "unlabeled" for row in test_rows]
     for diff in sorted({diff_values[i] for i in unk_indices}):
         dmask = unknown_mask & np.asarray([dv == diff for dv in diff_values])
         entry = _summarize_group(dmask)
@@ -835,7 +836,7 @@ def plot_projection(projection: dict[str, Any], output_path: Path, *, title: str
         if easy.any():
             ax.scatter(xs[easy], ys[easy], c="#2ca02c", s=16, alpha=0.7, marker="^", label="unknown (easy)")
         if other_unk.any():
-            ax.scatter(xs[other_unk], ys[other_unk], c="#2ca02c", s=16, alpha=0.7, marker="^", label="unknown (unlabeled)")
+            ax.scatter(xs[other_unk], ys[other_unk], c="#777777", s=16, alpha=0.7, marker="o", label="unknown (unlabeled)")
         if hard.any():
             ax.scatter(xs[hard], ys[hard], c="#d62728", s=20, alpha=0.8, marker="x", label="unknown (hard/adjacent)")
 

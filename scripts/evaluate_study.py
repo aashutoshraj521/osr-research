@@ -854,7 +854,7 @@ def _publish_primary_scores(plan, logs):
         if state == "missing":
             reports = {method: read_json(source) for method, source in inputs.items()}
             scores = {method: report["metrics"] for method, report in reports.items()}
-            scores.update(scores["mls"].get("native_concept_scores", {}))
+            scores.update(scores["mls"].pop("native_concept_scores", {}))
             write_json(path, {"schema": 2, **meta, "identity": reports["mls"]["identity"], "scores": scores})
             _write_artifact_provenance(path, meta)
         logs.append({"step": f"primary:{exp}:{view}", "status": "reused_verified" if state != "missing"
@@ -871,6 +871,7 @@ def _compare_reports(plan, directory, bootstrap, scalar_rep_map):
     for det in plan["osr_detector_pipeline"]:
         families[det["architecture"], det["method"]].append(det)
     combined, exports, cohort = None, [], None
+    fingerprints = {}
     for (arch, method), detectors in sorted(families.items()):
         sources = []
         for det in detectors:
@@ -887,6 +888,10 @@ def _compare_reports(plan, directory, bootstrap, scalar_rep_map):
                             or report["detector_sha256"] != digest(det["detector_path"])
                             or report["calibration_sha256"] != digest(det["calibration_path"])):
                         raise ValueError("Evaluation report differs from its planned checkpoint, detector or calibration")
+                    cell = (identity["experiment"], view)
+                    predictions = json_digest(sorted((r["instance_id"], r["prediction"]) for r in report["rows"]))
+                    if fingerprints.setdefault(cell, (identity, predictions)) != (identity, predictions):
+                        raise ValueError("Detector reports disagree on classifier identity or original predictions")
                     binding = (report["dataset_sha256"], report["metrics"]["semantic_protocol"]["cohort_sha256"])
                     if cohort is not None and cohort != binding:
                         raise ValueError("Semantic study reports use different held-out cohorts")
@@ -895,8 +900,20 @@ def _compare_reports(plan, directory, bootstrap, scalar_rep_map):
                     sources.append((report, digest(path)))
         if not sources:
             continue
-        summary = summarize_e1_e5_comparisons([report for report, _ in sources], bootstrap=bootstrap,
-                                               scalar_representation_metrics=scalar_rep_map)
+        cache = None
+        if plan.get("semantic_protocol"):
+            meta = {"protocol": plan["semantic_protocol"], "bootstrap": bootstrap,
+                    "inputs": sorted(sha for _, sha in sources),
+                    "representation_sha256": json_digest(sorted(scalar_rep_map.items()))}
+            cache = directory / "semantic-difficulty" / "comparisons" / f"{json_digest(meta)}.json"
+        if cache and check_reusable_artifact(cache, meta) == "verified_reuse":
+            summary = read_json(cache)
+        else:
+            summary = summarize_e1_e5_comparisons([report for report, _ in sources], bootstrap=bootstrap,
+                                                   scalar_representation_metrics=scalar_rep_map)
+            if cache:
+                write_json(cache, summary)
+                _write_artifact_provenance(cache, meta)
         bundle = export_semantic(directory, sources, summary)
         if bundle:
             exports.append({"architecture": arch, "method": method, **bundle})
@@ -975,6 +992,18 @@ def _aggregate_reports(
                     "output_json": str(ep),
                     "sha256": digest(ep) if ep.is_file() else None,
                 }
+                if ep.is_file() and plan.get("semantic_protocol"):
+                    report = read_json(ep)
+                    if (report["identity"]["checkpoint_sha256"] != ckpt["checkpoint_sha256"]
+                            or report["calibration_sha256"] != digest(cp)
+                            or report["calibration"]["ovr_head_sha256"] != digest(hp)
+                            or report["view"] != view or report["threshold"] != report["calibration"]["threshold"]):
+                        raise ValueError("Incompatible OvR checkpoint or calibration evidence")
+                    ovr_evals[view]["semantic_scores"] = {
+                        role: {name: {key: group[key] for key in ("auroc", "auoscr", "unknown_rejection")}
+                               for name, group in {"overall": scores, **scores["difficulty"]}.items()}
+                        for role, scores in report["semantic_scores"].items() if scores
+                    }
             ovr_summary = {
                 "evaluator_role": "secondary_frozen_feature_ovr",
                 "counted_in_primary_660": False,
@@ -1058,6 +1087,7 @@ def _aggregate_reports(
         "repeat": repeat,
         "architecture_count": len(by_arch),
         "checkpoint_count": len(by_exp),
+        "experiments": list(by_exp),
         "primary_combinations": plan["primary_combinations"],
         "primary_detector_count": plan.get("primary_detector_count", len(OSR_METHODS)),
         "primary_detector_combinations": plan.get("primary_detector_combinations", plan["primary_combinations"] * len(OSR_METHODS)),
@@ -1068,6 +1098,7 @@ def _aggregate_reports(
         "execution_steps": len(execution_log),
         "semantic_protocol": plan.get("semantic_protocol"),
         "semantic_exports": semantic_exports or [],
+        "architecture_report_sha256": {arch: digest(path) for arch, path in arch_reports.items()},
         "primary_endpoint": "overall_auoscr",
         "reference_policy": plan.get("reference_policy"),
         "oracle_excluded_from_primary": True,
@@ -1106,6 +1137,28 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
                 f"{sorted(set(missing_approvals))[:10]}"
             )
 
+    if plan.get("semantic_protocol"):
+        if getattr(args, "bootstrap", 0) < 0:
+            raise ValueError("Bootstrap iteration count must be nonnegative")
+        previous = args.output_dir / f"repeat-{args.repeat}" / "study-report.json"
+        if previous.is_file():
+            prior = read_json(previous)
+            if (prior.get("semantic_protocol") != plan["semantic_protocol"]
+                    or prior.get("experiments") != [item["experiment_id"] for item in plan["checkpoints"]]
+                    or bool(prior.get("paired_comparisons_path")) != full_osr):
+                raise ValueError("Existing study report uses a different evaluation protocol or mode")
+            for arch, sha in prior["architecture_report_sha256"].items():
+                if digest(prior["architecture_reports"][arch]) != sha:
+                    raise ValueError("Architecture report bytes changed")
+            if full_osr:
+                path = prior["paired_comparisons_path"]
+                if digest(path) != prior["paired_comparisons_sha256"]:
+                    raise ValueError("Paired comparison report bytes changed")
+                if read_json(path)["bootstrap_iterations"] != int(getattr(args, "bootstrap", 0) or 0):
+                    raise ValueError("Bootstrap settings changed. Use a fresh output directory.")
+                for bundle in prior["semantic_exports"]:
+                    if digest(bundle["path"]) != bundle["sha256"]:
+                        raise ValueError("Semantic export index bytes changed")
     logs: list[dict[str, Any]] = []
     # Step 1-4: feature exports + Step 5: verify classifier.zip sidecar (when full_osr).
     ckpt_by_exp = {c["experiment_id"]: c for c in plan["checkpoints"]}
@@ -1121,6 +1174,8 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
                 "view": exp["view"],
                 "partition": exp["partition"],
             }
+            if plan.get("semantic_protocol"):
+                meta["semantic_protocol"] = plan["semantic_protocol"]
             logs.append(_execute_verified_step(Path(exp["output_parquet"]), meta, exp["command"], f"features:{exp['experiment_id']}:{exp['view']}:{exp['partition']}"))
         for exp_id, ckpt in ckpt_by_exp.items():
             pkg_info = _verify_classifier_package(Path(ckpt["classifier_parameters"]), ckpt["checkpoint_sha256"])

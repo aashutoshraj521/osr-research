@@ -55,7 +55,8 @@ def _paired_rows(comparisons):
         if "semantic_effects" not in pair:
             continue
         keys = {key: pair[key] for key in ("model_id", "method", "test_view", "seed", "comparison", "priority",
-                                           "left_checkpoint", "right_checkpoint", "left_detector_sha256",
+                                           "left_threshold", "right_threshold", "left_checkpoint",
+                                           "right_checkpoint", "left_detector_sha256",
                                            "right_detector_sha256", "left_calibration_sha256",
                                            "right_calibration_sha256", "score_protocol_sha256")}
         for group, effect in pair["semantic_effects"].items():
@@ -72,7 +73,9 @@ def _score_rows(report, inputs, directory, tables):
     metrics = report["metrics"]
     keys = {
         "model_id": identity["model_id"], "seed": identity["seed_identity"], "master_seed": 42,
+        "training_condition": identity["training_condition"],
         "experiment": identity["experiment"], "view": report["view"], "method": report["method"],
+        "role": report.get("role", "primary_detector"),
         "checkpoint_sha256": identity["checkpoint_sha256"], "detector_sha256": report["detector_sha256"],
         "calibration_sha256": report["calibration_sha256"], "threshold": report["threshold"],
         "dataset_sha256": report["dataset_sha256"], "score_protocol_sha256": report["score_protocol_sha256"],
@@ -80,9 +83,12 @@ def _score_rows(report, inputs, directory, tables):
         "cohort_sha256": metrics["semantic_protocol"]["cohort_sha256"], "input_sha256": inputs,
     }
     groups = {"overall": metrics, **metrics["difficulty"]}
-    plot = directory / f"{inputs}.png"
-    atomic_write(plot, lambda stream: _plot(stream, keys, groups))
-    artifact = {"plot": str(plot), "plot_sha256": digest(plot)}
+    artifact = {}
+    if "oscr_curve" in metrics:
+        suffix = "" if keys["role"] == "primary_detector" else "-" + json_digest(keys["method"])[:12]
+        plot = directory / f"{inputs}{suffix}.png"
+        atomic_write(plot, lambda stream: _plot(stream, keys, groups))
+        artifact = {"plot": str(plot), "plot_sha256": digest(plot)}
     scalar_fields = (*SEMANTIC_ENDPOINTS, "actual_test_tpr_at_95_tpr", "known_correct_and_accepted_count",
                      "known_classes", "known_sources", "known_instances", "unknown_classes", "unknown_sources",
                      "unknown_instances")
@@ -95,6 +101,14 @@ def _score_rows(report, inputs, directory, tables):
             tables["classes"].append({**keys, "group": name, "wnid": wnid,
                                       **{k: v for k, v in entry.items() if k != "most_confused_known_classes"}})
     return {**keys, **artifact}
+
+
+def _secondary_scores(report):
+    metrics = report["metrics"]
+    for method, group in metrics.get("native_concept_scores", {}).items():
+        yield method, group
+    for k, entry in metrics.get("knn_sensitivity", {}).get("settings", {}).items():
+        yield f"knn_k{k}", entry["metrics"]
 
 
 def export_semantic(directory, reports, summary):
@@ -121,7 +135,11 @@ def export_semantic(directory, reports, summary):
             cells = []
             for report, sha in sorted(sources, key=lambda item: item[1]):
                 cells.append(_score_rows(report, sha, root, tables))
-            artifacts = [{"path": cell["plot"], "sha256": cell["plot_sha256"]} for cell in cells]
+                for method, metrics in _secondary_scores(report):
+                    secondary = {**report, "method": method, "metrics": metrics, "role": "secondary",
+                                 "threshold": metrics["threshold"]}
+                    cells.append(_score_rows(secondary, sha, root, tables))
+            artifacts = [{"path": cell["plot"], "sha256": cell["plot_sha256"]} for cell in cells if "plot" in cell]
             for name, rows in tables.items():
                 if rows:
                     artifacts.append(_csv(root / f"{name}.csv", rows))

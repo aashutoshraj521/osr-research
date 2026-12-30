@@ -1,4 +1,5 @@
 # Change log
+- 2026-12-30 — Added the SSB-inspired Overall, Easy and Hard evaluation, class-level taxonomic diagnostics, paired source bootstrap intervals and hash-indexed report exports. Reused classifier features and scores across the six architectures. Corrected calibration and score unpacking in BUG-056 through BUG-058. Prepared the [SigLIP 2 E1 CPU pilot plan](SIGLIP2_E1_CPU_PILOT.md). The 19 targeted CPU checks passed.
 - 2026-12-30 — Extended the existing hourly monitor to cover all 30 experiments, publish aggregate progress to GitHub main and retain the approved training checkout. Added local push recovery, logon monitoring and report verification. The first verified update covered all 30 entries at 15:41:55 IST.
 
 

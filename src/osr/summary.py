@@ -48,6 +48,40 @@ def _prepared_sweeps(rows, selections, classes, threshold):
             for name, ids in selections.items()}
 
 
+def _class_rates(rows, sweeps, selections):
+    """Precompute class indices for weighted macro metrics on represented classes."""
+    known = sweeps["overall"].known
+    labels = np.asarray([r["label"] for r in rows])[known]
+    predictions = np.asarray([r["prediction"] for r in rows])[known]
+    count = max(labels.max(), predictions.max()) + 1
+    unknown_ids = {name: ids[~sweeps[name].known] for name, ids in selections.items()}
+    class_map = {wnid: i for i, wnid in enumerate(sorted({r["wnid"] for r in rows if r["label"] < 0}))}
+    codes = {name: np.asarray([class_map[rows[i]["wnid"]] for i in ids]) for name, ids in unknown_ids.items()}
+
+    def rates(weights):
+        sizes = np.bincount(labels, weights[known], minlength=count)
+        hits = np.bincount(labels, weights[known] * (labels == predictions), minlength=count)
+        predicted = np.bincount(predictions, weights[known], minlength=count)
+        present = sizes > 0
+        denominator = sizes + predicted
+        included = denominator > 0
+        classification = {
+            "balanced_accuracy": float(np.mean(hits[present] / sizes[present])),
+            "macro_f1": float(np.mean(2 * hits[included] / denominator[included])),
+        }
+        result = {}
+        for group, ids in unknown_ids.items():
+            sweep = sweeps[group]
+            counts = np.bincount(codes[group], weights[ids])
+            rejected = np.bincount(codes[group], weights[ids] * ~sweep.accepted[~sweep.known])
+            represented = counts > 0
+            result[group] = {**classification,
+                             "class_balanced_unknown_rejection": float(np.mean(rejected[represented] / counts[represented]))}
+        return result
+
+    return rates
+
+
 def _bootstrap(matched, original, foreground, iterations, run):
     """Draw matched sources within known/Easy/Hard. Recompute both gaps on each draw."""
     left, right = zip(*matched, strict=True)
@@ -55,6 +89,9 @@ def _bootstrap(matched, original, foreground, iterations, run):
     selections = group_indices(left, classes)
     a = _prepared_sweeps(left, selections, classes, original["threshold"])
     b = _prepared_sweeps(right, selections, classes, foreground["threshold"])
+    semantic = "semantic_protocol" in original["metrics"]
+    if semantic:
+        left_rates, right_rates = _class_rates(left, a, selections), _class_rates(right, b, selections)
     strata = defaultdict(lambda: defaultdict(list))
     for i, row in enumerate(left):
         group = "known" if row["label"] >= 0 else tier(row["difficulty"])
@@ -77,6 +114,10 @@ def _bootstrap(matched, original, foreground, iterations, run):
             l = sweep_metrics(a[group], weights[ids])
             r = sweep_metrics(b[group], weights[ids])
             effects[group] = {key: r[key] - l[key] for key in (*ENDPOINTS, "pr_auc")}
+        if semantic:
+            left_classes, right_classes = left_rates(weights), right_rates(weights)
+            for group in selections:
+                effects[group].update({k: right_classes[group][k] - value for k, value in left_classes[group].items()})
         if {"easy", "hard"} <= effects.keys():
             effects["easy_minus_hard"] = gaps(effects)
         for group, values in effects.items():
@@ -98,7 +139,12 @@ def validate_semantic_report(report):
     identity = report["identity"]
     calibration = report["calibration"]
     rows = report["rows"]
-    if (protocol.get("name") != PROTOCOL or protocol.get("manifest_sha256") != MANIFEST_SHA256
+    reference = identity.get("training_condition")
+    if reference not in {"original", "foreground"}:
+        reference = identity.get("reference_condition")
+    if (reference not in {"original", "foreground"} or calibration.get("view") != reference
+            or report["view"] not in {"original", "foreground"}
+            or protocol.get("name") != PROTOCOL or protocol.get("manifest_sha256") != MANIFEST_SHA256
             or protocol.get("class_lists_sha256") != CLASS_LISTS_SHA256 or protocol.get("master_seed") != 42
             or protocol.get("cohort_sha256") != cohort_fingerprint(rows)
             or report["dataset_sha256"] != identity["dataset_sha256"]
@@ -113,8 +159,16 @@ def validate_semantic_report(report):
     manifest = approved_manifest()
     if identity["class_to_index"] != {w: i for i, w in enumerate(manifest["known_train"])}:
         raise ValueError("Incompatible semantic class mapping")
-    group_indices(rows, 700, manifest=manifest, view=report["view"])
-    for group in (metrics, metrics["difficulty"]["easy"], metrics["difficulty"]["hard"]):
+    selections = group_indices(rows, 700, manifest=manifest, view=report["view"])
+    for name, selection in selections.items():
+        group = metrics if name == "overall" else metrics["difficulty"][name]
+        unknown = [rows[i] for i in selection if rows[i]["label"] < 0]
+        if (group["unknown_instances"] != len(unknown)
+                or group["unknown_sources"] != len({r["source_image_id"] for r in unknown})
+                or group["known_instances"] != len(selection) - len(unknown)
+                or group["unknown_classes"] != len({r["wnid"] for r in unknown})
+                or set(group["per_unknown_class"]) != {r["wnid"] for r in unknown}):
+            raise ValueError("Semantic group coverage differs from the cohort")
         if any(group.get(k) != report[k] for k in ("threshold", "calibration_sha256", "detector_sha256")):
             raise ValueError("Semantic group used a different detector or threshold")
         if any(group.get(k) != metrics[k] for k in ("known_instances", "known_classes", "known_sources",
@@ -139,9 +193,10 @@ def semantic_effects(left, right, intervals):
         effects[group] = {
             "left_metrics": x, "right_metrics": y, "right_minus_left": {k: y[k] - x[k] for k in x},
             "source_bootstrap_ci95": intervals[group] if intervals else None,
-            "endpoint_role": "primary_auoscr" if group == "overall" else "secondary",
+            "primary_metric": "auoscr" if group == "overall" else None,
         }
     return {"semantic_effects": effects,
+            "left_threshold": left["threshold"], "right_threshold": right["threshold"],
             "left_checkpoint": left["identity"]["checkpoint_sha256"],
             "right_checkpoint": right["identity"]["checkpoint_sha256"],
             "left_detector_sha256": left["detector_sha256"], "right_detector_sha256": right["detector_sha256"],
@@ -181,6 +236,9 @@ def summarize(reports, bootstrap=0):
     experiments = defaultdict(dict)
     reference = []
     dynamic = []
+    reports = list(reports)
+    if any("semantic_protocol" in r.get("metrics", {}) for r in reports):
+        return summarize_e1_e5_comparisons(reports, bootstrap=bootstrap)
     for report in reports:
         if report.get("kind") != "osr_evaluation" or report.get("schema") != 1:
             raise ValueError("Expected completed OSR evaluation reports")
@@ -268,8 +326,10 @@ def summarize_e1_e5_comparisons(
     """
     if bootstrap < 0:
         raise ValueError("Bootstrap iteration count must be nonnegative")
+    reports = list(reports)
     grouped: dict[tuple[str, str, str, str, str], dict[str, dict]] = defaultdict(dict)
     bindings, datasets = {}, set()
+    families, checkpoints, cells = {}, {}, set()
     references = []
     for report in reports:
         if report.get("kind") != "osr_evaluation" or report.get("schema") != 1:
@@ -280,6 +340,15 @@ def summarize_e1_e5_comparisons(
             validate_semantic_report(report)
             datasets.add((report["dataset_sha256"], report["metrics"]["semantic_protocol"]["cohort_sha256"]))
             binding_key = (identity["model_id"], identity["experiment"], str(identity["seed_identity"]), report["method"])
+            cell = (*binding_key, report["view"])
+            if cell in cells:
+                raise ValueError("Duplicate evaluation cell")
+            cells.add(cell)
+            if checkpoints.setdefault(binding_key[:3], identity) != identity:
+                raise ValueError("Methods disagree on classifier provenance")
+            family = (identity["model_id"], report["method"])
+            if families.setdefault(family, report["score_protocol_sha256"]) != report["score_protocol_sha256"]:
+                raise ValueError("Incompatible scoring protocols")
             value = (identity, report["detector_sha256"], report["calibration_sha256"],
                      report["threshold"], report["score_protocol_sha256"])
             if bindings.setdefault(binding_key, value) != value:
@@ -303,6 +372,8 @@ def summarize_e1_e5_comparisons(
 
     if len(datasets) > 1:
         raise ValueError("Incompatible study or held-out cohort provenance")
+    if datasets and any("semantic_protocol" not in r["metrics"] for r in reports):
+        raise ValueError("Cannot mix historical and semantic evaluation protocols")
     rep_map = scalar_representation_metrics or {}
     comparisons = []
     for key, by_cond in sorted(grouped.items()):
@@ -331,8 +402,10 @@ def summarize_e1_e5_comparisons(
                     or left_rep.get("dataset_sha256") != right_rep.get("dataset_sha256")
                     or left_rep["identity"]["class_to_index"] != right_rep["identity"]["class_to_index"]):
                 raise ValueError("Incompatible paired report provenance")
+            if semantic and left_rep["identity"]["checkpoint_sha256"] == right_rep["identity"]["checkpoint_sha256"]:
+                raise ValueError("Distinct training conditions require distinct checkpoints")
             if semantic and any(left_rep["identity"].get(k) != right_rep["identity"].get(k)
-                                for k in ("stage", "normalization", "code_revision", "software")):
+                                for k in ("stage", "normalization", "code_revision", "software", "text_cache_sha256")):
                 raise ValueError("Incompatible paired feature provenance")
             run = str((key[0], key[3], left_cond, right_cond))
             intervals = _bootstrap(matched, left_rep, right_rep, bootstrap, run) if bootstrap else None
@@ -391,5 +464,6 @@ def summarize_e1_e5_comparisons(
         "comparisons": comparisons,
         "pretrained_reference": references,
         "bootstrap_unit": "paired_source_image_within_known_easy_hard",
+        "bootstrap_master_seed": 42, "bootstrap_percentiles": [2.5, 97.5],
         "effect_direction": "right_minus_left",
     }

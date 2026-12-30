@@ -13,13 +13,18 @@ import numpy as np
 import torch
 
 from experiments.study_registry import ARCHITECTURES
-from osr.artifacts import MODEL_FEATURES
+from evaluate_study import _compare_reports, _publish_primary_scores, build_common_evaluation_plan
+from osr.semantic import MANIFEST
+from convnextv2.evaluate import FeatureArtifact
+from osr.artifacts import Features, MODEL_FEATURES
+from osr.detector import Detector
+from siglip2.evaluate import CONCEPT_SCORES, concept_scores
 from osr.config import METHODS, load_config
 from osr.evaluation import calibrate, evaluate, metrics
 from osr.reporting import export_semantic
 from osr.semantic import approved_manifest, group_indices
 from osr.summary import summarize_e1_e5_comparisons
-from standard_vit.repro import json_digest
+from standard_vit.repro import digest, json_digest, write_json
 
 
 def fixture_rows(manifest):
@@ -39,6 +44,7 @@ def fixture_rows(manifest):
 def report(rows, experiment="SIGLIP2-E3", view="original", model="siglip2_base_patch16_224", method="mls"):
     identity = {"class_to_index": {r["wnid"]: r["label"] for r in rows if r["label"] >= 0},
                 "model_id": model, "training_condition": experiment[-2:], "experiment": experiment,
+                "reference_condition": "foreground",
                 "checkpoint_sha256": json_digest(experiment), "seed_identity": 42, "dataset_sha256": "a" * 64}
     config = load_config()
     detector_hash = json_digest([experiment, method])
@@ -127,6 +133,67 @@ class SemanticDifficultyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 approved_manifest(path)
 
+    def test_parquet_exports_and_real_mls_for_all_six(self):
+        with TemporaryDirectory() as tmp:
+            for arch in ARCHITECTURES.values():
+                model = arch["model_id"]
+                width, norm = MODEL_FEATURES[model]
+                classes = {"n0": 0, "n1": 1}
+                identity = {"selection_condition": "foreground"}
+                contract = {
+                    "schema": 1, "experiment": arch["prefix"] + "-E5", "model_id": model, "seed_identity": 42,
+                    "checkpoint_sha256": "a" * 64, "recipe_sha256": "b" * 64, "feature_transform_sha256": "c" * 64,
+                    "dataset_sha256": json_digest(identity), "class_to_index": classes, "raw_logits_available": True,
+                    "clean_checkout": True, "code_revision": "d" * 40, "software": {}, "normalization": norm,
+                    "reference_condition": "foreground", "training_condition": "E5",
+                }
+                if model == "resnet50":
+                    contract["training_condition"] = contract["experiment"]
+                if model == "dinov3_vitb16":
+                    contract["teacher_sha256"] = "e" * 64
+                if model == "siglip2_base_patch16_224":
+                    contract.update(text_cache_sha256="f" * 64, concept_scores=list(CONCEPT_SCORES), mcm_temperature=1.)
+                metadata = {"osr": json.dumps({"feature_contract": contract})}
+
+                def artifact(partitions, view):
+                    test = "unknown_test" in partitions
+                    labels = [0, 1, -1, -1] if test else [0, 1]
+                    n = len(labels)
+                    ids = [f"{sorted(partitions)[0]}-{i}" for i in range(n)]
+                    batch = {"instance_id": ids, "source_image_id": ids, "source_split": ["val"] * n,
+                             "wnid": [f"n{i}" for i in range(n)], "condition": [view] * n,
+                             "partition": [("known_test" if i < 2 else "unknown_test") if test
+                                           else next(iter(partitions)) for i in range(n)],
+                             "difficulty": ["", "", "semantically_adjacent", "semantically_distant"][:n],
+                             "label": torch.tensor(labels), "box_idx": torch.zeros(n, dtype=torch.int64)}
+                    logits = torch.tensor([[.8, .1], [.1, .9], [.8, .4], [.3, .2]])[:n]
+                    extras = concept_scores(logits, logits, 1.) if "concept_scores" in contract else None
+                    path = Path(tmp) / f"{model}-{view}-{ids[0]}.parquet"
+                    with path.open("wb") as stream, FeatureArtifact(stream, metadata) as sink:
+                        sink(batch, torch.ones(n, width), logits, supplemental=extras)
+                    samples = [SimpleNamespace(instance_id=ids[i], source_id=ids[i], source_split="val",
+                                              wnid=f"n{i}", partition=batch["partition"][i],
+                                              difficulty=batch["difficulty"][i], box_idx=0, label=labels[i])
+                               for i in range(n)]
+                    cohort = SimpleNamespace(identity=identity, classes=SimpleNamespace(classes=classes), samples=samples)
+                    return Features([path], {str(path.resolve()): digest(path)}, cohort, partitions, view, 8)
+
+                with self.subTest(model=model):
+                    training = artifact({"known_train"}, "foreground")
+                    detector = Detector.fit("mls", {**load_config(), "production_enabled": True}, training)
+                    auth = SimpleNamespace(detector=detector, features=artifact({"known_validation"}, "foreground"),
+                                           detector_sha256="b" * 64, approval_sha256="a" * 64,
+                                           dataset_sha256=json_digest(identity))
+                    cal = calibrate(auth)
+                    for view in ("original", "foreground"):
+                        auth.features = artifact({"known_test", "unknown_test"}, view)
+                        scored = evaluate(auth, cal)
+                        self.assertEqual(scored["metrics"]["difficulty"]["hard"]["unknown_rejection"], 0.)
+                        self.assertEqual(scored["metrics"]["difficulty"]["easy"]["unknown_rejection"], 1.)
+                        if model == "siglip2_base_patch16_224":
+                            self.assertEqual(set(scored["metrics"]["native_concept_scores"]), set(CONCEPT_SCORES))
+                            self.assertEqual(set(cal["native_concept_calibrations"]), set(CONCEPT_SCORES))
+
     def test_all_architectures_and_detectors_share_protocol(self):
         self.assertEqual({v["model_id"] for v in ARCHITECTURES.values()}, set(MODEL_FEATURES))
         for i, method in enumerate(METHODS):
@@ -145,6 +212,19 @@ class SemanticDifficultyTests(unittest.TestCase):
                 summarize_e1_e5_comparisons(reports)
         self.assertFalse(torch.cuda.is_initialized())
 
+    def test_separate_pretrained_and_historical_reports(self):
+        reference = report(self.rows, experiment="SIGLIP2-PRETRAINED")
+        reference["identity"]["training_condition"] = None
+        reference["calibration_payload_sha256"] = json_digest(reference["calibration"])
+        summary = summarize_e1_e5_comparisons([reference])
+        self.assertFalse(summary["comparisons"])
+        self.assertTrue(summary["pretrained_reference"][0]["external_pretraining_unknown_class_exposure_possible"])
+        historical = report(self.rows)
+        historical["metrics"].pop("semantic_protocol")
+        self.assertEqual(len(summarize_e1_e5_comparisons([historical])["comparisons"]), 6)
+        with self.assertRaises(ValueError):
+            summarize_e1_e5_comparisons([historical, reference])
+
     def test_paired_bootstrap_and_provenance(self):
         left = report(self.rows)
         changed = [{**row, "score": .25} if row["difficulty"] == "semantically_adjacent" else row
@@ -155,6 +235,7 @@ class SemanticDifficultyTests(unittest.TestCase):
         hard = pair["semantic_effects"]["hard"]
         self.assertEqual(hard["right_minus_left"]["auoscr"], .5)
         self.assertEqual(hard["source_bootstrap_ci95"]["unknown_rejection"], [1., 1.])
+        self.assertEqual(hard["source_bootstrap_ci95"]["class_balanced_unknown_rejection"], [1., 1.])
         gap = pair["semantic_effects"]["easy_minus_hard"]
         self.assertEqual(gap["source_bootstrap_ci95"]["auroc"], [-.5, -.5])
         self.assertEqual(summary, summarize_e1_e5_comparisons([right, left], bootstrap=10))
@@ -165,6 +246,50 @@ class SemanticDifficultyTests(unittest.TestCase):
                 summarize_e1_e5_comparisons([left, bad])
         with self.assertRaises(ValueError):
             summarize_e1_e5_comparisons([left, left])
+
+    def test_study_plan_and_full_score_reuse(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dataset = root / "dataset.json"
+            write_json(dataset, {"selection_condition": "foreground", "class_split": str(MANIFEST)})
+            plan = build_common_evaluation_plan(data_path=dataset, output_dir=root)
+            self.assertEqual(plan["primary_combinations"], 60)
+            self.assertEqual(plan["semantic_group_count"], 1980)
+            self.assertEqual(plan["full_osr_primary_source"], "verified_detector_scores")
+            for item in plan["osr_detector_pipeline"]:
+                self.assertIn(item["calibration_view"], {"original", "foreground"})
+                self.assertEqual(item["calibration_partition"], "known_validation")
+                self.assertEqual(item["fit_partition"], "known_train")
+                self.assertEqual(set(item["evaluations"]), {"original", "foreground"})
+            plan = build_common_evaluation_plan(data_path=dataset, output_dir=root, experiment="SIGLIP2-E3")
+            plan["osr_detector_pipeline"] = [item for item in plan["osr_detector_pipeline"]
+                                             if item["method"] in {"mls", "msp", "energy"}]
+            for item in plan["osr_detector_pipeline"]:
+                detector = Path(item["detector_path"])
+                detector.parent.mkdir(parents=True, exist_ok=True)
+                detector.write_bytes(item["method"].encode())
+                for view, entry in item["evaluations"].items():
+                    result = report(self.rows, view=view, method=item["method"])
+                    result["detector_sha256"] = result["calibration"]["detector_sha256"] = digest(detector)
+                    result["calibration_payload_sha256"] = json_digest(result["calibration"])
+                    write_json(item["calibration_path"], result["calibration"])
+                    result["calibration_sha256"] = digest(item["calibration_path"])
+                    for group in (result["metrics"], *result["metrics"]["difficulty"].values()):
+                        group.update(detector_sha256=result["detector_sha256"],
+                                     calibration_sha256=result["calibration_sha256"])
+                    plan["checkpoints"][0]["checkpoint_sha256"] = result["identity"]["checkpoint_sha256"]
+                    write_json(entry["output_json"], result)
+            summary, exports = _compare_reports(plan, root, 2, {})
+            self.assertEqual(len(exports), 3)
+            self.assertEqual(len(summary["comparisons"]), 36)
+            self.assertEqual((summary, exports), _compare_reports(plan, root, 2, {}))
+            logs = []
+            _publish_primary_scores(plan, logs)
+            _publish_primary_scores(plan, logs)
+            self.assertEqual([e["status"] for e in logs[-2:]], ["reused_verified"] * 2)
+            for cell in plan["primary_evaluations"]:
+                result = json.loads(Path(cell["output_json"]).read_text(encoding="utf-8"))
+                self.assertEqual(set(result["scores"]), {"mls", "msp", "energy"})
 
     def test_csv_plots_and_resume(self):
         left, right = report(self.rows), report(self.rows, "SIGLIP2-E4")

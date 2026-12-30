@@ -125,13 +125,10 @@ def dispatch(args):
     from standard_vit.repro import digest, exclusive_writer, write_json
 
     if args.command == "summarize":
-        from .summary import summarize, summarize_e1_e5_comparisons
+        from .summary import summarize
 
         reports = [read_json(path) for path in args.results]
-        if any("semantic_protocol" in report.get("metrics", {}) for report in reports):
-            result = summarize_e1_e5_comparisons(reports, bootstrap=args.bootstrap)
-        else:
-            result = summarize(reports, bootstrap=args.bootstrap)
+        result = summarize(reports, bootstrap=args.bootstrap)
         result["inputs_sha256"] = [digest(path) for path in args.results]
         with exclusive_writer(args.output.with_suffix(args.output.suffix + ".lock")):
             if args.output.exists():

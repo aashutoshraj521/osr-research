@@ -158,8 +158,8 @@ def secondary_scores(calibration, test, classes, threshold, *, method, identity)
         return {}
     if not any(row["label"] < 0 for row in test):
         return {}
-    if any(row["partition"] != "known_validation" for row in calibration):
-        raise ValueError("Secondary thresholds require known validation only")
+    if threshold != calibration_threshold(calibration, .95):
+        raise ValueError("Secondary thresholds require the frozen known-validation 95% cutoff")
     if {row["source_image_id"] for row in calibration} & {row["source_image_id"] for row in test}:
         raise ValueError("Calibration and test sources overlap")
     detector_sha = json_digest({"method": method, "classifier": identity})
@@ -190,7 +190,7 @@ def evaluate(authorized, calibration, verification=None, *, calibration_sha256=N
     rows, sens_scores = rows_with_scores(detector, artifact, include_sensitivity=(detector.method == "knn"))
     threshold = calibration["threshold"]
     manifest = getattr(artifact, "manifest", None)
-    if manifest is not None and (calibration["target"] != .95 or calibration.get("achieved", 0) < .95):
+    if len(artifact.classes) == 700 and (calibration["target"] != .95 or calibration.get("achieved", 0) < .95):
         raise ValueError("Expected the inclusive 95% known-validation calibration")
     calibration_sha256 = calibration_sha256 or json_digest(calibration)
     eval_metrics = metrics(rows, len(artifact.classes), threshold, manifest=manifest, view=artifact.view)
@@ -216,7 +216,7 @@ def evaluate(authorized, calibration, verification=None, *, calibration_sha256=N
                 continue
             k_thr = float(sens_cals[k_str]["threshold"])
             k_rows = [{**row, "score": float(sc)} for row, sc in zip(rows, k_vals, strict=True)]
-            k_m = metrics(k_rows, len(artifact.classes), k_thr, curves=False, manifest=manifest, view=artifact.view)
+            k_m = metrics(k_rows, len(artifact.classes), k_thr, curves=True, manifest=manifest, view=artifact.view)
             bind_scores(k_m, authorized.detector_sha256, calibration_sha256)
             sens_reports[k_str] = {
                 "k": int(k_str),
