@@ -23,6 +23,9 @@ The bounded pilot entry point requires explicit researcher approval and `--autho
 Use `scripts/train_queue.py --preflight` with `--data`, `--receipt`, `--bucket-bank`, `--noise-atlas`, `--class-split`, `--class-mapping`, `--cache-dir`, `--annotation-policy`, `--recipes-map`, `--resource-reports-map`, `--approval-map` and `--budget-approval`. The two architecture maps resolve paths relative to their JSON files. Production requires a clean commit, verified SigLIP 2 assets and a budget binding the exact inputs with `approved`, `q8_production_budget_finalized` and `launch_authorized` all true.
 
 ## Stage approval
+The training and scoring commands compare the clean checkout's exact commit with the approved stage evidence. During Phase 1, hourly reporting uses a temporary index for GitHub main while the local approval-bound checkout stays pinned. The [reporting workflow](AGENT_WORKFLOW.md#hourly-reports-during-approval-bound-execution) explains the separation. The monitor grants no training or evaluation permissions.
+
+
 
 The researcher approves the complete resolved recipe and budget, class split, matched cohort, repeated-source policy and initialization. Obtain the SHA-256 of the approved JSON through the researcher's trusted channel. The hash compares bytes and cannot authenticate a name written inside the file. Use the exact fields below and values from the selected stage. JSON formatting does not affect the canonical recipe digest printed by `validate-config`.
 

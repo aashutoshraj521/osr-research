@@ -211,6 +211,15 @@ All agents and contributors must follow this permanent defect-tracking workflow 
 | `docs/DATASET_CARD.md` | Dataset architecture, storage layout, loader API, limitations, and usage constraints for `ImageNet-BBox` and `ImageNet-Instance-Foreground`. | Download commands, workflow rules, training experimental conditions. |
 
 ## 17. GitHub Synchronization
+### Hourly reports during approval-bound execution
+
+The existing Windows task `OSR-Phase1-SigLIP2-Hourly` runs the deployed [monitor](../scripts/monitor_training.py) at the top of each hour and on user logon. Use the project virtual environment and the repository root. The live task uses the C: runtime copy at `C:/OSR-Training/phase1-siglip2/monitor.py`. Run `python -B scripts/monitor_training.py --preview` for a local preview or `--hourly` to publish. The scheduler ignores overlapping starts and the monitor holds a local OS lock.
+
+During approved runs, preserve the exact training HEAD and use the same repository's temporary index to publish [JSON](training-progress.json) and [Markdown](training-progress.md) directly to GitHub main. A successful remote fetch and byte comparison verify the report. Keep the local checkout pinned until all training, recovery and evaluation checks finish. Inspect the remote changes before fast-forwarding local main and bind future approvals to the new revision. Never force-push. A pending publication is retried before the next report. A conflicting remote update requires reconciliation.
+
+The monitor reads the canonical registry and queue, the live process tree, checkpoint pointers, verified registries and recorded training and evaluation metrics. It cannot start training. The separate supervisor and event observer own recovery. Missing measurements use `unavailable`. The monitor publishes aggregate metrics and hashes only. Local diagnostics and saved publication receipts stay outside Git.
+
+
 
 After completing an approved task or checkpoint:
 1. Update relevant documentation (`PROJECT_STATUS.md`, `CHANGELOG.md`, and any task-scoped docs).

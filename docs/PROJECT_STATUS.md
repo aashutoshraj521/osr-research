@@ -1,4 +1,21 @@
 # Project status
+## Hourly training reporting (2026-12-30)
+
+- **Last updated** 2026-12-30 IST.
+- **Phase** SigLIP 2 production training, repeat 1. E1 verified, E2 running, E3–E5 queued.
+- **Approved work** Monitor all six architectures. Publish the reports hourly to main.
+- **Implementation** Reused the hourly task and issue publisher. Added a separate Git index, a retry journal and fetched-byte checks.
+- **Files** [Monitor](../scripts/monitor_training.py), [operational workflow](AGENT_WORKFLOW.md), [production approval](PRODUCTION_APPROVAL.md), [bug tracker](BUG_TRACKER.md) and [change log](CHANGELOG.md).
+- **Commands** Checked `git fetch origin`, `git status -uall`, `Get-ScheduledTaskInfo`, local process and checkpoint records, and the issue history. Ran the monitor's collection and Markdown rendering functions with the project virtual environment.
+- **Measurements** The 15:00 IST report preceded E2's second checkpoint at 15:01:24. At 15:39 IST, E1 had completed 17 epochs and E2 had completed two. The 30 entries comprised one completed, one running, three queued and 25 on hold.
+- **Verification** The live preview matched the trainer PID and all four best and latest checkpoint digests. The supervisor and event observer were active. The existing task returned zero at 15:00 IST.
+- **Limitations** The trainer logs epoch boundaries. Within-epoch progress and a reliable end time are unavailable. The local checkout remains pinned during production.
+- **Pending work** Verify the first manual publication and scheduler execution. Retain the approval-bound checkout until the final checks finish.
+- **Research decisions** The remaining 25 training runs require separate authorization.
+- **Evidence** [Issue 1](https://github.com/aashutoshraj521/osr-research/issues/1) and the [reporting workflow](AGENT_WORKFLOW.md#hourly-reports-during-approval-bound-execution).
+- **Git** Approval-bound checkout `fc4dc0f465b8f02bc201c960ff628091d0860ef2`. The reporting history advances on GitHub main.
+
+
 
 ## Final NVMe cleanup and approval rebinding (2026-12-29)
 

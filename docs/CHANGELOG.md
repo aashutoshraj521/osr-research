@@ -1,4 +1,7 @@
 # Change log
+- 2026-12-30 — Extended the existing hourly monitor to cover all 30 experiments, publish aggregate progress to GitHub main and retain the approved training checkout. Added local push recovery and report verification.
+
+
 
 - 2026-12-29 — Restricted research operations to C: on main, removed the legacy scheduled tasks, required a fresh construction destination and isolated historical source paths. Eighteen targeted tests passed. The final approval package binds the 30-run queue and 55 stages to the pushed cleanup commit with launch disabled.
 
