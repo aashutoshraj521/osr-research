@@ -26,7 +26,7 @@ def sha(path):
         return hashlib.file_digest(stream,'sha256').hexdigest()
 def save(path, value):
     temp=path.with_suffix('.tmp')
-    with temp.open('w',encoding='utf-8') as out:
+    with temp.open('w',encoding='utf-8',newline='\n') as out:
         json.dump(value,out,allow_nan=False,indent=2)
         out.flush()
         os.fsync(out.fileno())
@@ -191,7 +191,8 @@ def git(*args, data=None, index=None):
     proc = subprocess.run(['git', *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           timeout=90, env=env, cwd=ROOT)
     if proc.returncode:
-        raise RuntimeError('git ' + args[0] + ' failed: ' + proc.stderr.decode('utf-8', 'replace')[-500:])
+        reason = (proc.stderr or proc.stdout).decode('utf-8', 'replace')
+        raise RuntimeError('git ' + args[0] + ' failed: ' + reason[:500])
     return proc.stdout
 
 
@@ -648,7 +649,7 @@ def run_hourly():
             publish()
         body = markdown(data)
         save(base/'training-progress.json',data)
-        (base/'training-progress.md').write_text(body,encoding='utf-8')
+        (base/'training-progress.md').write_text(body,encoding='utf-8',newline='\n')
         push_pending()
         parent = git_text('rev-parse','refs/remotes/origin/main')
         try:
