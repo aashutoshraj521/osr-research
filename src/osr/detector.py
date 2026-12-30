@@ -106,7 +106,8 @@ class Detector:
             require_memory(self.config, peak + 3 * sum(x.nbytes for x in self.arrays.values()), "Detector score batch")
             source_index = None
         with threadpool_limits(limits=budget["cpu_threads"]):
-            for batch in artifact.batches(column, logits=needs_logits):
+            options = {"concepts": True} if self.method == "mls" and self.identity.get("concept_scores") else {}
+            for batch in artifact.batches(column, logits=needs_logits, **options):
                 primary = np.asarray([row["prediction"] for row in batch.rows])
                 values = project(batch.values, self.arrays) if column else None
                 sens = None

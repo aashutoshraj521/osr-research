@@ -215,7 +215,7 @@ def main(argv=None):
             reference_condition=ref_cond,
         )
         use_dynamic = args.bucket_bank is not None or cond_code in {"E2", "E3", "E5"}
-        cal_condition = data["selection_condition"] if condition == "E5" else condition
+        cal_condition = ref_cond
         dyn_bank = dyn_geom = None
         if use_dynamic:
             from experiments.adapters import (

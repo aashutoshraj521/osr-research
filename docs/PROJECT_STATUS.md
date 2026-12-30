@@ -1,4 +1,20 @@
 # Project status
+## Semantic difficulty scoring checkpoint (2026-12-30)
+
+- **Last updated** 2026-12-30 IST.
+- **Phase** Evaluation engineering during SigLIP 2 E2 training.
+- **Approved tasks** Implement the SSB-inspired extension on the existing 30-run study.
+- **Implementation** Added frozen tier checks, three-group scoring, paired source intervals, native scores and report exports. Corrected BUG-056 through BUG-058.
+- **Files** [Evaluation](../src/osr/evaluation.py), [semantic grouping](../src/osr/semantic.py), [summary](../src/osr/summary.py), [reporting](../src/osr/reporting.py), [orchestration](../scripts/evaluate_study.py) and six architecture scoring adapters.
+- **Commands** Used the isolated project virtual environment with CUDA hidden. Ran `python -B -m unittest test_semantic_difficulty` with five targeted scoring, planning and lifecycle regressions. Checked `git diff --check`.
+- **Measurements** 11 checks passed in 4.246 s. The fixture used 700 known and 200 unknown WNIDs, with one synthetic instance per class. All 11 score routes shared the same group logic. CUDA initialization reported false.
+- **Verification** The fixture tied Hard unknowns with knowns and returned Hard AUROC and AUOSCR of 0.5. Easy gave 1.0 for both. The operational rejection gap was 1.0. These are synthetic checks.
+- **Limitations** The detector fixtures inject scores. Real feature export, the completed checkpoint and held-out performance remain unmeasured here.
+- **Pending work** Verify the feature-backed lifecycle and write the CPU pilot and methods documentation.
+- **Research decisions** Final held-out evaluation requires separate authorization.
+- **Evidence** [Semantic tests](../tests/test_semantic_difficulty.py) and [bug tracker](BUG_TRACKER.md).
+- **Git** Built on hourly report `b308f3c`. Locate the implementation checkpoint with `git log -1 --diff-filter=A -- src/osr/semantic.py`.
+
 ## Hourly training reporting (2026-12-30)
 
 - **Last updated** 2026-12-30 IST.

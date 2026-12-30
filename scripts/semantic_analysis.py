@@ -47,6 +47,10 @@ def combine_test_shards(paths, condition):
         all_rows.extend(payload["rows"])
         all_vecs.append(payload["cls"])
         digests.append(digest(path))
+    if len(base_contract.get("class_to_index", {})) == 700:
+        from osr.semantic import approved_manifest, group_indices
+
+        group_indices(all_rows, 700, manifest=approved_manifest(), view=condition)
     combined = {
         "cls": torch.cat(all_vecs, dim=0) if len(all_vecs) > 1 else all_vecs[0],
         "rows": all_rows,
@@ -65,11 +69,9 @@ def extract_scalar_representation_summary(evaluation):
     unk = evaluation.get("unknown_separability") or {}
     unk_all = unk.get("separation_auroc_all") or {}
     by_diff = unk.get("by_difficulty") or {}
-    hard_auroc = None
-    for diff_key in ("hard", "semantically_adjacent"):
-        if diff_key in by_diff:
-            hard_auroc = (by_diff[diff_key].get("separation_auroc_vs_known") or {}).get("centroid_eu_distance")
-            break
+    def tier_auroc(name, legacy):
+        group = by_diff.get(name) or by_diff.get(legacy) or {}
+        return (group.get("separation_auroc_vs_known") or {}).get("centroid_eu_distance")
     return {
         "hit_at_1": ret.get("hit_at_1"),
         "hit_at_5": ret.get("hit_at_5"),
@@ -85,7 +87,8 @@ def extract_scalar_representation_summary(evaluation):
         "effective_rank_covariance": div.get("effective_rank_covariance"),
         "effective_rank_ratio": div.get("effective_rank_ratio"),
         "unknown_centroid_auroc": unk_all.get("centroid_eu_distance"),
-        "unknown_hard_centroid_auroc": hard_auroc,
+        "unknown_hard_centroid_auroc": tier_auroc("hard", "semantically_adjacent"),
+        "unknown_easy_centroid_auroc": tier_auroc("easy", "semantically_distant"),
     }
 
 

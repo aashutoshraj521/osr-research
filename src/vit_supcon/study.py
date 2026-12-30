@@ -642,7 +642,7 @@ def evaluate(args, profile: dict, cohort: Cohort) -> list[Path]:
         settings = run["recipe"]
         cond_code = profile["preprocessing_condition"]
         geometry, bank, _atlas = _load_dynamic_context(args, cohort, cond_code, training=False)
-        reference = settings["selection_condition"] if cond_code == "E5" else run["condition"]
+        reference = run["condition"] if run["condition"] in {"original", "foreground"} else settings["selection_condition"]
         val_loader = _eval_loader(cohort, reference, settings, {"known_validation"}, geometry=geometry, bank=bank, seed_run=run["paired_run"])
         score_cfg = {
             "energy_temperature": settings["energy_temperature"],

@@ -30,6 +30,11 @@ def bind_export(metadata, model, parameters=None):
             "representation": metadata.get("feature_representation", "pooled"),
         }),
     )
+    if model_id == "siglip2_base_patch16_224":
+        from siglip2.evaluate import CONCEPT_SCORES
+
+        contract["concept_scores"] = list(CONCEPT_SCORES)
+        contract["mcm_temperature"] = metadata["recipe"]["evaluation"]["mcm_temperature"]
     if metadata.get("teacher_sha256"):
         contract["teacher_sha256"] = metadata["teacher_sha256"]
     if metadata.get("text"):

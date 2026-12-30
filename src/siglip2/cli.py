@@ -257,7 +257,7 @@ def main(argv=None):
                              "feature_representation": args.representation}, args.representation)
         elif args.action == "evaluate":
             partitions = {"known_test", "unknown_test"}
-            cal_condition = cohort.identity["selection_condition"] if condition == "E5" else condition
+            cal_condition = ref_cond
             provenance.update(evaluation_condition=args.condition, calibration_condition=cal_condition,
                               calibration_partition="known_validation", feature_representation="pooled",
                               evaluation_partitions=sorted(partitions))

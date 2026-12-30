@@ -125,16 +125,19 @@ def dispatch(args):
     from standard_vit.repro import digest, exclusive_writer, write_json
 
     if args.command == "summarize":
-        from .summary import summarize
+        from .summary import summarize, summarize_e1_e5_comparisons
 
         reports = [read_json(path) for path in args.results]
-        result = summarize(reports, bootstrap=args.bootstrap)
+        if any("semantic_protocol" in report.get("metrics", {}) for report in reports):
+            result = summarize_e1_e5_comparisons(reports, bootstrap=args.bootstrap)
+        else:
+            result = summarize(reports, bootstrap=args.bootstrap)
         result["inputs_sha256"] = [digest(path) for path in args.results]
         with exclusive_writer(args.output.with_suffix(args.output.suffix + ".lock")):
             if args.output.exists():
                 raise ValueError("Summary output already exists")
             write_json(args.output, result)
-        return {"output": str(args.output), "groups": len(result["paired_effects"])}
+        return {"output": str(args.output), "groups": len(result.get("paired_effects", result.get("comparisons", [])))}
     if args.command in {"fit-ovr", "evaluate-ovr"}:
         import numpy as np
         from standard_vit.evidence import git_commit, validate_approval, verify_archives
@@ -209,7 +212,8 @@ def dispatch(args):
                 va_paths, dict(zip(map(str, va_paths), hashes[n_tr:], strict=True)),
                 cohort, {"known_validation"}, args.view, config["resources"]["batch_rows"],
             )
-            if tr_art.identity != va_art.identity or tr_art.identity["checkpoint_sha256"] != checkpoint_sha:
+            if (tr_art.identity != va_art.identity or tr_art.identity["checkpoint_sha256"] != checkpoint_sha
+                    or tr_art.view != tr_art.reference_view or va_art.view != va_art.reference_view):
                 raise ValueError("OvR train/val provenance or checkpoint digest mismatch")
             x_tr, tr_rows = _load_matrix(tr_art)
             x_va, va_rows = _load_matrix(va_art)
@@ -255,13 +259,16 @@ def dispatch(args):
         cal = read_json(args.calibration)
         if (head.identity != te_art.identity or head.identity.get("checkpoint_sha256") != checkpoint_sha
                 or cal.get("identity") != te_art.identity
+                or cal.get("view") != te_art.reference_view
+                or cal.get("target") != config["calibration"]["known_acceptance_target"]
                 or cal.get("ovr_head_sha256") != head_sha
                 or cal.get("dataset_sha256") != json_digest(cohort.identity)
                 or cal.get("config_sha256") != json_digest(config)):
             raise ValueError("OvR head or calibration provenance disagrees with test features or checkpoint")
         x_te, te_rows = _load_matrix(te_art)
         prim = np.asarray([int(r["prediction"]) for r in te_rows], dtype=np.int64)
-        report = evaluate_ovr(head, x_te, te_rows, cal, primary_predictions=prim)
+        report = evaluate_ovr(head, x_te, te_rows, cal, primary_predictions=prim,
+                              manifest=te_art.manifest, view=args.view, calibration_sha256=cal_sha)
         report["diagnostics"] = head.diagnostics
         report["identity"] = te_art.identity
         report["view"] = args.view
@@ -307,7 +314,8 @@ def dispatch(args):
                 result = calibrate(authorized)
             elif args.command == "evaluate":
                 result = evaluate(authorized, read_json(args.calibration),
-                                  read_json(args.verification) if args.verification else None)
+                                  read_json(args.verification) if args.verification else None,
+                                  calibration_sha256=digest(args.calibration))
             else:
                 result = verify(authorized, classifier_path=args.classifier_parameters,
                                 refit=args.refit, class_limit=args.class_limit)

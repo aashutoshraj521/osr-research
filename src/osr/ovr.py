@@ -301,6 +301,9 @@ def evaluate_ovr(
     calibration: dict[str, Any],
     *,
     primary_predictions: np.ndarray | None = None,
+    manifest=None,
+    view=None,
+    calibration_sha256=None,
 ) -> dict[str, Any]:
     """Evaluate OvR head reporting unknown rejection, OvR class predictions, and accuracy separately."""
     if calibration.get("kind") != "osr_secondary_ovr_calibration" or calibration.get("partition") != "known_validation":
@@ -328,6 +331,20 @@ def evaluate_ovr(
             raise ValueError("primary_predictions must match test rows length")
         primary_det = unknown_detection(scores, labels, prim, head.num_classes, threshold=threshold)
 
+    from .evaluation import bind_scores, metrics
+    from standard_vit.repro import json_digest
+
+    scored = [{**row, "score": float(score), "prediction": int(pred)}
+              for row, score, pred in zip(test_rows, scores, ovr_preds, strict=True)]
+    native = metrics(scored, head.num_classes, threshold, manifest=manifest, view=view)
+    fingerprint = calibration_sha256 or json_digest(calibration)
+    bind_scores(native, calibration.get("ovr_head_sha256"), fingerprint)
+    primary = None
+    if primary_predictions is not None:
+        primary = metrics([{**row, "prediction": int(pred)} for row, pred in zip(scored, prim, strict=True)],
+                          head.num_classes, threshold, manifest=manifest, view=view)
+        bind_scores(primary, calibration.get("ovr_head_sha256"), fingerprint)
+
     is_siglip2 = head.identity.get("model_id") == "siglip2_base_patch16_224"
     return {
         "schema": 1,
@@ -342,6 +359,8 @@ def evaluate_ovr(
         "threshold": threshold,
         "calibration": calibration,
         "ovr_classification": ovr_cls_metrics,
+        "calibration_sha256": fingerprint,
+        "semantic_scores": {"ovr_predictions": native, "primary_predictions": primary},
         "unknown_rejection_using_ovr_predictions": {
             k: v for k, v in ovr_detection.items() if k != "open_confusion_matrix"
         },
@@ -361,6 +380,9 @@ def evaluate_ovr(
                 "partition": r["partition"],
                 "label": int(r["label"]),
                 "ovr_prediction": int(p),
+                "wnid": r.get("wnid"),
+                "prediction": r.get("prediction"),
+                "condition": r.get("condition"),
                 "score": float(s),
                 "accepted": bool(s >= threshold),
                 "difficulty": r.get("difficulty", ""),

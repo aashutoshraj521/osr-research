@@ -46,7 +46,7 @@ class FeatureArtifact:
         if self.writer is not None:
             self.writer.close()
 
-    def write(self, batch, features, logits=None, *, classifier_input=None):
+    def write(self, batch, features, logits=None, *, classifier_input=None, supplemental=None):
         arrays = {
             key: pa.array(batch[key]) for key in
             ("instance_id", "source_image_id", "source_split", "wnid",
@@ -62,6 +62,8 @@ class FeatureArtifact:
             scores, labels = logits.max(dim=1)
             arrays["mls"] = pa.array(scores.cpu().numpy())
             arrays["prediction"] = pa.array(labels.cpu().numpy())
+        for name, scores in (supplemental or {}).items():
+            arrays[name] = pa.array(scores.detach().cpu().numpy())
         table = pa.table(arrays).replace_schema_metadata(self.metadata)
         if self.writer is None:
             self.writer = pq.ParquetWriter(self.stream, table.schema, compression="zstd")
@@ -88,7 +90,10 @@ def evaluate(model, validation, test, base, device, artifact, metadata):
     rows = []
     atomic_write(artifact, lambda stream: rows.extend(write(stream)))
     classes = len(base["class_to_index"])
+    from osr.evaluation import secondary_scores
+
     metrics = evaluate_test_rows(rows, classes, threshold)
+    metrics.update(secondary_scores(calibration, rows, classes, threshold, method="mls", identity=base))
     known = [row for row in rows if row["partition"] == "known_test"]
     by_difficulty = {}
     for difficulty in sorted({row["difficulty"] for row in rows if row["difficulty"]}):

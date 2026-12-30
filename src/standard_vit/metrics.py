@@ -95,10 +95,15 @@ def classification_from_rankings(ranked, labels, count):
     }
 
 
-def cumulative_ties(scores, mask):
+def tie_order(scores):
     order = np.argsort(-scores, kind="stable")
     sorted_scores = scores[order]
     endpoints = np.r_[np.flatnonzero(sorted_scores[1:] != sorted_scores[:-1]), len(order) - 1]
+    return order, endpoints
+
+
+def cumulative_ties(scores, mask):
+    order, endpoints = tie_order(scores)
     return np.r_[0, np.cumsum(mask[order])[endpoints]]
 
 
@@ -112,45 +117,80 @@ def pr_area(scores, positive):
     return area(tp / positive.sum(), np.r_[1., tp[1:] / (tp[1:] + fp[1:])])
 
 
+class DetectionSweep:
+    """Sort once per score vector. Bootstrap source multiplicities preserve tied score blocks."""
+
+    def __init__(self, scores, labels, predictions, num_classes, threshold):
+        scores = np.asarray(scores, dtype=np.float64)
+        labels = np.asarray(labels)
+        predictions = np.asarray(predictions)
+        if (scores.ndim != 1 or labels.shape != scores.shape or predictions.shape != scores.shape
+                or not np.isfinite(scores).all() or not math.isfinite(threshold)
+                or labels.dtype.kind not in "iu" or predictions.dtype.kind not in "iu"
+                or (labels < -1).any() or (labels >= num_classes).any()
+                or (predictions < 0).any() or (predictions >= num_classes).any()):
+            raise ValueError("Expected aligned finite scores, known class IDs and unknown labels (-1)")
+        known = labels >= 0
+        if not known.any() or known.all():
+            raise ValueError("Unknown detection needs both known and unknown examples")
+        self.order, self.endpoints = tie_order(scores)
+        self.known = known
+        self.correct = known & (labels == predictions)
+        self.accepted = scores >= threshold
+
+    def measure(self, weights=None, *, curves=True):
+        known = self.known
+        accepted = self.accepted
+        if weights is None:
+            weights = np.ones(len(known), dtype=np.int64)
+
+        def cumulative(mask):
+            return np.r_[0, np.cumsum((weights * mask)[self.order])[self.endpoints]]
+
+        tp = cumulative(known)
+        fp = cumulative(~known)
+        tpr, fpr = tp / tp[-1], fp / fp[-1]
+        ccr = cumulative(self.correct) / tp[-1]
+        index = int(np.searchsorted(tpr, .95))
+        precision = np.divide(tp, tp + fp, out=np.ones(len(tp)), where=tp + fp > 0)
+        result = {
+            "auroc": area(fpr, tpr), "oscr": area(fpr, ccr),
+            "fpr_at_95_tpr": float(fpr[index]), "tnr_at_95_tpr": float(1 - fpr[index]),
+            "actual_tpr_at_95_tpr": float(tpr[index]),
+            "pr_auc": area(tpr, precision),
+            "calibrated_known_tpr": float(weights[known & accepted].sum() / tp[-1]),
+            "calibrated_unknown_tnr": float(weights[~known & ~accepted].sum() / fp[-1]),
+            "calibrated_unknown_fpr": float(weights[~known & accepted].sum() / fp[-1]),
+            "known_correct_and_accepted": float(weights[self.correct & accepted].sum() / tp[-1]),
+            "closed_set_top1": float(weights[self.correct].sum() / tp[-1]),
+        }
+        if curves:
+            result["curve"] = {"false_positive_rate": fpr.tolist(), "true_positive_rate": tpr.tolist(),
+                               "correct_classification_rate": ccr.tolist()}
+        return result
+
+
 def unknown_detection(scores, labels, predictions, num_classes, *, threshold):
-    scores = np.asarray(scores, dtype=np.float64)
+    sweep = DetectionSweep(scores, labels, predictions, num_classes, threshold)
+    result = sweep.measure()
+    known, accepted = sweep.known, sweep.accepted
     labels = np.asarray(labels)
-    predictions = np.asarray(predictions)
-    if (scores.ndim != 1 or labels.shape != scores.shape or predictions.shape != scores.shape
-            or not np.isfinite(scores).all() or not math.isfinite(threshold)
-            or labels.dtype.kind not in "iu" or predictions.dtype.kind not in "iu"
-            or (labels < -1).any() or (labels >= num_classes).any()
-            or (predictions < 0).any() or (predictions >= num_classes).any()):
-        raise ValueError("Expected aligned finite scores, known class IDs and unknown labels (-1)")
-    known = labels >= 0
-    if not known.any() or known.all():
-        raise ValueError("Unknown detection needs both known and unknown examples")
-    tp = cumulative_ties(scores, known)
-    fp = cumulative_ties(scores, ~known)
-    tpr, fpr = tp / known.sum(), fp / (~known).sum()
-    ccr = cumulative_ties(scores, known & (labels == predictions)) / known.sum()
-    index = int(np.searchsorted(tpr, .95))
-    accepted = scores >= threshold
+    tpr = np.asarray(result["curve"]["true_positive_rate"])
+    fpr = np.asarray(result["curve"]["false_positive_rate"])
     truth = np.where(known, labels, num_classes)
     predicted = np.where(accepted, predictions, num_classes)
     matrix = confusion_matrix(truth, predicted, num_classes + 1)
-    result = {
-        "auroc": area(fpr, tpr), "oscr": area(fpr, ccr),
-        "fpr_at_95_tpr": float(fpr[index]), "tnr_at_95_tpr": float(1 - fpr[index]),
-        "actual_tpr_at_95_tpr": float(tpr[index]),
-        "pr_auc": pr_area(scores, known), "auin": pr_area(scores, known), "auout": pr_area(-scores, ~known),
+    result.pop("closed_set_top1")
+    result.pop("known_correct_and_accepted")
+    result.update({
+        "auin": result["pr_auc"], "auout": pr_area(-np.asarray(scores, dtype=np.float64), ~known),
         "balanced_detection_accuracy_test_optimum": float((.5 * (tpr + 1 - fpr)).max()),
         "balanced_detection_accuracy_calibrated": float(
             .5 * (accepted[known].mean() + (~accepted[~known]).mean())
         ),
         "open_macro_f1": macro_f1(matrix), "open_confusion_matrix": matrix.tolist(),
         "calibrated_threshold": float(threshold),
-        "calibrated_known_tpr": float(accepted[known].mean()),
-        "calibrated_unknown_tnr": float((~accepted[~known]).mean()),
-        "calibrated_unknown_fpr": float(accepted[~known].mean()),
-        "curve": {"false_positive_rate": fpr.tolist(), "true_positive_rate": tpr.tolist(),
-                  "correct_classification_rate": ccr.tolist()},
-    }
+    })
     return result
 
 

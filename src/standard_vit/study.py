@@ -454,6 +454,10 @@ def score_evaluation(calibration, test, num_classes, settings, context):
             "target": settings["known_acceptance"], "threshold": threshold, "count": len(calibration),
             "observed_acceptance": sum(row["score"] >= threshold for row in calibration) / len(calibration),
         }
+        from osr.evaluation import secondary_scores
+
+        metrics.update(secondary_scores(calibration, test, num_classes, threshold, method=score,
+                                        identity={k: v for k, v in context.items() if k != "evaluation_condition"}))
         subsets = difficulty_subsets(test)
         metrics["by_unknown_difficulty"] = {
             name: evaluate_test_rows(rows, num_classes, threshold)["unknown_detection"].get("auroc")

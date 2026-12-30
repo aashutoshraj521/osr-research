@@ -553,7 +553,9 @@ def unknown_separability(
 
     # Per-difficulty stratification (always explicitly surface hard/adjacent & easy/distant).
     by_diff: dict[str, Any] = {}
-    diff_values = [str(r.get("difficulty") or "unlabeled") for r in test_rows]
+    from osr.semantic import tier
+
+    diff_values = [tier(row.get("difficulty")) if row["label"] < 0 else "" for row in test_rows]
     for diff in sorted({diff_values[i] for i in unk_indices}):
         dmask = unknown_mask & np.asarray([dv == diff for dv in diff_values])
         entry = _summarize_group(dmask)
@@ -828,9 +830,12 @@ def plot_projection(projection: dict[str, Any], output_path: Path, *, title: str
     unk = ~is_known
     if unk.any():
         hard = unk & np.isin(diffs, ["hard", "semantically_adjacent"])
-        other_unk = unk & ~hard
+        easy = unk & np.isin(diffs, ["easy", "semantically_distant"])
+        other_unk = unk & ~(hard | easy)
+        if easy.any():
+            ax.scatter(xs[easy], ys[easy], c="#2ca02c", s=16, alpha=0.7, marker="^", label="unknown (easy)")
         if other_unk.any():
-            ax.scatter(xs[other_unk], ys[other_unk], c="#2ca02c", s=16, alpha=0.7, marker="^", label="unknown (easy/other)")
+            ax.scatter(xs[other_unk], ys[other_unk], c="#2ca02c", s=16, alpha=0.7, marker="^", label="unknown (unlabeled)")
         if hard.any():
             ax.scatter(xs[hard], ys[hard], c="#d62728", s=20, alpha=0.8, marker="x", label="unknown (hard/adjacent)")
 

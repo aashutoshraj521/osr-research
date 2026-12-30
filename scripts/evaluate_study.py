@@ -359,11 +359,19 @@ def build_common_evaluation_plan(
     study_plan = plan_study(architecture=architecture, experiment=experiment, condition=condition, repeat=repeat)
     selection_cond = "<STUDY_SELECTION_CONDITION>"
     dataset_sha: str | None = None
+    semantic_binding = None
     if data_path is not None and data_path.is_file():
         spec = read_json(data_path)
         if isinstance(spec, dict) and spec.get("selection_condition") in COMMON_TEST_VIEWS:
             selection_cond = str(spec["selection_condition"])
         dataset_sha = digest(data_path)
+        if spec.get("class_split"):
+            from osr.semantic import MANIFEST_SHA256, PROTOCOL, approved_manifest
+
+            split = data_path.parent / spec["class_split"]
+            approved_manifest(split)
+            semantic_binding = {"name": PROTOCOL, "manifest_sha256": MANIFEST_SHA256,
+                                "study_split_sha256": digest(split), "master_seed": 42}
 
     osr_cfg = load_osr_config(osr_config_path)
     osr_cfg_sha = json_digest(osr_cfg)
@@ -739,6 +747,13 @@ def build_common_evaluation_plan(
     return {
         "schema": 2,
         "orchestrator": "osr_common_evaluation_v3",
+        "semantic_protocol": semantic_binding,
+        "semantic_groups": ["overall", "easy", "hard"],
+        "semantic_group_count": expected_detector_combos * 3,
+        "primary_endpoint": "overall_auoscr",
+        "secondary_endpoints": ["easy", "hard", "easy_minus_hard"],
+        "full_osr_primary_source": "verified_detector_scores" if semantic_binding else "architecture_runner",
+        "reference_policy": {"separate": True, "external_pretraining_unknown_class_exposure_possible": True},
         "repeat": repeat,
         "architecture_count": study_plan["architecture_count"],
         "checkpoint_count": len(checkpoints),
@@ -824,6 +839,78 @@ def _execute_verified_step(
     }
 
 
+def _publish_primary_scores(plan, logs):
+    """Reuse the already scored exports in full mode, including native SigLIP 2 concepts."""
+    paths = {(d["experiment_id"], d["method"], view): Path(info["output_json"])
+             for d in plan["osr_detector_pipeline"] for view, info in d["evaluations"].items()}
+    for cell in plan["primary_evaluations"]:
+        exp, view = cell["experiment_id"], cell["test_view"]
+        inputs = {method: paths[exp, method, view] for method in ("mls", "msp", "energy")}
+        meta = {"kind": "primary_from_frozen_scores", "experiment_id": exp, "test_view": view,
+                "semantic_protocol": plan["semantic_protocol"],
+                "inputs_sha256": {method: digest(path) for method, path in inputs.items()}}
+        path = Path(cell["output_json"])
+        state = check_reusable_artifact(path, meta)
+        if state == "missing":
+            reports = {method: read_json(source) for method, source in inputs.items()}
+            scores = {method: report["metrics"] for method, report in reports.items()}
+            scores.update(scores["mls"].get("native_concept_scores", {}))
+            write_json(path, {"schema": 2, **meta, "identity": reports["mls"]["identity"], "scores": scores})
+            _write_artifact_provenance(path, meta)
+        logs.append({"step": f"primary:{exp}:{view}", "status": "reused_verified" if state != "missing"
+                     else "executed_verified", "artifact": str(path), "sha256": digest(path)})
+
+
+def _compare_reports(plan, directory, bootstrap, scalar_rep_map):
+    from osr.reporting import export_semantic
+    from osr.summary import summarize_e1_e5_comparisons
+
+    # Bound memory to one architecture/detector family, even for all 660 reports.
+    families = defaultdict(list)
+    checkpoints = {item["experiment_id"]: item for item in plan["checkpoints"]}
+    for det in plan["osr_detector_pipeline"]:
+        families[det["architecture"], det["method"]].append(det)
+    combined, exports, cohort = None, [], None
+    for (arch, method), detectors in sorted(families.items()):
+        sources = []
+        for det in detectors:
+            for view, info in det["evaluations"].items():
+                path = Path(info["output_json"])
+                report = read_json(path)
+                if plan.get("semantic_protocol"):
+                    identity = report["identity"]
+                    checkpoint = checkpoints[det["experiment_id"]]
+                    if (report["method"] != method or report["view"] != view
+                            or identity["experiment"] != det["experiment_id"]
+                            or identity["model_id"] != ARCHITECTURES[arch]["model_id"]
+                            or identity["checkpoint_sha256"] != checkpoint["checkpoint_sha256"]
+                            or report["detector_sha256"] != digest(det["detector_path"])
+                            or report["calibration_sha256"] != digest(det["calibration_path"])):
+                        raise ValueError("Evaluation report differs from its planned checkpoint, detector or calibration")
+                    binding = (report["dataset_sha256"], report["metrics"]["semantic_protocol"]["cohort_sha256"])
+                    if cohort is not None and cohort != binding:
+                        raise ValueError("Semantic study reports use different held-out cohorts")
+                    cohort = binding
+                if report.get("kind") == "osr_evaluation" and report.get("schema") == 1 and "rows" in report:
+                    sources.append((report, digest(path)))
+        if not sources:
+            continue
+        summary = summarize_e1_e5_comparisons([report for report, _ in sources], bootstrap=bootstrap,
+                                               scalar_representation_metrics=scalar_rep_map)
+        bundle = export_semantic(directory, sources, summary)
+        if bundle:
+            exports.append({"architecture": arch, "method": method, **bundle})
+        if combined is None:
+            combined = summary
+        else:
+            combined["comparisons"].extend(summary["comparisons"])
+            combined["pretrained_reference"].extend(summary["pretrained_reference"])
+    if combined is None:
+        combined = {"schema": 1, "primary_comparison": "E3_vs_E4",
+                    "status": "deferred_no_row_level_osr_reports", "comparisons": []}
+    return combined, exports
+
+
 def _aggregate_reports(
     plan: dict[str, Any],
     output_dir: Path,
@@ -831,6 +918,7 @@ def _aggregate_reports(
     execution_log: list[dict[str, Any]],
     *,
     paired_comparisons: dict[str, Any] | None = None,
+    semantic_exports: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     by_exp: dict[str, dict[str, Any]] = {}
     by_arch: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -858,7 +946,15 @@ def _aggregate_reports(
                     "sha256": digest(p) if p.is_file() else None,
                     "metrics": m,
                 }
-                if d["method"] == "knn" and isinstance(m, dict) and m.get("knn_sensitivity"):
+                if m and "semantic_protocol" in m:
+                    # Keep full curves and per-class records in the immutable per-view report.
+                    if m.get("knn_sensitivity"):
+                        knn_sens_summary[view] = {"output_json": str(p), "primary_k": m["knn_sensitivity"]["primary_k"]}
+                    for group in (m, *m["difficulty"].values()):
+                        for key in ("known_classification", "oscr_curve", "auroc_curve", "per_unknown_class",
+                                    "knn_sensitivity", "native_concept_scores"):
+                            group.pop(key, None)
+                elif d["method"] == "knn" and isinstance(m, dict) and m.get("knn_sensitivity"):
                     knn_sens_summary[view] = m["knn_sensitivity"]
             dets.append({
                 "method": d["method"],
@@ -932,7 +1028,7 @@ def _aggregate_reports(
         if paired_comparisons and paired_comparisons.get("comparisons"):
             arch_comps = [
                 c for c in paired_comparisons["comparisons"]
-                if c.get("model_id") == arch or c.get("architecture") == arch
+                if c.get("model_id") == ARCHITECTURES[arch]["model_id"] or c.get("architecture") == arch
             ]
         write_json(ap, {
             "schema": 2,
@@ -970,6 +1066,10 @@ def _aggregate_reports(
         "paired_comparisons_path": str(paired_path) if paired_path else None,
         "paired_comparisons_sha256": digest(paired_path) if paired_path else None,
         "execution_steps": len(execution_log),
+        "semantic_protocol": plan.get("semantic_protocol"),
+        "semantic_exports": semantic_exports or [],
+        "primary_endpoint": "overall_auoscr",
+        "reference_policy": plan.get("reference_policy"),
         "oracle_excluded_from_primary": True,
         "inference_only_excluded_from_60": True,
     }
@@ -978,6 +1078,7 @@ def _aggregate_reports(
         "study_report": str(study_report_path),
         "architecture_reports": arch_reports,
         "paired_comparisons": str(paired_path) if paired_path else None,
+        "semantic_exports": semantic_exports or [],
     }
 
 
@@ -1026,9 +1127,13 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
             logs.append({"step": f"verify_classifier_sidecar:{exp_id}", "status": "verified", **pkg_info})
 
     # Primary architecture-specific evaluations (60 cells across full study).
+    reuse_scores = full_osr and plan.get("semantic_protocol") is not None
     for cell in plan["primary_evaluations"]:
+        if reuse_scores:
+            continue
         meta = {
             "kind": "primary_eval",
+            "semantic_protocol": plan.get("semantic_protocol"),
             "experiment_id": cell["experiment_id"],
             "checkpoint_sha256": cell["checkpoint_sha256"],
             "recipe_sha256": cell["recipe_sha256"],
@@ -1041,6 +1146,7 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
 
     # Steps 6-8: OSR detector fit, COSTARR verify, calibrate, evaluate on both views.
     paired_comparisons = None
+    exports = []
     if full_osr:
         for det in plan["osr_detector_pipeline"]:
             ckpt = ckpt_by_exp[det["experiment_id"]]
@@ -1078,6 +1184,7 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
                 ev_meta = {
                     **fit_meta, "kind": "osr_evaluate", "detector_sha256": det_sha,
                     "calibration_sha256": cal_sha, "verification_sha256": ver_sha, "test_view": view,
+                    "semantic_protocol": plan.get("semantic_protocol"),
                 }
                 logs.append(_execute_verified_step(ev_path, ev_meta, ev["command"], f"eval:{det['experiment_id']}:{det['method']}:{view}"))
 
@@ -1121,6 +1228,7 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
                 ev_meta = {
                     **ovr_meta, "kind": "secondary_ovr_evaluate",
                     "head_sha256": head_sha, "calibration_sha256": cal_sha, "test_view": view,
+                    "semantic_protocol": plan.get("semantic_protocol"),
                 }
                 logs.append(_execute_verified_step(ev_path, ev_meta, ev["command"], f"ovr_eval:{exp_id}:{view}"))
 
@@ -1132,6 +1240,7 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
             sem_out = Path(sem["output_json"])
             sem_meta = {
                 "kind": "semantic_analysis",
+                "semantic_protocol": plan.get("semantic_protocol"),
                 "experiment_id": exp_id,
                 "checkpoint_sha256": ckpt["checkpoint_sha256"],
                 "recipe_sha256": ckpt["recipe_sha256"],
@@ -1171,32 +1280,13 @@ def execute_lifecycle(args, plan: dict[str, Any], *, full_osr: bool) -> dict[str
             else:
                 logs.append({"step": f"diag:{diag['experiment_id']}", "status": diag["status"]})
 
-        # Step 10: six-comparison paired report (E3_vs_E4 priority, scalar metrics only).
-        eval_reports = []
-        for det in plan["osr_detector_pipeline"]:
-            for view, info in det["evaluations"].items():
-                ep = Path(info["output_json"])
-                if ep.is_file():
-                    rep = read_json(ep)
-                    if rep.get("kind") == "osr_evaluation" and rep.get("schema") == 1 and "rows" in rep:
-                        eval_reports.append(rep)
-        if eval_reports:
-            from osr.summary import summarize_e1_e5_comparisons
+        paired_comparisons, exports = _compare_reports(
+            plan, args.output_dir / f"repeat-{args.repeat}", int(getattr(args, "bootstrap", 0) or 0), scalar_rep_map)
+        if reuse_scores:
+            _publish_primary_scores(plan, logs)
 
-            paired_comparisons = summarize_e1_e5_comparisons(
-                eval_reports,
-                bootstrap=int(getattr(args, "bootstrap", 0) or 0),
-                scalar_representation_metrics=scalar_rep_map,
-            )
-        else:
-            paired_comparisons = {
-                "schema": 1,
-                "primary_comparison": "E3_vs_E4",
-                "status": "deferred_no_row_level_osr_reports",
-                "comparisons": [],
-            }
-
-    agg = _aggregate_reports(plan, args.output_dir, args.repeat, logs, paired_comparisons=paired_comparisons)
+    agg = _aggregate_reports(plan, args.output_dir, args.repeat, logs, paired_comparisons=paired_comparisons,
+                             semantic_exports=exports)
     return {"plan": plan, "executed": logs, "reports": agg}
 
 
@@ -1219,7 +1309,7 @@ def main(argv=None) -> None:
     parser.add_argument("--recognition-approval-map", type=Path)
     parser.add_argument("--probes", type=Path)
     parser.add_argument("--allow-oracle-diagnostic", action="store_true")
-    parser.add_argument("--bootstrap", type=int, default=0, help="Paired source-cluster bootstrap draws for 6-comparison report")
+    parser.add_argument("--bootstrap", type=int, default=1000, help="Paired source-cluster draws, 0 disables intervals")
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--execute-primary", action="store_true")

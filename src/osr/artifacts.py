@@ -49,6 +49,13 @@ class Features:
         self.widths = {}
         expected = {sample.instance_id: sample for sample in cohort.samples if sample.partition in partitions}
         self.classes = dict(cohort.classes.classes)
+        self.manifest = None
+        if len(self.classes) == 700:
+            from .semantic import study_binding
+
+            self.manifest = study_binding(cohort)
+            if self.classes != {w: i for i, w in enumerate(self.manifest["known_train"])}:
+                raise ValueError("Incompatible known class index mapping")
         if len(self.classes) < 2 or set(self.classes.values()) != set(range(len(self.classes))):
             raise ValueError("Known-class mapping must be contiguous and include at least two classes")
         self.fingerprints = []
@@ -98,6 +105,13 @@ class Features:
                     and contract.get("reference_condition") == cohort.identity.get("selection_condition")):
                 raise ValueError("Unsupported classifier training or reference condition")
             names = set(parquet.schema_arrow.names)
+            if "concept_scores" in contract:
+                from siglip2.evaluate import CONCEPT_SCORES
+
+                if (contract["model_id"] != "siglip2_base_patch16_224"
+                        or contract["concept_scores"] != list(CONCEPT_SCORES)
+                        or not set(CONCEPT_SCORES) <= names):
+                    raise ValueError("Incompatible native concept score export")
             if not (set(ROW_FIELDS) | {"box_idx", "prediction", "features", "logits"}) <= names:
                 raise ValueError("Export lacks required row, feature or raw-logit columns")
             widths = {"features": width, "logits": len(self.classes)}
@@ -154,13 +168,15 @@ class Features:
         except KeyError as exc:
             raise ValueError(f"Export lacks {column}; re-export with the required representation") from exc
 
-    def batches(self, column, *, logits=False, label=None):
+    def batches(self, column, *, logits=False, label=None, concepts=False):
         selected = [*ROW_FIELDS, "box_idx", "prediction"]
         if column:
             self.width(column)
             selected.append(column)
         if logits:
             selected.append("logits")
+        extras = self.identity.get("concept_scores", []) if concepts else []
+        selected.extend(extras)
         for path in self.files:
             with pq.ParquetFile(path) as parquet:
                 groups = None
@@ -188,7 +204,7 @@ class Features:
                             raise ValueError(f"Nonfinite {name} values in {path}")
                         return result
 
-                    rows = raw.select([*ROW_FIELDS, "box_idx", "prediction"]).to_pylist()
+                    rows = raw.select([*ROW_FIELDS, "box_idx", "prediction", *extras]).to_pylist()
                     raw_logits = vectors("logits") if logits else None
                     if logits and any(row["prediction"] != prediction
                                       for row, prediction in zip(rows, raw_logits.argmax(axis=1), strict=True)):

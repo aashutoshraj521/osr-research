@@ -38,13 +38,16 @@ def quantiles(rows):
                     np.quantile([row["score"] for row in rows], [0, .05, .5, .95, 1]).tolist()))
 
 
-def score_results(calibration, test, classes):
+def score_results(calibration, test, classes, *, method="mls", identity=None):
+    from osr.evaluation import secondary_scores
+
     threshold = calibration_threshold(calibration)
     known = [row for row in test if row["partition"] == "known_test"]
     unknown = [row for row in test if row["partition"] == "unknown_test"]
     groups = sorted({row["difficulty"] for row in unknown if row["difficulty"]})
     return {
         **evaluate_test_rows(test, classes, threshold),
+        **secondary_scores(calibration, test, classes, threshold, method=method, identity=identity),
         "greater_is_known": True, "threshold": threshold, "calibration_size": len(calibration),
         "score_quantiles": {name: quantiles(rows) for name, rows in (
             ("known_validation", calibration), ("known_test", known), ("unknown_test", unknown)) if rows},
@@ -74,8 +77,8 @@ def evaluate(model, validation, test, base, device, output, metadata, temperatur
         with FeatureArtifact(stream, metadata) as sink:
             test_rows = predict_rows(model, batches_for(test, base, device), device, feature_sink=sink, **settings)
         result.update(
-            mls=score_results(calibration, test_rows, count),
-            energy={**score_results(calibration_energy, energy_rows(test_rows), count),
+            mls=score_results(calibration, test_rows, count, identity=base),
+            energy={**score_results(calibration_energy, energy_rows(test_rows), count, method="energy", identity=base),
                     "temperature": temperature, "knownness_convention": "negative_energy"},
             test_size=len(test_rows), feature_artifact=str(output.resolve()),
         )

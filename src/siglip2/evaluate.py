@@ -116,9 +116,15 @@ def evaluate(model, validation, test, base, device, artifact, metadata, methods,
             rows = collect(model, test, base, device, methods, temperatures=temperatures, centroids=centroids,
                            sink=sink, semantics=semantics)
         result.update(scores={
-            method: score_results(for_score(calibration, method), for_score(rows, method), model.num_classes)
+            method: score_results(for_score(calibration, method), for_score(rows, method), model.num_classes,
+                                  method=method, identity=metadata["feature_contract"])
             for method in methods
         }, test_size=len(rows))
+        if metadata["feature_contract"]["training_condition"] is None:
+            result["reference"] = {
+                "role": "unfine_tuned_siglip2", "included_in_primary_study": False,
+                "external_pretraining_unknown_class_exposure_possible": True,
+            }
         equivalent = [method for method in ("mls", "max_image_text_cosine", "max_sigmoid") if method in methods]
         if len(equivalent) > 1:
             result["same_ranking_up_to_numerical_ties"] = equivalent
@@ -153,8 +159,11 @@ def export_features(model, dataset, base, device, output, metadata, representati
     def write(stream):
         with FeatureArtifact(stream, {"osr": json.dumps(metadata)}) as sink:
             for batch in batches_for(dataset, base, device):
-                logits, pooled = model.forward_with_features(batch["image"].to(device))
-                features = pooled if representation == "pooled" else F.normalize(pooled, dim=1)
-                sink(batch, features, logits, classifier_input=classifier_input(metadata, features))
+                pooled = model.forward_features(batch["image"].to(device)).float()
+                logits, cosine, alignment = model.matching(pooled)
+                features = pooled if representation == "pooled" else alignment
+                supplemental = concept_scores(logits, cosine, base["recipe"]["evaluation"]["mcm_temperature"])
+                sink(batch, features, logits, classifier_input=classifier_input(metadata, features),
+                     supplemental=supplemental)
 
     atomic_write(output, write)

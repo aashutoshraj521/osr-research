@@ -203,8 +203,8 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
     settings = base["recipe"]
     runtime = settings["runtime"]
     batch_size = settings["linear"]["batch_size"]
-    cal_condition = base["data"]["selection_condition"] if base["condition"] == "E5" else base["condition"]
-    validation = make_dataset(samples, {"known_validation", "unknown_validation"}, cal_condition, base,
+    cal_condition = base["condition"] if base["condition"] in {"original", "foreground"} else base["data"]["selection_condition"]
+    validation = make_dataset(samples, {"known_validation"}, cal_condition, base,
                               manifest=manifest, geometry=geometry, bank=bank)
     test = make_dataset(samples, {"known_test", "unknown_test"}, test_condition, base,
                         manifest=manifest, geometry=geometry, bank=bank)
@@ -213,7 +213,11 @@ def evaluate(samples, num_classes, directory, base, source_stage, device, *,
     threshold = calibration_threshold(val_rows, target=settings["linear"]["known_acceptance"])
     rows = predict_rows(model, _eval_batches(test, runtime, device, batch_size), device,
                         score=score, temperature=1.0)
+    from osr.evaluation import secondary_scores
+
     metrics = evaluate_test_rows(rows, num_classes, threshold)
+    metrics.update(secondary_scores(val_rows, rows, num_classes, threshold, method=score,
+                                    identity={**base, "checkpoint_sha256": provenance["linear_checkpoint_sha256"]}))
     known = [row for row in rows if row["partition"] == "known_test"]
     by_difficulty = {}
     for difficulty in sorted({row["difficulty"] for row in rows if row["difficulty"]}):
