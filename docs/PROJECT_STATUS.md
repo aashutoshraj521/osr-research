@@ -1,4 +1,20 @@
 # Project status
+
+## SigLIP 2 E1 full CPU evaluation (2026-12-30)
+
+- **Last updated** 2026-12-30 IST, during E2 epoch 10.
+- **Phase** Known-validation export running. The E1 supervisor owns the remaining stages.
+- **Authorization** The researcher approved complete E1 post-training evaluation including held-out testing, the two common views, all detectors, secondary analyses and background diagnostics.
+- **Implementation** Reused the bounded pilot evidence, verified checkpoint and exported shards. The isolated supervisor binds each operation to its actual inputs. It publishes hourly through a temporary Git index.
+- **Files** [Progress](e1-evaluation-progress.md), [JSON](e1-evaluation-progress.json), [pilot](SIGLIP2_E1_CPU_VERIFICATION.md) and [evaluation CLI](../scripts/osr.py). Local execution uses the C-drive analysis workspace.
+- **Commands** The isolated project Python ran the preflight, operation parser checks and the semantic difficulty and comprehensive OSR unittest suites.
+- **Measurements** At 23:03 IST the validation export reached 16,364 of 27,572 instances. The last completed E2 epoch took 3,816 seconds. Evaluation used cores 44, 46, 48 and 50 at below-normal priority.
+- **Verification** All 18 tests passed. The startup check verified 29 committed validation shards and the class order. The manifest, dataset receipt, recipe, text vectors, bucket bank and epoch 1 checkpoint matched their hashes.
+- **Limitations** The known exports, calibrations and test results remain pending. Timing estimates use measured export rates.
+- **Continuation** Complete the canonical exports, fit and verify detectors, calibrate on known validation, then score both held-out views and run the semantic and diagnostic analyses.
+- **Research decisions** The approved 95% target, seed 42 and frozen settings apply throughout. The full known-test probe set uses swap seed 42 and excludes the oracle.
+- **Evidence** [Evaluation progress](e1-evaluation-progress.json) and [training progress](training-progress.json).
+- **Git** The evaluation feature revision is `84f2e06`. The first hourly report was `a606eec` and the training monitor published `1c36168`. The training checkout remains pinned to `fc4dc0f`.
 ## SigLIP 2 E1 CPU pilot checkpoint (2026-12-30)
 
 - **Last updated** 2026-12-30 IST.
