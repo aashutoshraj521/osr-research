@@ -1,12 +1,12 @@
 # SigLIP 2 E1 evaluation
 
-Updated 2026-12-31T08:12:06+05:30 · running · known_train
+Updated 2026-12-31T08:14:13+05:30 · paused · known_train
 
-Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 9.63 h.
+Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 9.67 h.
 
-Training SIGLIP2-E2 · last completed epoch 16 · 96.43 instances/s.
+Training SIGLIP2-E3 · first epoch baseline pending.
 
-CPU 13.3% · available RAM 90.7 GiB · free disk 399.9 GiB · disk I/O 1.3 MiB/s.
+CPU 2.4% · available RAM 95.2 GiB · free disk 399.9 GiB.
 
 | Known export | Processed | Target |
 |---|---:|---:|
@@ -15,75 +15,77 @@ CPU 13.3% · available RAM 90.7 GiB · free disk 399.9 GiB · disk I/O 1.3 MiB/s
 
 Recent export rate 9.061 instances/s. Estimated remaining known export time 4.63 h.
 
+Evaluation is waiting for the training workers and a completed epoch baseline before resuming.
+
 | Stage | Status |
 |---|---|
 | known_validation | completed |
-| known_train | running |
-| mls-calibration | queued |
-| msp-fit | queued |
-| msp-verify | queued |
-| msp-calibration | queued |
-| energy-fit | queued |
-| energy-verify | queued |
-| energy-calibration | queued |
-| euclidean-fit | queued |
-| euclidean-verify | queued |
-| euclidean-calibration | queued |
-| cosine-fit | queued |
-| cosine-verify | queued |
-| cosine-calibration | queued |
-| gaussian-fit | queued |
-| gaussian-verify | queued |
-| gaussian-calibration | queued |
-| mahalanobis-fit | queued |
-| mahalanobis-verify | queued |
-| mahalanobis-calibration | queued |
-| costarr-fit | queued |
-| costarr-verify | queued |
-| costarr-calibration | queued |
-| openmax-fit | queued |
-| openmax-verify | queued |
-| openmax-calibration | queued |
-| knn-fit | queued |
-| knn-verify | queued |
-| knn-calibration | queued |
-| gmm-fit | queued |
-| gmm-verify | queued |
-| gmm-calibration | queued |
-| ovr-fit | queued |
-| original-known_test | queued |
-| original-unknown_test | queued |
-| foreground-known_test | queued |
-| foreground-unknown_test | queued |
-| mls-original | queued |
-| mls-foreground | queued |
-| msp-original | queued |
-| msp-foreground | queued |
-| energy-original | queued |
-| energy-foreground | queued |
-| euclidean-original | queued |
-| euclidean-foreground | queued |
-| cosine-original | queued |
-| cosine-foreground | queued |
-| gaussian-original | queued |
-| gaussian-foreground | queued |
-| mahalanobis-original | queued |
-| mahalanobis-foreground | queued |
-| costarr-original | queued |
-| costarr-foreground | queued |
-| openmax-original | queued |
-| openmax-foreground | queued |
-| knn-original | queued |
-| knn-foreground | queued |
-| gmm-original | queued |
-| gmm-foreground | queued |
-| ovr-original | queued |
-| ovr-foreground | queued |
-| scores | queued |
-| diagnostics | queued |
-| semantic-original | queued |
-| semantic-foreground | queued |
-| representation | queued |
-| final | queued |
+| known_train | paused |
+| mls-calibration | deferred |
+| msp-fit | deferred |
+| msp-verify | deferred |
+| msp-calibration | deferred |
+| energy-fit | deferred |
+| energy-verify | deferred |
+| energy-calibration | deferred |
+| euclidean-fit | deferred |
+| euclidean-verify | deferred |
+| euclidean-calibration | deferred |
+| cosine-fit | deferred |
+| cosine-verify | deferred |
+| cosine-calibration | deferred |
+| gaussian-fit | deferred |
+| gaussian-verify | deferred |
+| gaussian-calibration | deferred |
+| mahalanobis-fit | deferred |
+| mahalanobis-verify | deferred |
+| mahalanobis-calibration | deferred |
+| costarr-fit | deferred |
+| costarr-verify | deferred |
+| costarr-calibration | deferred |
+| openmax-fit | deferred |
+| openmax-verify | deferred |
+| openmax-calibration | deferred |
+| knn-fit | deferred |
+| knn-verify | deferred |
+| knn-calibration | deferred |
+| gmm-fit | deferred |
+| gmm-verify | deferred |
+| gmm-calibration | deferred |
+| ovr-fit | deferred |
+| original-known_test | deferred |
+| original-unknown_test | deferred |
+| foreground-known_test | deferred |
+| foreground-unknown_test | deferred |
+| mls-original | deferred |
+| mls-foreground | deferred |
+| msp-original | deferred |
+| msp-foreground | deferred |
+| energy-original | deferred |
+| energy-foreground | deferred |
+| euclidean-original | deferred |
+| euclidean-foreground | deferred |
+| cosine-original | deferred |
+| cosine-foreground | deferred |
+| gaussian-original | deferred |
+| gaussian-foreground | deferred |
+| mahalanobis-original | deferred |
+| mahalanobis-foreground | deferred |
+| costarr-original | deferred |
+| costarr-foreground | deferred |
+| openmax-original | deferred |
+| openmax-foreground | deferred |
+| knn-original | deferred |
+| knn-foreground | deferred |
+| gmm-original | deferred |
+| gmm-foreground | deferred |
+| ovr-original | deferred |
+| ovr-foreground | deferred |
+| scores | deferred |
+| diagnostics | deferred |
+| semantic-original | deferred |
+| semantic-foreground | deferred |
+| representation | deferred |
+| final | deferred |
 
 [Machine-readable progress](e1-evaluation-progress.json) · [Training report](training-progress.md)
