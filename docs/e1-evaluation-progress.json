@@ -1,17 +1,17 @@
 {
-  "updated_at": "2026-12-31T17:37:34+05:30",
+  "updated_at": "2026-12-31T18:30:23+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
   "checkpoint_sha256": "230805a3273e8690bb617c4183c77157e0d655703b1750335bbd0af3703130da",
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
-  "phase": "blocked",
+  "phase": "paused",
   "active": "mls-calibration",
   "stages": {
     "known_validation": "completed",
     "known_train": "completed",
-    "mls-calibration": "blocked",
+    "mls-calibration": "paused",
     "msp-fit": "deferred",
     "msp-verify": "deferred",
     "msp-calibration": "deferred",
@@ -78,7 +78,7 @@
     "representation": "deferred",
     "final": "deferred"
   },
-  "elapsed_seconds": 68599,
+  "elapsed_seconds": 71769,
   "known_instances": {
     "known_train": 412580,
     "known_validation": 27572
@@ -114,5 +114,5 @@
     "unknown_test": 15534
   },
   "reason": "See local evaluation log for the recorded failure or resource limit.",
-  "stage_elapsed_seconds": 0
+  "stage_elapsed_seconds": 15
 }

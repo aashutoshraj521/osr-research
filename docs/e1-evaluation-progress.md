@@ -1,8 +1,8 @@
 # SigLIP 2 E1 evaluation
 
-Updated 2026-12-31T17:37:34+05:30 · blocked · mls-calibration
+Updated 2026-12-31T18:30:23+05:30 · paused · mls-calibration
 
-Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 19.06 h.
+Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 19.94 h.
 
 Training SIGLIP2-E3 · last completed epoch 4 · 63.21 instances/s.
 
@@ -19,7 +19,7 @@ See local evaluation log for the recorded failure or resource limit.
 |---|---|
 | known_validation | completed |
 | known_train | completed |
-| mls-calibration | blocked |
+| mls-calibration | paused |
 | msp-fit | deferred |
 | msp-verify | deferred |
 | msp-calibration | deferred |
