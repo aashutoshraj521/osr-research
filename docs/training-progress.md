@@ -1,12 +1,12 @@
 # Training progress
 
-Updated 2027-01-01T03:00:02+05:30 · seed 42 · repeat 1
+Updated 2027-01-01T04:00:02+05:30 · seed 42 · repeat 1
 
 **training** · process running · queue PID 18316 · supervisor PID 40696
 
-Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 60169.7 s · pending issue posts 0
+Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 63769.7 s · pending issue posts 0
 
-GPU 45% · 66 °C · VRAM 5203/20475 MiB · RAM 36.19 GiB used · disk 391.32 GiB free
+GPU 43% · 68 °C · VRAM 5203/20475 MiB · RAM 40.86 GiB used · disk 391.31 GiB free
 
 ## Architecture progress
 
@@ -25,7 +25,7 @@ GPU 45% · 66 °C · VRAM 5203/20475 MiB · RAM 36.19 GiB used · disk 391.32 Gi
 |---:|---|---|---|---:|---:|---:|---:|
 | 1 | SIGLIP2-E1 | finetune | completed | 17 | 1 | 17 | 0 |
 | 2 | SIGLIP2-E2 | finetune | completed | 17 | 1 | 17 | 0 |
-| 3 | SIGLIP2-E3 | finetune | running | 9 | 8 | 9 | 11 |
+| 3 | SIGLIP2-E3 | finetune | running | 10 | 8 | 10 | 10 |
 | 4 | SIGLIP2-E4 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 5 | SIGLIP2-E5 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 6 | RESNET-E1 | train | on hold | 0 | unavailable | unavailable | unavailable |
@@ -112,28 +112,28 @@ Post-training evaluation unavailable.
 
 ### SIGLIP2-E3
 
-Training and validation seconds 58143.24462370004 · stage seconds 68672.3 · current epoch 10 · within-epoch progress unavailable · completion estimate unavailable
+Training and validation seconds 64839.95170200002 · stage seconds 72281.9 · current epoch 11 · within-epoch progress unavailable · completion estimate unavailable
 
-Early stopping tracking · optimizer steps 116037
+Early stopping tracking · optimizer steps 128930
 
 Best checkpoint verified · `e010616a93cae9171706a910e0e1240641fa1260882479118027f55f7854a115`
 
-Latest checkpoint verified · `005110e4bc5d8183b2b302527e5747ea3ad33ff892f6300f89484592854408b2`
+Latest checkpoint verified · `778184b44fdc39f582c3350be4b43fbffa9687a92e8f573c5649b650c4dbc289`
 
 | Metric | Best | Latest |
 |---|---:|---:|
-| train_loss | 0.0002275546 | 0.0001812462 |
-| train_top1 | 0.9755875 | 0.9810217 |
-| validation_loss | 0.003246005 | 0.003350122 |
-| validation_balanced_accuracy | 0.738152 | 0.7351852 |
-| validation_top1 | 0.7255549 | 0.721783 |
-| validation_top5 | 0.8712825 | 0.8704845 |
-| validation_macro_precision | 0.7631872 | 0.7557467 |
-| validation_macro_recall | 0.738152 | 0.7351852 |
-| validation_macro_f1 | 0.7346726 | 0.7304652 |
-| validation_auroc | 0.7547064 | 0.7584806 |
-| validation_oscr | 0.6188608 | 0.6211205 |
-| validation_pr_auc | 0.9061391 | 0.9094302 |
+| train_loss | 0.0002275546 | 0.0001398121 |
+| train_top1 | 0.9755875 | 0.9858111 |
+| validation_loss | 0.003246005 | 0.003462471 |
+| validation_balanced_accuracy | 0.738152 | 0.7330112 |
+| validation_top1 | 0.7255549 | 0.7218918 |
+| validation_top5 | 0.8712825 | 0.8673292 |
+| validation_macro_precision | 0.7631872 | 0.7595528 |
+| validation_macro_recall | 0.738152 | 0.7330112 |
+| validation_macro_f1 | 0.7346726 | 0.731294 |
+| validation_auroc | 0.7547064 | 0.7554027 |
+| validation_oscr | 0.6188608 | 0.6191849 |
+| validation_pr_auc | 0.9061391 | 0.907177 |
 | validation_tnr_at_95_tpr | unavailable | unavailable |
 
 Post-training evaluation unavailable.
@@ -143,6 +143,6 @@ Post-training evaluation unavailable.
 - Supervisor absent
 - Training event observer absent
 - Supervisor resource heartbeat is stale
-- 48 EXIF warnings recorded in training logs
+- 49 EXIF warnings recorded in training logs
 
 Full epoch histories and recorded recovery events are in the [JSON report](training-progress.json).
