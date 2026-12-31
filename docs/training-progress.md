@@ -1,12 +1,12 @@
 # Training progress
 
-Updated 2026-12-31T09:00:02+05:30 · seed 42 · repeat 1
+Updated 2026-12-31T10:00:01+05:30 · seed 42 · repeat 1
 
 **training** · process running · queue PID 18316 · supervisor PID 40696
 
-Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 7.4 s · pending issue posts 0
+Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 8.5 s · pending issue posts 0
 
-GPU 0% · 38 °C · VRAM 1682/20475 MiB · RAM 32.33 GiB used · disk 399.9 GiB free
+GPU 34% · 68 °C · VRAM 5089/20475 MiB · RAM 38.92 GiB used · disk 399.9 GiB free
 
 ## Architecture progress
 
@@ -25,7 +25,7 @@ GPU 0% · 38 °C · VRAM 1682/20475 MiB · RAM 32.33 GiB used · disk 399.9 GiB 
 |---:|---|---|---|---:|---:|---:|---:|
 | 1 | SIGLIP2-E1 | finetune | completed | 17 | 1 | 17 | 0 |
 | 2 | SIGLIP2-E2 | finetune | completed | 17 | 1 | 17 | 0 |
-| 3 | SIGLIP2-E3 | finetune | running | 0 | unavailable | unavailable | unavailable |
+| 3 | SIGLIP2-E3 | finetune | running | unavailable | unavailable | unavailable | unavailable |
 | 4 | SIGLIP2-E4 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 5 | SIGLIP2-E5 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 6 | RESNET-E1 | train | on hold | 0 | unavailable | unavailable | unavailable |
@@ -112,7 +112,7 @@ Post-training evaluation unavailable.
 
 ### SIGLIP2-E3
 
-Training and validation seconds unavailable · stage seconds 3871.1 · current epoch unavailable · within-epoch progress unavailable · completion estimate unavailable
+Training and validation seconds unavailable · stage seconds 7471.7 · current epoch unavailable · within-epoch progress unavailable · completion estimate unavailable
 
 Early stopping unavailable · optimizer steps unavailable
 
