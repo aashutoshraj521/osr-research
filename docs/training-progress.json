@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-31T05:00:01+05:30",
+  "updated_at": "2026-12-31T06:00:01+05:30",
   "training_commit": "fc4dc0f465b8f02bc201c960ff628091d0860ef2",
   "repeat": 1,
   "master_seed": 42,
@@ -408,28 +408,28 @@
     },
     {
       "stage": "finetune",
-      "completed_epochs": 14,
+      "completed_epochs": 15,
       "current_epoch_progress": "unavailable",
-      "elapsed_stage_seconds": 61674.3,
-      "latest_optimizer_step": 180502,
-      "latest_epoch": 14,
+      "elapsed_stage_seconds": 65273.4,
+      "latest_optimizer_step": 193395,
+      "latest_epoch": 15,
       "best_epoch": 1,
       "latest_metrics": {
-        "train_loss": 4.374370930199233e-05,
-        "train_top1": 0.9964394438842783,
-        "validation_loss": 0.005406869203482515,
-        "validation_balanced_accuracy": 0.6602260385977131,
-        "validation_top1": 0.6265051501523284,
-        "validation_top5": 0.7730668794429131,
-        "validation_macro_precision": 0.6988341657286453,
-        "validation_macro_recall": 0.6602260385977131,
-        "validation_macro_f1": 0.6512937348861491,
-        "validation_auroc": 0.7180216865743864,
-        "validation_oscr": 0.5419841317682185,
-        "validation_pr_auc": 0.8922800181837841,
+        "train_loss": 3.472910778891674e-05,
+        "train_top1": 0.9973289769642442,
+        "validation_loss": 0.005554597436511063,
+        "validation_balanced_accuracy": 0.6581577938477736,
+        "validation_top1": 0.6233135064558247,
+        "validation_top5": 0.7723052371971565,
+        "validation_macro_precision": 0.7013079646606535,
+        "validation_macro_recall": 0.6581577938477736,
+        "validation_macro_f1": 0.6517990917679921,
+        "validation_auroc": 0.7154029085825885,
+        "validation_oscr": 0.5381684619415041,
+        "validation_pr_auc": 0.8906943405294773,
         "validation_tnr_at_95_tpr": "unavailable",
-        "train_positive_pair_mean": 0.01671128472802779,
-        "train_negative_pair_mean": 1.9898873571874457e-05
+        "train_positive_pair_mean": 0.013336083152226933,
+        "train_negative_pair_mean": 1.5699989995018482e-05
       },
       "best_metrics": {
         "train_loss": 0.0014953304613049983,
@@ -451,7 +451,7 @@
       "early_stopping": {
         "metric": "validation_balanced_accuracy",
         "patience": 15,
-        "remaining": 3,
+        "remaining": 2,
         "status": "tracking"
       },
       "best_checkpoint": {
@@ -460,9 +460,9 @@
       },
       "latest_checkpoint": {
         "status": "verified",
-        "sha256": "219fd2071c983693bf871760153596b8658c7cc568bd548fb9cec4c9bdbc13de"
+        "sha256": "2880286db54609e1d103d6a6e804abe056eee3900b00537c9a0fe0c75d182c11"
       },
-      "elapsed_epoch_seconds": 55488.591063800035,
+      "elapsed_epoch_seconds": 59764.813869000034,
       "estimated_completion": "unavailable",
       "epoch_history": [
         {
@@ -716,11 +716,29 @@
           "train_top1": 0.9964394438842783,
           "epoch": 14,
           "seconds": 4271.361994900013
+        },
+        {
+          "validation_balanced_accuracy": 0.6581577938477736,
+          "validation_macro_recall": 0.6581577938477736,
+          "validation_macro_precision": 0.7013079646606535,
+          "validation_top1": 0.6233135064558247,
+          "validation_top5": 0.7723052371971565,
+          "validation_macro_f1": 0.6517990917679921,
+          "validation_loss": 0.005554597436511063,
+          "validation_oscr": 0.5381684619415041,
+          "validation_auroc": 0.7154029085825885,
+          "validation_pr_auc": 0.8906943405294773,
+          "train_loss": 3.472910778891674e-05,
+          "train_positive_pair_mean": 0.013336083152226933,
+          "train_negative_pair_mean": 1.5699989995018482e-05,
+          "train_top1": 0.9973289769642442,
+          "epoch": 15,
+          "seconds": 4276.222805199999
         }
       ],
       "trainer_pid": 47384,
       "resumed": false,
-      "current_epoch": 15,
+      "current_epoch": 16,
       "architecture": "siglip2",
       "experiment_id": "SIGLIP2-E2",
       "condition": "E2",
@@ -2552,14 +2570,14 @@
     }
   ],
   "issues": [
-    "34 EXIF warnings recorded in training logs"
+    "36 EXIF warnings recorded in training logs"
   ],
   "monitor": {
     "task": "OSR-Phase1-SigLIP2-Hourly",
     "interval_minutes": 60,
     "status": "ok",
-    "previous_success": "2026-12-31T04:00:01+05:30",
-    "previous_commit": "793ef7fa2da964fa6322983ce6d8102e437c4b08",
+    "previous_success": "2026-12-31T05:00:01+05:30",
+    "previous_commit": "481b24011d8fe8f0cf5bcd23031d28a0d8958ee6",
     "pending_issue_publications": 0
   },
   "process": {
@@ -2567,17 +2585,17 @@
     "queue_pid": 18316,
     "supervisor_pid": 40696,
     "attempt": 1,
-    "heartbeat_age_seconds": 8.8,
+    "heartbeat_age_seconds": 8.3,
     "observer_active": true
   },
   "resources": {
-    "util_pct": 69,
-    "gpu_temp_c": 73,
+    "util_pct": 62,
+    "gpu_temp_c": 72,
     "vram_mib": 5173,
     "vram_total_mib": 20475,
-    "ram_used_gib": 38.36,
-    "ram_free_gib": 89.28,
-    "disk_used_gib": 551.82,
-    "disk_free_gib": 400.81
+    "ram_used_gib": 37.95,
+    "ram_free_gib": 89.69,
+    "disk_used_gib": 552.15,
+    "disk_free_gib": 400.48
   }
 }
