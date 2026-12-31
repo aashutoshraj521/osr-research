@@ -1,16 +1,16 @@
 {
-  "updated_at": "2026-12-31T13:54:59+05:30",
+  "updated_at": "2026-12-31T14:25:13+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
   "checkpoint_sha256": "230805a3273e8690bb617c4183c77157e0d655703b1750335bbd0af3703130da",
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
-  "phase": "blocked",
+  "phase": "paused",
   "active": "known_train",
   "stages": {
     "known_validation": "completed",
-    "known_train": "blocked",
+    "known_train": "paused",
     "mls-calibration": "deferred",
     "msp-fit": "deferred",
     "msp-verify": "deferred",
@@ -78,7 +78,7 @@
     "representation": "deferred",
     "final": "deferred"
   },
-  "elapsed_seconds": 55245,
+  "elapsed_seconds": 57058,
   "known_instances": {
     "known_train": 357861,
     "known_validation": 27572
@@ -87,8 +87,8 @@
     "known_train": 412580,
     "known_validation": 27572
   },
-  "known_export_rate": 9.061,
-  "known_export_hours_remaining": 1.68,
+  "known_export_rate": 9.805,
+  "known_export_hours_remaining": 1.55,
   "training": "SIGLIP2-E3",
   "training_epoch": 2,
   "training_instances_per_second": 65.44,
