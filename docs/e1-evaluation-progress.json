@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01T04:12:10+05:30",
+  "updated_at": "2027-01-01T05:12:22+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -7,13 +7,13 @@
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
   "phase": "running",
-  "active": "msp-fit",
+  "active": "msp-verify",
   "stages": {
     "known_validation": "completed",
     "known_train": "completed",
     "mls-calibration": "completed",
-    "msp-fit": "running",
-    "msp-verify": "queued",
+    "msp-fit": "completed",
+    "msp-verify": "running",
     "msp-calibration": "queued",
     "energy-fit": "queued",
     "energy-verify": "queued",
@@ -78,7 +78,7 @@
     "representation": "queued",
     "final": "queued"
   },
-  "elapsed_seconds": 106676,
+  "elapsed_seconds": 110288,
   "known_instances": {
     "known_train": 412580,
     "known_validation": 27572
@@ -90,15 +90,15 @@
   "known_export_rate": null,
   "known_export_hours_remaining": null,
   "training": "SIGLIP2-E3",
-  "training_epoch": 10,
-  "training_instances_per_second": 61.61,
+  "training_epoch": 11,
+  "training_instances_per_second": 60.56,
   "resources": {
-    "system_cpu_pct": 13.9,
-    "available_gib": 87.26282501220703,
-    "disk_free_gib": 391.3204879760742,
-    "disk_io_mib_sec": 37.5729979756706,
-    "training_gpu_rolling_pct": 41.25,
-    "pilot_rss_gib": 3.17816162109375
+    "system_cpu_pct": 12.8,
+    "available_gib": 90.28295135498047,
+    "disk_free_gib": 391.3123779296875,
+    "disk_io_mib_sec": 17.371284298780488,
+    "training_gpu_rolling_pct": 43.666666666666664,
+    "pilot_rss_gib": 3.1436080932617188
   },
   "cpu_affinity": [
     44,
@@ -113,7 +113,7 @@
     "known_test": 28093,
     "unknown_test": 15534
   },
-  "stage_elapsed_seconds": 1506,
+  "stage_elapsed_seconds": 101,
   "known_calibration": {
     "mls": {
       "threshold": -1.4061927795410156,
