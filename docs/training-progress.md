@@ -1,12 +1,12 @@
 # Training progress
 
-Updated 2026-12-31T12:00:02+05:30 · seed 42 · repeat 1
+Updated 2026-12-31T13:00:02+05:30 · seed 42 · repeat 1
 
 **training** · process running · queue PID 18316 · supervisor PID 40696
 
-Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 6169.3 s · pending issue posts 0
+Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 9769.3 s · pending issue posts 0
 
-GPU 32% · 69 °C · VRAM 5354/20475 MiB · RAM 42.68 GiB used · disk 398.12 GiB free
+GPU 36% · 69 °C · VRAM 5210/20475 MiB · RAM 41.95 GiB used · disk 396.33 GiB free
 
 ## Architecture progress
 
@@ -25,7 +25,7 @@ GPU 32% · 69 °C · VRAM 5354/20475 MiB · RAM 42.68 GiB used · disk 398.12 Gi
 |---:|---|---|---|---:|---:|---:|---:|
 | 1 | SIGLIP2-E1 | finetune | completed | 17 | 1 | 17 | 0 |
 | 2 | SIGLIP2-E2 | finetune | completed | 17 | 1 | 17 | 0 |
-| 3 | SIGLIP2-E3 | finetune | running | 1 | 1 | 1 | 15 |
+| 3 | SIGLIP2-E3 | finetune | running | 2 | 2 | 2 | 15 |
 | 4 | SIGLIP2-E4 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 5 | SIGLIP2-E5 | finetune | queued | 0 | unavailable | unavailable | unavailable |
 | 6 | RESNET-E1 | train | on hold | 0 | unavailable | unavailable | unavailable |
@@ -112,28 +112,28 @@ Post-training evaluation unavailable.
 
 ### SIGLIP2-E3
 
-Training and validation seconds 6214.336483000021 · stage seconds 14671.7 · current epoch 2 · within-epoch progress unavailable · completion estimate unavailable
+Training and validation seconds 12518.917142200022 · stage seconds 18273.6 · current epoch 3 · within-epoch progress unavailable · completion estimate unavailable
 
-Early stopping tracking · optimizer steps 12893
+Early stopping tracking · optimizer steps 25786
 
-Best checkpoint verified · `cae8930f17cd0831dcd2938ceffb3399bd5c6e71d38987ae0220cc9af585b81a`
+Best checkpoint verified · `7d45f2543669b44d520979cd373752c96af11da79948bc58a0f4546827a1fa99`
 
-Latest checkpoint verified · `f0dfe238574f8178fa013f4124524a6d33c222c474cd4758d79e9089b065b0e5`
+Latest checkpoint verified · `504a3b322cfd0de6a1e091fd7fe1cd63eed42f25920cfbd61826069dd1479fac`
 
 | Metric | Best | Latest |
 |---|---:|---:|
-| train_loss | 0.001476635 | 0.001476635 |
-| train_top1 | 0.8580407 | 0.8580407 |
-| validation_loss | 0.002782403 | 0.002782403 |
-| validation_balanced_accuracy | 0.717779 | 0.717779 |
-| validation_top1 | 0.702887 | 0.702887 |
-| validation_top5 | 0.8566299 | 0.8566299 |
-| validation_macro_precision | 0.7463315 | 0.7463315 |
-| validation_macro_recall | 0.717779 | 0.717779 |
-| validation_macro_f1 | 0.7152886 | 0.7152886 |
-| validation_auroc | 0.7812272 | 0.7812272 |
-| validation_oscr | 0.6160492 | 0.6160492 |
-| validation_pr_auc | 0.9156703 | 0.9156703 |
+| train_loss | 0.0009107547 | 0.0009107547 |
+| train_top1 | 0.8980236 | 0.8980236 |
+| validation_loss | 0.002646139 | 0.002646139 |
+| validation_balanced_accuracy | 0.7265202 | 0.7265202 |
+| validation_top1 | 0.7112651 | 0.7112651 |
+| validation_top5 | 0.8647904 | 0.8647904 |
+| validation_macro_precision | 0.7548205 | 0.7548205 |
+| validation_macro_recall | 0.7265202 | 0.7265202 |
+| validation_macro_f1 | 0.7240956 | 0.7240956 |
+| validation_auroc | 0.7699314 | 0.7699314 |
+| validation_oscr | 0.6209148 | 0.6209148 |
+| validation_pr_auc | 0.9134461 | 0.9134461 |
 | validation_tnr_at_95_tpr | unavailable | unavailable |
 
 Post-training evaluation unavailable.
