@@ -1,19 +1,19 @@
 # SigLIP 2 E1 evaluation
 
-Updated 2026-12-31T06:12:12+05:30 · running · known_train
+Updated 2026-12-31T07:12:19+05:30 · running · known_train
 
-Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 7.63 h.
+Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 8.63 h.
 
-Training SIGLIP2-E2 · last completed epoch 15 · 96.48 instances/s.
+Training SIGLIP2-E2 · last completed epoch 16 · 96.43 instances/s.
 
-CPU 16.0% · available RAM 89.8 GiB · free disk 400.4 GiB · disk I/O 1.7 MiB/s.
+CPU 13.2% · available RAM 89.8 GiB · free disk 400.1 GiB · disk I/O 1.1 MiB/s.
 
 | Known export | Processed | Target |
 |---|---:|---:|
-| known_train | 207,845 | 412,580 |
+| known_train | 239,077 | 412,580 |
 | known_validation | 27,572 | 27,572 |
 
-Recent export rate 9.061 instances/s. Estimated remaining known export time 6.28 h.
+Recent export rate 9.061 instances/s. Estimated remaining known export time 5.32 h.
 
 | Stage | Status |
 |---|---|
