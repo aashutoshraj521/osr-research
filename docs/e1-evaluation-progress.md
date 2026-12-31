@@ -1,12 +1,12 @@
 # SigLIP 2 E1 evaluation
 
-Updated 2026-12-31T08:14:13+05:30 · paused · known_train
+Updated 2026-12-31T09:12:15+05:30 · paused · known_train
 
-Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 9.67 h.
+Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 10.63 h.
 
 Training SIGLIP2-E3 · first epoch baseline pending.
 
-CPU 2.4% · available RAM 95.2 GiB · free disk 399.9 GiB.
+CPU 11.8% · available RAM 86.0 GiB · free disk 399.9 GiB.
 
 | Known export | Processed | Target |
 |---|---:|---:|
