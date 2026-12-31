@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01T02:12:08+05:30",
+  "updated_at": "2027-01-01T03:12:22+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -7,12 +7,12 @@
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
   "phase": "running",
-  "active": "mls-calibration",
+  "active": "msp-fit",
   "stages": {
     "known_validation": "completed",
     "known_train": "completed",
-    "mls-calibration": "running",
-    "msp-fit": "queued",
+    "mls-calibration": "completed",
+    "msp-fit": "running",
     "msp-verify": "queued",
     "msp-calibration": "queued",
     "energy-fit": "queued",
@@ -78,7 +78,7 @@
     "representation": "queued",
     "final": "queued"
   },
-  "elapsed_seconds": 99473,
+  "elapsed_seconds": 103088,
   "known_instances": {
     "known_train": 412580,
     "known_validation": 27572
@@ -90,15 +90,15 @@
   "known_export_rate": null,
   "known_export_hours_remaining": null,
   "training": "SIGLIP2-E3",
-  "training_epoch": 9,
-  "training_instances_per_second": 61.67,
+  "training_epoch": 10,
+  "training_instances_per_second": 61.61,
   "resources": {
-    "system_cpu_pct": 14.8,
-    "available_gib": 88.04933166503906,
-    "disk_free_gib": 391.32738494873047,
-    "disk_io_mib_sec": 55.02192216761025,
-    "training_gpu_rolling_pct": 41.833333333333336,
-    "pilot_rss_gib": 3.4105682373046875
+    "system_cpu_pct": 10.7,
+    "available_gib": 88.50063705444336,
+    "disk_free_gib": 391.3237609863281,
+    "disk_io_mib_sec": 48.216360504262475,
+    "training_gpu_rolling_pct": 32.416666666666664,
+    "pilot_rss_gib": 3.1781539916992188
   },
   "cpu_affinity": [
     44,
@@ -113,5 +113,31 @@
     "known_test": 28093,
     "unknown_test": 15534
   },
-  "stage_elapsed_seconds": 1198
+  "stage_elapsed_seconds": 147,
+  "known_calibration": {
+    "mls": {
+      "threshold": -1.4061927795410156,
+      "accepted": 26196,
+      "ties": 3,
+      "acceptance": 0.9500942985637604
+    },
+    "max_image_text_cosine": {
+      "threshold": 0.13626344501972198,
+      "accepted": 26196,
+      "ties": 3,
+      "acceptance": 0.9500942985637604
+    },
+    "max_sigmoid": {
+      "threshold": 0.19683524953342801,
+      "accepted": 26196,
+      "ties": 3,
+      "acceptance": 0.9500942985637604
+    },
+    "mcm": {
+      "threshold": 0.0016091090582365957,
+      "accepted": 26194,
+      "ties": 1,
+      "acceptance": 0.9500217612070216
+    }
+  }
 }

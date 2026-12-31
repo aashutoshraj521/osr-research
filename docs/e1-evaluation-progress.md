@@ -1,24 +1,31 @@
 # SigLIP 2 E1 evaluation
 
-Updated 2027-01-01T02:12:08+05:30 · running · mls-calibration
+Updated 2027-01-01T03:12:22+05:30 · running · msp-fit
 
-Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 27.63 h.
+Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 28.64 h.
 
-Training SIGLIP2-E3 · last completed epoch 9 · 61.67 instances/s.
+Training SIGLIP2-E3 · last completed epoch 10 · 61.61 instances/s.
 
-CPU 14.8% · available RAM 88.0 GiB · free disk 391.3 GiB. Disk I/O 55.0 MiB/s.
+CPU 10.7% · available RAM 88.5 GiB · free disk 391.3 GiB. Disk I/O 48.2 MiB/s.
 
 | Known export | Processed | Target |
 |---|---:|---:|
 | known_train | 412,580 | 412,580 |
 | known_validation | 27,572 | 27,572 |
 
+| Validation score | Threshold | Acceptance | Ties |
+|---|---:|---:|---:|
+| mls | -1.4061928 | 0.950094 | 3 |
+| max_image_text_cosine | 0.13626345 | 0.950094 | 3 |
+| max_sigmoid | 0.19683525 | 0.950094 | 3 |
+| mcm | 0.0016091091 | 0.950022 | 1 |
+
 | Stage | Status |
 |---|---|
 | known_validation | completed |
 | known_train | completed |
-| mls-calibration | running |
-| msp-fit | queued |
+| mls-calibration | completed |
+| msp-fit | running |
 | msp-verify | queued |
 | msp-calibration | queued |
 | energy-fit | queued |
