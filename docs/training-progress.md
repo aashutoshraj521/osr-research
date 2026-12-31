@@ -1,12 +1,12 @@
 # Training progress
 
-Updated 2026-12-31T08:00:01+05:30 · seed 42 · repeat 1
+Updated 2026-12-31T09:00:02+05:30 · seed 42 · repeat 1
 
 **training** · process running · queue PID 18316 · supervisor PID 40696
 
-Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 5.5 s · pending issue posts 0
+Hourly task `OSR-Phase1-SigLIP2-Hourly` · heartbeat age 7.4 s · pending issue posts 0
 
-GPU 0% · 43 °C · VRAM 1682/20475 MiB · RAM 35.53 GiB used · disk 399.9 GiB free
+GPU 0% · 38 °C · VRAM 1682/20475 MiB · RAM 32.33 GiB used · disk 399.9 GiB free
 
 ## Architecture progress
 
@@ -112,7 +112,7 @@ Post-training evaluation unavailable.
 
 ### SIGLIP2-E3
 
-Training and validation seconds unavailable · stage seconds 271.5 · current epoch unavailable · within-epoch progress unavailable · completion estimate unavailable
+Training and validation seconds unavailable · stage seconds 3871.1 · current epoch unavailable · within-epoch progress unavailable · completion estimate unavailable
 
 Early stopping unavailable · optimizer steps unavailable
 
@@ -140,6 +140,6 @@ Post-training evaluation unavailable.
 
 ## Issues and recovery
 
-- 37 EXIF warnings recorded in training logs
+- 38 EXIF warnings recorded in training logs
 
 Full epoch histories and recorded recovery events are in the [JSON report](training-progress.json).
