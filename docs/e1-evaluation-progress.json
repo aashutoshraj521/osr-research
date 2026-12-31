@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-31T05:12:04+05:30",
+  "updated_at": "2026-12-31T06:12:12+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -78,9 +78,9 @@
     "representation": "queued",
     "final": "queued"
   },
-  "elapsed_seconds": 23870,
+  "elapsed_seconds": 27477,
   "known_instances": {
-    "known_train": 176101,
+    "known_train": 207845,
     "known_validation": 27572
   },
   "known_targets": {
@@ -88,17 +88,17 @@
     "known_validation": 27572
   },
   "known_export_rate": 9.061,
-  "known_export_hours_remaining": 7.25,
+  "known_export_hours_remaining": 6.28,
   "training": "SIGLIP2-E2",
-  "training_epoch": 14,
-  "training_instances_per_second": 96.59,
+  "training_epoch": 15,
+  "training_instances_per_second": 96.48,
   "resources": {
-    "system_cpu_pct": 13.1,
-    "available_gib": 89.2309799194336,
-    "disk_free_gib": 400.7387351989746,
-    "disk_io_mib_sec": 1.359619097126438,
-    "training_gpu_rolling_pct": 48.5,
-    "pilot_rss_gib": 3.27862548828125
+    "system_cpu_pct": 16.0,
+    "available_gib": 89.77643203735352,
+    "disk_free_gib": 400.3883056640625,
+    "disk_io_mib_sec": 1.6603223593014738,
+    "training_gpu_rolling_pct": 52.833333333333336,
+    "pilot_rss_gib": 3.289539337158203
   },
   "cpu_affinity": [
     44,
