@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2027-01-01T09:00:02+05:30",
+  "updated_at": "2027-01-01T10:00:02+05:30",
   "training_commit": "fc4dc0f465b8f02bc201c960ff628091d0860ef2",
   "repeat": 1,
   "master_seed": 42,
@@ -787,7 +787,7 @@
       "stage": "finetune",
       "completed_epochs": 13,
       "current_epoch_progress": "unavailable",
-      "elapsed_stage_seconds": 90274.1,
+      "elapsed_stage_seconds": 93872.9,
       "latest_optimizer_step": 167609,
       "latest_epoch": 13,
       "best_epoch": 8,
@@ -2849,14 +2849,14 @@
     "Supervisor absent",
     "Training event observer absent",
     "Supervisor resource heartbeat is stale",
-    "51 EXIF warnings recorded in training logs"
+    "52 EXIF warnings recorded in training logs"
   ],
   "monitor": {
     "task": "OSR-Phase1-SigLIP2-Hourly",
     "interval_minutes": 60,
     "status": "ok",
-    "previous_success": "2027-01-01T08:00:02+05:30",
-    "previous_commit": "b58544d53c5755021d0bac5f7fa4fbb236e58517",
+    "previous_success": "2027-01-01T09:00:02+05:30",
+    "previous_commit": "81023a92e0b226f2fe392d90272947027b31235f",
     "pending_issue_publications": 0
   },
   "process": {
@@ -2864,17 +2864,17 @@
     "queue_pid": 18316,
     "supervisor_pid": 40696,
     "attempt": 1,
-    "heartbeat_age_seconds": 81769.8,
+    "heartbeat_age_seconds": 85370.3,
     "observer_active": false
   },
   "resources": {
-    "util_pct": 28,
-    "gpu_temp_c": 68,
+    "util_pct": 0,
+    "gpu_temp_c": 67,
     "vram_mib": 5204,
     "vram_total_mib": 20475,
-    "ram_used_gib": 37.24,
-    "ram_free_gib": 90.41,
-    "disk_used_gib": 561.33,
-    "disk_free_gib": 391.3
+    "ram_used_gib": 37.6,
+    "ram_free_gib": 90.05,
+    "disk_used_gib": 561.32,
+    "disk_free_gib": 391.31
   }
 }
