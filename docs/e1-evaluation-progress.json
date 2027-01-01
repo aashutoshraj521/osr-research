@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01T09:12:03+05:30",
+  "updated_at": "2027-01-01T10:12:16+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -7,7 +7,7 @@
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
   "phase": "paused",
-  "active": "energy-fit",
+  "active": "energy-verify",
   "stages": {
     "known_validation": "completed",
     "known_train": "completed",
@@ -15,8 +15,8 @@
     "msp-fit": "completed",
     "msp-verify": "completed",
     "msp-calibration": "completed",
-    "energy-fit": "paused",
-    "energy-verify": "deferred",
+    "energy-fit": "completed",
+    "energy-verify": "paused",
     "energy-calibration": "deferred",
     "euclidean-fit": "deferred",
     "euclidean-verify": "deferred",
@@ -78,7 +78,7 @@
     "representation": "deferred",
     "final": "deferred"
   },
-  "elapsed_seconds": 124669,
+  "elapsed_seconds": 128281,
   "known_instances": {
     "known_train": 412580,
     "known_validation": 27572
@@ -93,12 +93,12 @@
   "training_epoch": 13,
   "training_instances_per_second": 60.17,
   "resources": {
-    "system_cpu_pct": 10.5,
-    "available_gib": 90.32577133178711,
-    "disk_free_gib": 391.3040466308594,
-    "disk_io_mib_sec": 49.09641768292683,
-    "training_gpu_rolling_pct": 24.5,
-    "pilot_rss_gib": 3.1792335510253906
+    "system_cpu_pct": 13.4,
+    "available_gib": 93.45280075073242,
+    "disk_free_gib": 391.3119888305664,
+    "disk_io_mib_sec": 17.813119283536587,
+    "training_gpu_rolling_pct": 21.166666666666668,
+    "pilot_rss_gib": 3.1412696838378906
   },
   "cpu_affinity": [
     44,
@@ -114,7 +114,7 @@
     "unknown_test": 15534
   },
   "reason": "See local evaluation log for the recorded failure or resource limit.",
-  "stage_elapsed_seconds": 168,
+  "stage_elapsed_seconds": 241,
   "known_calibration": {
     "mls": {
       "threshold": -1.4061927795410156,
