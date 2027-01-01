@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01T16:12:12+05:30",
+  "updated_at": "2027-01-01T17:12:23+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -7,7 +7,7 @@
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
   "phase": "paused",
-  "active": "euclidean-fit",
+  "active": "euclidean-verify",
   "stages": {
     "known_validation": "completed",
     "known_train": "completed",
@@ -18,8 +18,8 @@
     "energy-fit": "completed",
     "energy-verify": "completed",
     "energy-calibration": "completed",
-    "euclidean-fit": "paused",
-    "euclidean-verify": "deferred",
+    "euclidean-fit": "completed",
+    "euclidean-verify": "paused",
     "euclidean-calibration": "deferred",
     "cosine-fit": "deferred",
     "cosine-verify": "deferred",
@@ -78,7 +78,7 @@
     "representation": "deferred",
     "final": "deferred"
   },
-  "elapsed_seconds": 149877,
+  "elapsed_seconds": 153488,
   "known_instances": {
     "known_train": 412580,
     "known_validation": 27572
@@ -90,15 +90,15 @@
   "known_export_rate": null,
   "known_export_hours_remaining": null,
   "training": "SIGLIP2-E3",
-  "training_epoch": 16,
-  "training_instances_per_second": 61.25,
+  "training_epoch": 17,
+  "training_instances_per_second": 61.62,
   "resources": {
-    "system_cpu_pct": 10.0,
-    "available_gib": 89.4175796508789,
-    "disk_free_gib": 391.37504959106445,
-    "disk_io_mib_sec": 48.85218178353659,
-    "training_gpu_rolling_pct": 26.166666666666668,
-    "pilot_rss_gib": 3.180011749267578
+    "system_cpu_pct": 13.9,
+    "available_gib": 92.7901496887207,
+    "disk_free_gib": 391.38671112060547,
+    "disk_io_mib_sec": 14.902709033455233,
+    "training_gpu_rolling_pct": 33.083333333333336,
+    "pilot_rss_gib": 3.18695068359375
   },
   "cpu_affinity": [
     44,
@@ -114,7 +114,7 @@
     "unknown_test": 15534
   },
   "reason": "See local evaluation log for the recorded failure or resource limit.",
-  "stage_elapsed_seconds": 101,
+  "stage_elapsed_seconds": 44,
   "known_calibration": {
     "mls": {
       "threshold": -1.4061927795410156,
