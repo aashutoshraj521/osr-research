@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01T14:12:12+05:30",
+  "updated_at": "2027-01-01T15:12:24+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -7,7 +7,7 @@
   "revision": "84f2e06bfbf505722c1941af9be213ccfffc1b8a",
   "authorization_sha256": "81b31ceae9f36b5115bc95edc25af3f2e50927fed1e32d84ecbcb20c16d3c47a",
   "phase": "running",
-  "active": "energy-calibration",
+  "active": "euclidean-fit",
   "stages": {
     "known_validation": "completed",
     "known_train": "completed",
@@ -17,8 +17,8 @@
     "msp-calibration": "completed",
     "energy-fit": "completed",
     "energy-verify": "completed",
-    "energy-calibration": "running",
-    "euclidean-fit": "queued",
+    "energy-calibration": "completed",
+    "euclidean-fit": "running",
     "euclidean-verify": "queued",
     "euclidean-calibration": "queued",
     "cosine-fit": "queued",
@@ -78,7 +78,7 @@
     "representation": "queued",
     "final": "queued"
   },
-  "elapsed_seconds": 142678,
+  "elapsed_seconds": 146290,
   "known_instances": {
     "known_train": 412580,
     "known_validation": 27572
@@ -90,15 +90,15 @@
   "known_export_rate": null,
   "known_export_hours_remaining": null,
   "training": "SIGLIP2-E3",
-  "training_epoch": 15,
-  "training_instances_per_second": 60.57,
+  "training_epoch": 16,
+  "training_instances_per_second": 61.25,
   "resources": {
     "system_cpu_pct": 13.4,
-    "available_gib": 86.38829803466797,
-    "disk_free_gib": 391.2879829406738,
-    "disk_io_mib_sec": 35.93089061599402,
-    "training_gpu_rolling_pct": 41.166666666666664,
-    "pilot_rss_gib": 3.1771087646484375
+    "available_gib": 93.98435974121094,
+    "disk_free_gib": 391.37537002563477,
+    "disk_io_mib_sec": 16.40110518292683,
+    "training_gpu_rolling_pct": 47.166666666666664,
+    "pilot_rss_gib": 3.1459884643554688
   },
   "cpu_affinity": [
     44,
@@ -113,7 +113,7 @@
     "known_test": 28093,
     "unknown_test": 15534
   },
-  "stage_elapsed_seconds": 995,
+  "stage_elapsed_seconds": 319,
   "known_calibration": {
     "mls": {
       "threshold": -1.4061927795410156,
