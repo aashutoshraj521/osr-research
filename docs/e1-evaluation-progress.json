@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01T10:12:16+05:30",
+  "updated_at": "2027-01-01T11:12:04+05:30",
   "profile": "SIGLIP2-E1",
   "seed": 42,
   "epoch": 1,
@@ -78,7 +78,7 @@
     "representation": "deferred",
     "final": "deferred"
   },
-  "elapsed_seconds": 128281,
+  "elapsed_seconds": 131869,
   "known_instances": {
     "known_train": 412580,
     "known_validation": 27572
@@ -90,15 +90,15 @@
   "known_export_rate": null,
   "known_export_hours_remaining": null,
   "training": "SIGLIP2-E3",
-  "training_epoch": 13,
-  "training_instances_per_second": 60.17,
+  "training_epoch": 14,
+  "training_instances_per_second": 59.94,
   "resources": {
-    "system_cpu_pct": 13.4,
-    "available_gib": 93.45280075073242,
-    "disk_free_gib": 391.3119888305664,
-    "disk_io_mib_sec": 17.813119283536587,
-    "training_gpu_rolling_pct": 21.166666666666668,
-    "pilot_rss_gib": 3.1412696838378906
+    "system_cpu_pct": 10.1,
+    "available_gib": 90.46255874633789,
+    "disk_free_gib": 391.29753494262695,
+    "disk_io_mib_sec": 51.62096569496889,
+    "training_gpu_rolling_pct": 23.416666666666668,
+    "pilot_rss_gib": 3.177806854248047
   },
   "cpu_affinity": [
     44,
@@ -114,7 +114,7 @@
     "unknown_test": 15534
   },
   "reason": "See local evaluation log for the recorded failure or resource limit.",
-  "stage_elapsed_seconds": 241,
+  "stage_elapsed_seconds": 159,
   "known_calibration": {
     "mls": {
       "threshold": -1.4061927795410156,
