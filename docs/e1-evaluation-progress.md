@@ -1,12 +1,12 @@
 # SigLIP 2 E1 evaluation
 
-Updated 2027-01-01T07:12:24+05:30 · running · msp-calibration
+Updated 2027-01-01T08:12:14+05:30 · running · msp-calibration
 
-Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 32.64 h.
+Seed 42, best epoch 1, CPU cores 44, 46, 48 and 50, below normal priority. Elapsed 33.63 h.
 
 Training SIGLIP2-E3 · last completed epoch 12 · 60.21 instances/s.
 
-CPU 10.9% · available RAM 90.6 GiB · free disk 391.3 GiB. Disk I/O 42.8 MiB/s.
+CPU 11.0% · available RAM 92.4 GiB · free disk 391.3 GiB. Disk I/O 461.6 MiB/s.
 
 | Known export | Processed | Target |
 |---|---:|---:|
